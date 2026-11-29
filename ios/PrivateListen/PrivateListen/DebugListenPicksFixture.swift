@@ -33,6 +33,10 @@ struct DebugListenPicksFixtureRoute: Hashable {
         requestedMode(arguments: arguments) != nil
     }
 
+    static func shouldResetProgress(arguments: [String] = ProcessInfo.processInfo.arguments) -> Bool {
+        arguments.contains("-ResetDismissedListenPicks")
+    }
+
     static func resolve(
         arguments: [String] = ProcessInfo.processInfo.arguments,
         directory: URL = defaultDirectory
@@ -41,6 +45,9 @@ struct DebugListenPicksFixtureRoute: Hashable {
               let episode = try? prepareEpisode(mode: mode, in: directory.appendingPathComponent(mode.rawValue, isDirectory: true)),
               episode.isPlayableNow else {
             return nil
+        }
+        if arguments.contains("-ResetDismissedListenPicks") {
+            ListenPicksDismissStore().reset(mediaKey: episode.mediaKey)
         }
         return Self(episode: episode)
     }

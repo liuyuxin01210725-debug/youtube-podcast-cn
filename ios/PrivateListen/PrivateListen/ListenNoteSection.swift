@@ -8,6 +8,7 @@ struct ListenNoteSection: View {
     let isFinished: Bool
     var recordsOnOpen = true
     @Binding var isEditing: Bool
+    @Binding var pendingSentenceQuote: EpisodeSentenceQuoteDraft?
     @EnvironmentObject private var listenNotes: ListenNoteStore
     @EnvironmentObject private var library: LibraryStore
 
@@ -25,6 +26,22 @@ struct ListenNoteSection: View {
     @State private var editedDraft = false
     /// Bumped on load / episode switch so the editor reveals the end of a long note.
     @State private var revealEndToken = 0
+    @State private var sentenceThought: String = ""
+    @FocusState private var sentenceThoughtFocused: Bool
+
+    init(
+        episodeId: String,
+        isFinished: Bool,
+        recordsOnOpen: Bool = true,
+        isEditing: Binding<Bool>,
+        pendingSentenceQuote: Binding<EpisodeSentenceQuoteDraft?> = .constant(nil)
+    ) {
+        self.episodeId = episodeId
+        self.isFinished = isFinished
+        self.recordsOnOpen = recordsOnOpen
+        self._isEditing = isEditing
+        self._pendingSentenceQuote = pendingSentenceQuote
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -57,6 +74,10 @@ struct ListenNoteSection: View {
                     .font(.footnote)
                 Button("重新读取") { listenNotes.reload() }
                     .font(.footnote)
+            }
+
+            if let quote = pendingSentenceQuote, !listenNotes.isReadOnly {
+                sentenceDraftCard(quote)
             }
 
             // 单一多行输入：placeholder 即引导；无芯片/长说明/双层展开，仅附一句系统键盘听写提示
@@ -129,6 +150,12 @@ struct ListenNoteSection: View {
             loadFromStore()
             savedFlash = false
             hideDownstream = false
+            sentenceThought = ""
+            sentenceThoughtFocused = false
+        }
+        .onChange(of: pendingSentenceQuote?.id) { _, newID in
+            sentenceThought = ""
+            sentenceThoughtFocused = newID != nil
         }
         .onChange(of: draftText) { _, _ in scheduleCommit() }
         .onChange(of: listenNotes.isReadOnly) { _, isReadOnly in
@@ -170,6 +197,80 @@ struct ListenNoteSection: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("仅本机删除这期听后感。")
+        }
+    }
+
+    // MARK: - Sentence quote draft（须本人明确保存，绝不自动写人生星图）
+
+    private func sentenceDraftCard(_ quote: EpisodeSentenceQuoteDraft) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("对这句留一句")
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 0)
+                Button("取消") {
+                    sentenceThought = ""
+                    sentenceThoughtFocused = false
+                    pendingSentenceQuote = nil
+                }
+                .font(.subheadline)
+                .accessibilityIdentifier("player.listenNote.sentenceDraft.cancel")
+                Button("保存") {
+                    saveSentenceQuoteDraft(quote)
+                }
+                .font(.subheadline.weight(.semibold))
+                .accessibilityIdentifier("player.listenNote.sentenceDraft.save")
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                if let time = quote.timeLabel, !time.isEmpty {
+                    Text(time)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Text(quote.quoteText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            TextField("写下这句让你想到什么（可留空仅保留引用）", text: $sentenceThought, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(2...5)
+                .focused($sentenceThoughtFocused)
+                .accessibilityIdentifier("player.listenNote.sentenceDraft.editor")
+
+            Text("点「保存」后写入本集听后感；未经本人确认，不会写入人生星图。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("player.listenNote.sentenceDraft")
+    }
+
+    private func saveSentenceQuoteDraft(_ quote: EpisodeSentenceQuoteDraft) {
+        guard let merged = ListenNoteSentenceDraftPolicy.mergedDraft(
+            existing: draftText,
+            quote: quote,
+            thought: sentenceThought
+        ) else {
+            return
+        }
+        draftText = merged
+        editedDraft = true
+        revealEndToken += 1
+        commitNow(flash: true)
+        if !saveFailed {
+            sentenceThought = ""
+            sentenceThoughtFocused = false
+            pendingSentenceQuote = nil
         }
     }
 

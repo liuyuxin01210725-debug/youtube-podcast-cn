@@ -4,6 +4,7 @@ import SwiftUI
 struct ExtractDetailSection: View {
     let episode: Episode
     @ObservedObject var extracts: ExtractStore
+    var onJumpViewpoint: ((ListenViewpoint) -> Void)? = nil
     @State private var showSchemaPicker = false
 
     var body: some View {
@@ -17,7 +18,7 @@ struct ExtractDetailSection: View {
                     Text("正在更新提炼…").font(.caption).foregroundStyle(.secondary)
                 }
                 if ExtractDisplay.isShowable(packet) {
-                    PointListenRows(episode: episode, packet: packet)
+                    PointListenRows(episode: episode, packet: packet, onJumpViewpoint: onJumpViewpoint)
                 } else {
                     Text(packet.failureReason == ExtractDisplay.mockNotOfficialReason
                          ? ExtractDisplay.missingLiveKeySummary
@@ -64,6 +65,7 @@ struct ExtractDetailSection: View {
 private struct PointListenRows: View {
     let episode: Episode
     let packet: ExtractionPacket
+    var onJumpViewpoint: ((ListenViewpoint) -> Void)? = nil
     @EnvironmentObject private var player: PlayerModel
     @EnvironmentObject private var pointStars: PointStarStore
     @State private var index: PointListenIndex?
@@ -73,7 +75,7 @@ private struct PointListenRows: View {
     var body: some View {
         let rows = PointListening.rows(packet: packet, index: index)
         VStack(alignment: .leading, spacing: 10) {
-            Text("点一句，从这里继续往后听")
+            Text("点一句，跳到对应位置（暂停时仅定位不出声）")
                 .font(.caption).foregroundStyle(.secondary)
             if rows.isEmpty {
                 Text("本集暂无一句话观点或问题索引；仍可完整收听。")
@@ -87,7 +89,14 @@ private struct PointListenRows: View {
                 HStack(alignment: .top, spacing: 8) {
                     Button {
                         guard let audio, let index else { return }
-                        if !player.jumpContinue(episode: episode, row: row, index: index, packet: packet, audio: audio) {
+                        if let onJumpViewpoint,
+                           PointListening.refusal(
+                               row: row, index: index, packet: packet,
+                               episodeID: episode.id, audioHash: audio.sha256, duration: audio.duration
+                           ) == nil,
+                           audio.isCurrent {
+                            onJumpViewpoint(row)
+                        } else if !player.jumpContinue(episode: episode, row: row, index: index, packet: packet, audio: audio) {
                             self.audio = nil
                             verificationText = "成片已变化或无法定位，请重新打开本集核对。"
                         }
