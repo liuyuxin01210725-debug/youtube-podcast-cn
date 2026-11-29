@@ -1,0 +1,5 @@
+This tool is an independent rewrite of sentence-boundary snap and overlap
+clamp for 声间 point-listen review. It is not a copy or derivative of
+SubCast desktop/mobile source, including crates/subcast-core/src/highlights.rs.
+SubCast is licensed AGPL-3.0; do not paste or translate that code into this
+tree or into youtube-podcast-cn.

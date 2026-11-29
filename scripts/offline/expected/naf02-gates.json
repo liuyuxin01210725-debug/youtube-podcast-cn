@@ -1,0 +1,14 @@
+{
+  "episode_id": "42786039aaf346a1bf851613199e260a",
+  "viewpoints": 33,
+  "before_half_open": 27,
+  "after_half_open": 1,
+  "before_half_close": 9,
+  "after_half_close": 2,
+  "overlap_pairs_before": 0,
+  "overlap_pairs_after_snap_only": 3,
+  "overlap_pairs_after_repair": 0,
+  "listen_picks_ids": ["trunk-M01", "trunk-M02-A03", "trunk-M03-A06"],
+  "listen_picks_ids_changed": false,
+  "source": "Isolated N-AF-02 trial 2026-11-30 on a read-only official-package copy. Question-tail trim must stay off."
+}

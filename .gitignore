@@ -27,3 +27,11 @@ __pycache__/
 
 # Generated from a local non-exportable sanitized library. Do not commit.
 ios/PrivateListen/PrivateListenUITests/RealLibraryIDs.swift
+
+# Offline clip-suggest local fixtures and scratch outputs (never commit private corpus)
+scripts/offline/fixtures/
+scripts/offline/out/
+scripts/offline/*.out.json
+scripts/offline/**/transcript_zh.json
+scripts/offline/**/point-listen.json
+scripts/offline/**/extract.live.json
