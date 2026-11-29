@@ -23,6 +23,8 @@ struct PlayerView: View {
     @State private var pickRefusalMessage: String?
     @State private var picksDismissed = false
     @State private var returnAnchor: EpisodeSeekReturnAnchor?
+    @State private var returnAnchorOfferedAt: Date?
+    @State private var returnAnchorExpiryTask: Task<Void, Never>?
     @State private var searchQuery = ""
     @State private var isListScrolling = false
     @State private var followState = SegmentScrollFollowState()
@@ -130,10 +132,13 @@ struct PlayerView: View {
                     onDismissPicks: dismissPicks,
                     onJumpSeconds: jumpToSeconds,
                     onReturnBack: jumpReturnBack,
-                    onDismissReturnBack: { returnAnchor = nil },
+                    onDismissReturnBack: { updateReturnAnchor(nil) },
                     onOpenNodeSheet: openNodeSentenceSheet,
                     onOpenLineSheet: openLineSentenceSheet,
-                    onSelectSearchHit: handleSearchHit
+                    onSelectSearchHit: handleSearchHit,
+                    onScrollToListenNote: {
+                        requestScrollToListenNote(dismissSearchKeyboard: true)
+                    }
                 )
                 .opacity(selectedTab == .captions ? 1 : 0)
                 .allowsHitTesting(selectedTab == .captions)
@@ -162,7 +167,7 @@ struct PlayerView: View {
         .onChange(of: episode.mediaKey) { _, newKey in
             picksDismissed = picksDismissStore.isDismissed(mediaKey: newKey)
             pickRefusalMessage = nil
-            returnAnchor = nil
+            updateReturnAnchor(nil)
             searchQuery = ""
             pendingSentenceQuote = nil
             sentenceSheet = nil
@@ -176,6 +181,9 @@ struct PlayerView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             isKeyboardVisible = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            pruneExpiredReturnAnchorIfNeeded()
         }
         .navigationTitle("正在播放")
         .navigationBarTitleDisplayMode(.inline)
@@ -196,6 +204,7 @@ struct PlayerView: View {
             player.fullPlayerOpen = true
             picksDismissed = picksDismissStore.isDismissed(mediaKey: episode.mediaKey)
             selectedTab = EpisodeTabPolicy.normalizedSelection(selectedTab, visibleTabs: visibleTabs)
+            pruneExpiredReturnAnchorIfNeeded()
             if !isPassiveOpen && episode.unavailableReason == nil {
                 // A regular open clears a swipe-dismiss without writing ListenMark.
                 library.acknowledgeContinue(episode)
@@ -212,6 +221,8 @@ struct PlayerView: View {
             viewActive = false
             openVerifyTask?.cancel()
             openVerifyTask = nil
+            returnAnchorExpiryTask?.cancel()
+            returnAnchorExpiryTask = nil
             if player.isCurrent(episode), player.checkpoint() { onPlayedEpisodeExit() }
             player.fullPlayerOpen = false
         }
@@ -228,7 +239,7 @@ struct PlayerView: View {
                         quoteText: selected.text
                     )
                     selectedTab = .captions
-                    scrollToNoteToken += 1
+                    requestScrollToListenNote(dismissSearchKeyboard: false)
                 },
                 onClose: {
                     sentenceSheet = nil
@@ -266,7 +277,7 @@ struct PlayerView: View {
         case .ignore:
             return
         case .seekOnly(let target):
-            returnAnchor = decision.returnAnchor
+            updateReturnAnchor(decision.returnAnchor)
             player.seek(
                 to: target,
                 autoplay: false,
@@ -274,7 +285,7 @@ struct PlayerView: View {
                 keepTransportRunning: false
             )
         case .seekAndPlay(let target):
-            returnAnchor = decision.returnAnchor
+            updateReturnAnchor(decision.returnAnchor)
             let keepRunning = intent != .explicitPlayFromHere && player.isPlaying
             player.seek(
                 to: target,
@@ -325,8 +336,65 @@ struct PlayerView: View {
     }
 
     private func jumpReturnBack() {
-        guard let anchor = returnAnchor else { return }
+        guard let anchor = EpisodeSeekPolicy.activeReturnAnchor(
+            returnAnchor,
+            offeredAt: returnAnchorOfferedAt
+        ) else {
+            updateReturnAnchor(nil)
+            return
+        }
         performPolicySeek(to: anchor.previousSeconds, intent: .returnBack, ignoreScrollLock: true)
+    }
+
+    private func updateReturnAnchor(_ anchor: EpisodeSeekReturnAnchor?) {
+        returnAnchorExpiryTask?.cancel()
+        returnAnchorExpiryTask = nil
+        guard let anchor else {
+            returnAnchor = nil
+            returnAnchorOfferedAt = nil
+            return
+        }
+        let offeredAt = Date()
+        returnAnchor = anchor
+        returnAnchorOfferedAt = offeredAt
+        scheduleReturnAnchorExpiry(offeredAt: offeredAt)
+    }
+
+    private func scheduleReturnAnchorExpiry(offeredAt: Date) {
+        returnAnchorExpiryTask?.cancel()
+        let timeout = EpisodeSeekPolicy.returnBackTimeoutSeconds
+        let remaining = max(0, timeout - Date().timeIntervalSince(offeredAt))
+        let delayNs = UInt64((remaining * 1_000_000_000).rounded())
+        returnAnchorExpiryTask = Task { @MainActor in
+            if delayNs > 0 {
+                try? await Task.sleep(nanoseconds: delayNs)
+            }
+            guard !Task.isCancelled else { return }
+            pruneExpiredReturnAnchorIfNeeded()
+        }
+    }
+
+    private func pruneExpiredReturnAnchorIfNeeded() {
+        guard returnAnchor != nil else { return }
+        if EpisodeSeekPolicy.activeReturnAnchor(
+            returnAnchor,
+            offeredAt: returnAnchorOfferedAt
+        ) == nil {
+            updateReturnAnchor(nil)
+        } else if returnAnchorExpiryTask == nil, let offeredAt = returnAnchorOfferedAt {
+            scheduleReturnAnchorExpiry(offeredAt: offeredAt)
+        }
+    }
+
+    private func requestScrollToListenNote(dismissSearchKeyboard: Bool) {
+        if !searchQuery.isEmpty {
+            searchQuery = ""
+        }
+        if dismissSearchKeyboard {
+            dismissKeyboard()
+        }
+        followState.userDidScroll()
+        scrollToNoteToken += 1
     }
 
     private func dismissPicks() {
@@ -440,6 +508,9 @@ private struct EpisodeCaptionsPane: View {
     let onOpenNodeSheet: (ListenViewpoint, PlayerReading, Bool) -> Void
     let onOpenLineSheet: (Int, PlayerReading.Line) -> Void
     let onSelectSearchHit: (EpisodeSearchHit) -> Void
+    let onScrollToListenNote: () -> Void
+
+    @State private var noteScrollSettleTask: Task<Void, Never>?
 
     private var activeNodeID: String? {
         guard let reading, let audio = reading.audio else { return nil }
@@ -456,6 +527,12 @@ private struct EpisodeCaptionsPane: View {
 
     private var isSearching: Bool {
         !EpisodeTranscriptSearch.normalizedQuery(searchQuery).isEmpty
+    }
+
+    private var showsSearchBar: Bool {
+        guard episode.pendingTranscript == nil || episode.unavailableReason != nil,
+              let reading else { return false }
+        return !reading.nodes.isEmpty || !reading.lines.isEmpty
     }
 
     private var canSeekNodes: Bool {
@@ -497,10 +574,6 @@ private struct EpisodeCaptionsPane: View {
                             reference: reference
                         )
                     } else if let reading {
-                        if !reading.nodes.isEmpty || !reading.lines.isEmpty {
-                            searchBar
-                        }
-
                         if isSearching {
                             searchResultsSection(reading: reading)
                         } else {
@@ -535,15 +608,35 @@ private struct EpisodeCaptionsPane: View {
                             isEditing: $isEditingListenNote,
                             pendingSentenceQuote: $pendingSentenceQuote
                         )
+                        .id(ListenNoteSection.editorScrollID)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if showsSearchBar {
+                    VStack(spacing: 0) {
+                        searchBar
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                        Divider()
+                    }
+                    .background(.regularMaterial)
+                }
+            }
             .modifier(CaptionScrollMonitor(
                 isScrolling: $isListScrolling,
-                onUserScroll: { followState.userDidScroll() }
+                onUserScroll: {
+                    noteScrollSettleTask?.cancel()
+                    noteScrollSettleTask = nil
+                    followState.userDidScroll()
+                }
             ))
+            .onDisappear {
+                noteScrollSettleTask?.cancel()
+                noteScrollSettleTask = nil
+            }
             .onChange(of: activeNodeID) { _, newID in
                 guard isVisible, !isSearching,
                       followState.shouldAutoScroll(to: newID),
@@ -554,8 +647,20 @@ private struct EpisodeCaptionsPane: View {
                 followState.markAutoScrolled(newID)
             }
             .onChange(of: scrollToNoteToken) { _, _ in
-                withAnimation {
-                    scroll.scrollTo(ListenNoteSection.editorScrollID, anchor: .top)
+                noteScrollSettleTask?.cancel()
+                DispatchQueue.main.async {
+                    guard isVisible, !isSearching else { return }
+                    withAnimation {
+                        scroll.scrollTo(ListenNoteSection.editorScrollID, anchor: .top)
+                    }
+                }
+                noteScrollSettleTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard !Task.isCancelled, isVisible, !isSearching, !isListScrolling, !isEditingListenNote else { return }
+                    withAnimation {
+                        scroll.scrollTo(ListenNoteSection.editorScrollID, anchor: .top)
+                    }
+                    noteScrollSettleTask = nil
                 }
             }
             .onChange(of: scrollToNodeID) { _, targetID in
@@ -578,12 +683,12 @@ private struct EpisodeCaptionsPane: View {
             }
             .onChange(of: isEditingListenNote) { _, isEditing in
                 guard isEditing else { return }
-                scroll.scrollTo(ListenNoteSection.editorScrollID, anchor: .center)
+                scroll.scrollTo(ListenNoteSection.editorScrollID, anchor: .top)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
                 guard isVisible, isEditingListenNote || pendingSentenceQuote != nil else { return }
                 withAnimation {
-                    scroll.scrollTo(ListenNoteSection.editorScrollID, anchor: .center)
+                    scroll.scrollTo(ListenNoteSection.editorScrollID, anchor: .top)
                 }
             }
             .safeAreaInset(edge: .bottom) {
@@ -596,29 +701,46 @@ private struct EpisodeCaptionsPane: View {
 
     private var searchBar: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            TextField("在本集字幕中搜词", text: $searchQuery)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled(true)
-                .submitLabel(.search)
-                .accessibilityIdentifier("player.captions.search")
-            if !searchQuery.isEmpty {
-                Button {
-                    searchQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                TextField("在本集字幕中搜词", text: $searchQuery)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .submitLabel(.search)
+                    .accessibilityIdentifier("player.captions.search")
+                if !searchQuery.isEmpty {
+                    Button {
+                        searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除搜词")
+                    .accessibilityIdentifier("player.captions.search.clear")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除搜词")
-                .accessibilityIdentifier("player.captions.search.clear")
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(maxWidth: .infinity)
+
+            Button(action: onScrollToListenNote) {
+                Text("听后感")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("跳到听后感")
+            .accessibilityIdentifier("player.captions.scrollToListenNote")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func searchResultsSection(reading: PlayerReading) -> some View {

@@ -178,6 +178,71 @@ final class EpisodePresentationPolicyTests: XCTestCase {
         XCTAssertEqual(PlayerPlaybackPolicy.progressAfterSeek(target: 0.5, liveClock: 1.2), 0.5)
     }
 
+    func testReturnAnchorTimeoutConstantAndActiveWindow() {
+        XCTAssertEqual(EpisodeSeekPolicy.returnBackTimeoutSeconds, 15.0)
+        XCTAssertGreaterThanOrEqual(EpisodeSeekPolicy.returnBackTimeoutSeconds, 12.0)
+        XCTAssertLessThanOrEqual(EpisodeSeekPolicy.returnBackTimeoutSeconds, 20.0)
+        XCTAssertEqual(EpisodeSeekPolicy.returnBackThresholdSeconds, 15.0)
+
+        let t0 = Date(timeIntervalSince1970: 1_764_000_000)
+        let anchor = EpisodeSeekReturnAnchor(previousSeconds: 1301, targetSeconds: 490)
+
+        XCTAssertTrue(EpisodeSeekPolicy.isReturnAnchorActive(offeredAt: t0, at: t0))
+        XCTAssertEqual(EpisodeSeekPolicy.activeReturnAnchor(anchor, offeredAt: t0, at: t0), anchor)
+
+        let mid = t0.addingTimeInterval(7.5)
+        XCTAssertTrue(EpisodeSeekPolicy.isReturnAnchorActive(offeredAt: t0, at: mid))
+        XCTAssertEqual(EpisodeSeekPolicy.activeReturnAnchor(anchor, offeredAt: t0, at: mid), anchor)
+
+        let justBefore = t0.addingTimeInterval(14.9)
+        XCTAssertTrue(EpisodeSeekPolicy.isReturnAnchorActive(offeredAt: t0, at: justBefore))
+        XCTAssertEqual(EpisodeSeekPolicy.activeReturnAnchor(anchor, offeredAt: t0, at: justBefore), anchor)
+
+        let exactBoundary = t0.addingTimeInterval(15.0)
+        XCTAssertFalse(EpisodeSeekPolicy.isReturnAnchorActive(offeredAt: t0, at: exactBoundary))
+        XCTAssertNil(EpisodeSeekPolicy.activeReturnAnchor(anchor, offeredAt: t0, at: exactBoundary))
+
+        let justAfter = t0.addingTimeInterval(15.1)
+        XCTAssertFalse(EpisodeSeekPolicy.isReturnAnchorActive(offeredAt: t0, at: justAfter))
+        XCTAssertNil(EpisodeSeekPolicy.activeReturnAnchor(anchor, offeredAt: t0, at: justAfter))
+
+        let twentyFourMinutesLater = t0.addingTimeInterval(24 * 60)
+        XCTAssertFalse(EpisodeSeekPolicy.isReturnAnchorActive(offeredAt: t0, at: twentyFourMinutesLater))
+        XCTAssertNil(EpisodeSeekPolicy.activeReturnAnchor(anchor, offeredAt: t0, at: twentyFourMinutesLater))
+    }
+
+    func testReturnAnchorTimeoutEdgeCasesAndBackToCurrentIndependence() {
+        let t0 = Date(timeIntervalSince1970: 1_764_000_000)
+        let anchor = EpisodeSeekReturnAnchor(previousSeconds: 1301, targetSeconds: 490)
+
+        XCTAssertNil(EpisodeSeekPolicy.activeReturnAnchor(nil, offeredAt: t0, at: t0))
+        XCTAssertNil(EpisodeSeekPolicy.activeReturnAnchor(anchor, offeredAt: nil, at: t0))
+
+        let clockRollback = t0.addingTimeInterval(-1.0)
+        XCTAssertFalse(EpisodeSeekPolicy.isReturnAnchorActive(offeredAt: t0, at: clockRollback))
+        XCTAssertNil(EpisodeSeekPolicy.activeReturnAnchor(anchor, offeredAt: t0, at: clockRollback))
+
+        XCTAssertFalse(EpisodeSeekPolicy.isReturnAnchorActive(offeredAt: t0, at: t0, timeout: 0))
+        XCTAssertNil(EpisodeSeekPolicy.activeReturnAnchor(anchor, offeredAt: t0, at: t0, timeout: 0))
+        XCTAssertFalse(EpisodeSeekPolicy.isReturnAnchorActive(offeredAt: t0, at: t0, timeout: -5))
+        XCTAssertNil(EpisodeSeekPolicy.activeReturnAnchor(anchor, offeredAt: t0, at: t0, timeout: -5))
+        XCTAssertFalse(EpisodeSeekPolicy.isReturnAnchorActive(offeredAt: t0, at: t0, timeout: .nan))
+        XCTAssertNil(EpisodeSeekPolicy.activeReturnAnchor(anchor, offeredAt: t0, at: t0, timeout: .nan))
+
+        var followState = SegmentScrollFollowState()
+        followState.userDidScroll()
+        followState.nodeDisappeared("A")
+        XCTAssertTrue(followState.showsBackToCurrentButton(activeID: "A"))
+        XCTAssertNil(
+            EpisodeSeekPolicy.activeReturnAnchor(
+                anchor,
+                offeredAt: t0,
+                at: t0.addingTimeInterval(20.0)
+            )
+        )
+        XCTAssertTrue(followState.showsBackToCurrentButton(activeID: "A"))
+    }
+
     // MARK: - 第 2 条：句级底栏与长按防误触
 
     func testSentenceTapGuardBlocksReleaseTapRightAfterLongPress() {

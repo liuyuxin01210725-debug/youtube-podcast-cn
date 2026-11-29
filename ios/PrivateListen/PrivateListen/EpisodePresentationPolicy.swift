@@ -65,6 +65,36 @@ enum EpisodeSeekPolicy {
     /// 跨度达到或超过 15 秒的跳转提供「回到刚才」，避免无声定位或误跳丢掉原进度。
     static let returnBackThresholdSeconds: Double = 15.0
 
+    /// 「回到刚才」浮条的墙钟最长停留时间（秒）；超时自动清除，避免误跳提示长期叠在字幕上。
+    static let returnBackTimeoutSeconds: TimeInterval = 15.0
+
+    /// 判断在 `offeredAt` 创建的「回到刚才」锚点在 `now` 时刻是否仍有效。
+    /// 边界：`elapsed == timeout` 视为已超时；若系统时钟回拨（`elapsed < 0`）或 `timeout <= 0`，保守判定为失效，避免浮条永驻。
+    static func isReturnAnchorActive(
+        offeredAt: Date,
+        at now: Date = Date(),
+        timeout: TimeInterval = returnBackTimeoutSeconds
+    ) -> Bool {
+        guard timeout.isFinite, timeout > 0 else { return false }
+        let elapsed = now.timeIntervalSince(offeredAt)
+        guard elapsed.isFinite else { return false }
+        return elapsed >= 0 && elapsed < timeout
+    }
+
+    /// 返回未超时的「回到刚才」锚点；已超时或缺少创建时间时返回 `nil`。
+    static func activeReturnAnchor(
+        _ anchor: EpisodeSeekReturnAnchor?,
+        offeredAt: Date?,
+        at now: Date = Date(),
+        timeout: TimeInterval = returnBackTimeoutSeconds
+    ) -> EpisodeSeekReturnAnchor? {
+        guard let anchor, let offeredAt,
+              isReturnAnchorActive(offeredAt: offeredAt, at: now, timeout: timeout) else {
+            return nil
+        }
+        return anchor
+    }
+
     static func shouldOfferReturnBack(
         from previousSeconds: Double,
         to targetSeconds: Double,

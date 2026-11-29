@@ -117,7 +117,6 @@ struct ListenNoteSection: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(Color.primary.opacity(0.08), lineWidth: 1)
                 )
-                .id(Self.editorScrollID)
 
                 if !listenNotes.isReadOnly {
                     Text("先点输入框，再用系统键盘的麦克风听写；语音处理遵循你的系统与键盘设置。")
