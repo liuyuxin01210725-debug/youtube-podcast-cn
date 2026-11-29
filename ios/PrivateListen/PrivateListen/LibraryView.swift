@@ -186,6 +186,9 @@ struct LibraryView: View {
                 } else if let route = DebugBilingualFixtureRoute.resolve() {
                     path.append(route)
                 } else if let route = DebugListenPicksFixtureRoute.resolve() {
+                    if DebugListenPicksFixtureRoute.shouldResetProgress() {
+                        library.resetDebugProgress(for: route.episode)
+                    }
                     path.append(route)
                 }
             }

@@ -402,6 +402,27 @@ final class LibraryStore: ObservableObject {
         saveProgressMap()
     }
 
+    #if DEBUG
+    func resetDebugProgress(for episode: Episode) {
+        let keys = Set([episode.id, episode.mediaKey])
+        var progressChanged = false
+        var bookkeepingChanged = false
+        for key in keys {
+            if progress.removeValue(forKey: key) != nil {
+                progressChanged = true
+            }
+            if continueTouched.removeValue(forKey: key) != nil {
+                bookkeepingChanged = true
+            }
+            if continueDismissedIDs.remove(key) != nil {
+                bookkeepingChanged = true
+            }
+        }
+        if progressChanged { saveProgressMap() }
+        if bookkeepingChanged { saveContinueBookkeeping() }
+    }
+    #endif
+
     /// The 「继续播放」 card: newest unfinished playhead or saved replay cursor
     /// (a few seconds count; the 5s floor stays on `isInProgress`), capped by
     /// `ContinueListening.displayLimit` (1).

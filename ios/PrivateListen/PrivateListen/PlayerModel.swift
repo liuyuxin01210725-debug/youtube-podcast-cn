@@ -37,6 +37,14 @@ final class PlayerModel: ObservableObject {
     /// writes 0 over the saved episode and the next launch starts over.
     private var positionTrusted = false
     private var pendingResume: Double?
+    private struct PendingSeek {
+        let targetSeconds: Double
+        let autoplay: Bool
+        let clearClip: Bool
+        let waitForPlaybackAdvance: Bool
+        let keepTransportRunning: Bool
+    }
+    private var pendingSeek: PendingSeek?
     private var playWhenReady = false
     private var podcastCheckpointCompletion: Bool? = false
     private var reachedEnd = false
@@ -116,6 +124,7 @@ final class PlayerModel: ObservableObject {
         openGeneration += 1
         let generation = openGeneration
         pendingResume = nil
+        pendingSeek = nil
         playWhenReady = false
         podcastCheckpointCompletion = false
         reachedEnd = false
@@ -164,13 +173,15 @@ final class PlayerModel: ObservableObject {
                 guard let self, self.openGeneration == generation else { return }
                 if status == .failed {
                     self.pendingResume = nil
+                    self.pendingSeek = nil
                     self.playWhenReady = false
                     self.errorText = "这段音频打不开。"
                     self.isPlaying = false
                     self.updateNowPlaying()
                 } else if status == .readyToPlay {
                     self.applyPendingResume(generation: generation)
-                    if self.playWhenReady, !self.resumeSeekInFlight { self.resume() }
+                    self.applyPendingSeek(generation: generation)
+                    if self.playWhenReady, !self.resumeSeekInFlight, self.pendingSeek == nil { self.resume() }
                 }
             }
             .store(in: &itemWatchers)
@@ -217,12 +228,25 @@ final class PlayerModel: ObservableObject {
         seekToResumePoint(start, generation: generation, seekID: seekID, allowRetry: true)
     }
 
+    private func applyPendingSeek(generation: Int) {
+        guard openGeneration == generation, let pending = pendingSeek else { return }
+        pendingSeek = nil
+        seek(
+            to: pending.targetSeconds,
+            autoplay: pending.autoplay,
+            clearClip: pending.clearClip,
+            waitForPlaybackAdvance: pending.waitForPlaybackAdvance,
+            keepTransportRunning: pending.keepTransportRunning
+        )
+    }
+
     private func seekToResumePoint(_ start: Double, generation: Int, seekID: Int, allowRetry: Bool) {
         let target = CMTime(seconds: start, preferredTimescale: 600)
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self, self.openGeneration == generation, self.resumeSeekID == seekID else { return }
-                let landed = self.player.currentTime().seconds
+                let rawLanded = self.player.currentTime().seconds
+                let landed = (rawLanded.isFinite && rawLanded < 0 && rawLanded > -0.1) ? 0 : rawLanded
                 guard PlayerPlaybackPolicy.didLandSeek(finished: finished, target: start, liveClock: landed) else {
                     if allowRetry {
                         self.seekToResumePoint(start, generation: generation, seekID: seekID, allowRetry: false)
@@ -253,7 +277,7 @@ final class PlayerModel: ObservableObject {
 
     func resume() {
         guard errorText == nil, let item = player.currentItem else { return }
-        if pendingResume != nil || resumeSeekInFlight || item.status != .readyToPlay {
+        if pendingResume != nil || pendingSeek != nil || resumeSeekInFlight || item.status != .readyToPlay {
             playWhenReady = true
             return
         }
@@ -419,7 +443,7 @@ final class PlayerModel: ObservableObject {
     }
 
     func seek(to seconds: Double, autoplay: Bool? = nil, clearClip: Bool = true, waitForPlaybackAdvance: Bool = false, keepTransportRunning: Bool = false) {
-        guard seconds.isFinite, player.currentItem != nil else { return }
+        guard seconds.isFinite, let item = player.currentItem, item.status != .failed else { return }
         pausedAt = nil
         if clearClip {
             clearClipPlayback(restoreListenMarkWrites: true)
@@ -430,7 +454,8 @@ final class PlayerModel: ObservableObject {
         let upper = duration > 0 ? duration : max(seconds, 0)
         let targetSeconds = min(max(0, seconds), upper)
         let continueRunning = keepTransportRunning && (isPlaying || player.rate > 0)
-        playWhenReady = autoplay ?? (continueRunning || isPlaying || (keepTransportRunning && playWhenReady))
+        let shouldPlay = autoplay ?? (continueRunning || isPlaying || (keepTransportRunning && playWhenReady))
+        playWhenReady = shouldPlay
         if !continueRunning {
             player.pause()
             isPlaying = false
@@ -438,6 +463,18 @@ final class PlayerModel: ObservableObject {
         positionTrusted = false
         pendingResume = nil
         resumeSeekID += 1
+        if item.status != .readyToPlay {
+            resumeSeekInFlight = false
+            pendingSeek = PendingSeek(
+                targetSeconds: targetSeconds,
+                autoplay: shouldPlay,
+                clearClip: clearClip,
+                waitForPlaybackAdvance: waitForPlaybackAdvance,
+                keepTransportRunning: keepTransportRunning
+            )
+            return
+        }
+        pendingSeek = nil
         resumeSeekInFlight = true
         let seekID = resumeSeekID
         let generation = openGeneration
@@ -449,7 +486,8 @@ final class PlayerModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.openGeneration == generation, self.resumeSeekID == seekID else { return }
                 self.resumeSeekInFlight = false
-                let landed = self.player.currentTime().seconds
+                let rawLanded = self.player.currentTime().seconds
+                let landed = (rawLanded.isFinite && rawLanded < 0 && rawLanded > -0.1) ? 0 : rawLanded
                 let tolerance = waitForPlaybackAdvance || !clearClip || self.currentBookReference != nil ? 1.0 : 0.1
                 guard PlayerPlaybackPolicy.didLandSeek(
                     finished: finished, target: targetSeconds, liveClock: landed, tolerance: tolerance
@@ -460,6 +498,9 @@ final class PlayerModel: ObservableObject {
                     self.errorText = "未能定位到这一段，请重新打开音频。"
                     self.updateNowPlaying()
                     return
+                }
+                if self.errorText == "未能定位到这一段，请重新打开音频。" {
+                    self.errorText = nil
                 }
                 self.reachedEnd = false
                 self.positionTrusted = true
@@ -565,7 +606,7 @@ final class PlayerModel: ObservableObject {
     }
 
     private func handleEnded() {
-        guard positionTrusted, !resumeSeekInFlight else { return }
+        guard positionTrusted, !resumeSeekInFlight, pendingSeek == nil else { return }
         let liveClock = player.currentTime().seconds
         let itemDuration = player.currentItem?.duration.seconds ?? .nan
         // A notification queued before a restart can arrive after its seek lands.

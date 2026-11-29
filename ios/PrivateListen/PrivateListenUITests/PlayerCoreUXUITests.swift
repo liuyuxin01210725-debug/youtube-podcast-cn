@@ -10,27 +10,30 @@ final class PlayerCoreUXUITests: XCTestCase {
 
     func testPlayingAcrossSidesAndSeekingToBoundNode() throws {
         let app = try openFixture("CORE_UX_SEGMENTED_ID")
-        let aClock = app.staticTexts["player.elapsed"]
+        let clockLabel = app.staticTexts["player.elapsed"]
         let transport = app.buttons["player.transport"]
         if transport.label != "暂停" { transport.tap() }
         let markers = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "player.timeline.node."))
         XCTAssertTrue(markers.firstMatch.waitForExistence(timeout: 25))
-        let origin = try seconds(aClock)
-        try waitForAdvance(aClock, from: origin)
-        let beforeSwitch = try seconds(aClock)
+        let origin = try seconds(clockLabel)
+        try waitForAdvance(clockLabel, from: origin)
+
+        let beforeSwitch = try seconds(clockLabel)
         let switchedAt = Date()
-        switchSide(in: app, toReading: true)
-        let bClock = app.staticTexts["player.reading.elapsed"]
-        XCTAssertTrue(bClock.waitForExistence(timeout: 5))
-        let onB = try seconds(bClock)
-        XCTAssertGreaterThanOrEqual(onB, beforeSwitch)
-        XCTAssertLessThanOrEqual(onB - beforeSwitch, Int(-switchedAt.timeIntervalSinceNow * 2) + 3)
-        try waitForAdvance(bClock, from: onB)
-        captureAcceptanceScreenshot("core-ux-reading")
-        switchSide(in: app, toReading: false)
+        switchTab(in: app, toGuide: true)
+        XCTAssertTrue(app.buttons["player.chrome.expand"].waitForExistence(timeout: 5))
+        let onGuide = try seconds(clockLabel)
+        XCTAssertGreaterThanOrEqual(onGuide, beforeSwitch)
+        XCTAssertLessThanOrEqual(onGuide - beforeSwitch, Int(-switchedAt.timeIntervalSinceNow * 2) + 3)
+        try waitForAdvance(clockLabel, from: onGuide)
+        captureAcceptanceScreenshot("core-ux-guide")
+
+        switchTab(in: app, toGuide: false)
+        XCTAssertTrue(app.sliders["player.timeline.slider"].waitForExistence(timeout: 5))
         XCTAssertEqual(transport.label, "暂停")
-        XCTAssertGreaterThan(try seconds(aClock), onB)
-        let current = try seconds(aClock)
+        XCTAssertGreaterThan(try seconds(clockLabel), onGuide)
+
+        let current = try seconds(clockLabel)
         let marker = try XCTUnwrap(markers.allElementsBoundByIndex.first {
             guard let label = $0.label.components(separatedBy: "，").first, let target = clock(label)
             else { return false }
@@ -39,11 +42,11 @@ final class PlayerCoreUXUITests: XCTestCase {
         let target = try XCTUnwrap(clock(marker.label.components(separatedBy: "，")[0]))
         marker.tap()
         let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard let actual = self.clock(aClock.label) else { return false }
+            guard let actual = self.clock(clockLabel.label) else { return false }
             return actual >= target && actual <= target + 6 && transport.label == "暂停"
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 5), .completed)
-        try waitForAdvance(aClock, from: try seconds(aClock))
+        try waitForAdvance(clockLabel, from: try seconds(clockLabel))
     }
 
     func testContinuousTimelineAndDirectNoteEntry() throws {
@@ -51,7 +54,13 @@ final class PlayerCoreUXUITests: XCTestCase {
         XCTAssertTrue(app.sliders["player.timeline.slider"].isHittable)
         XCTAssertTrue(app.buttons["player.skip.back"].isHittable)
         XCTAssertTrue(app.buttons["player.skip.forward"].isHittable)
-        XCTAssertTrue(app.staticTexts["听后感"].isHittable)
+        XCTAssertTrue(app.staticTexts["player.reading.empty"].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.staticTexts["player.reading.originalHint"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "player.timeline.node.")).firstMatch.exists)
+
+        let editor = app.textViews["player.listenNote.editor"]
+        XCTAssertTrue(scrollToElement(editor, in: app))
+        XCTAssertTrue(app.staticTexts["听后感"].exists)
         XCTAssertTrue(app.staticTexts["player.listenNote.placeholder"].exists)
         let noteDictationHint = app.staticTexts["player.listenNote.dictationHint"]
         XCTAssertTrue(noteDictationHint.exists)
@@ -61,19 +70,19 @@ final class PlayerCoreUXUITests: XCTestCase {
         )
         XCTAssertFalse(noteDictationHint.label.contains("不录音"))
         XCTAssertFalse(noteDictationHint.label.contains("不上传"))
-        let editor = app.textViews["player.listenNote.editor"]
-        XCTAssertTrue(editor.isHittable)
         captureAcceptanceScreenshot("core-ux-playback")
+
         editor.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
         editor.typeText("Core UX")
         XCTAssertEqual(editor.value as? String, "Core UX")
-        switchSide(in: app, toReading: true)
-        XCTAssertTrue(app.staticTexts["player.reading.empty"].waitForExistence(timeout: 20))
-        XCTAssertFalse(app.staticTexts["player.reading.originalHint"].exists)
-        switchSide(in: app, toReading: false)
+
+        switchTab(in: app, toGuide: true)
+        XCTAssertTrue(app.buttons["player.chrome.expand"].waitForExistence(timeout: 5))
+        switchTab(in: app, toGuide: false)
+        XCTAssertTrue(scrollToElement(editor, in: app))
         XCTAssertEqual(editor.value as? String, "Core UX")
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "player.timeline.node.")).firstMatch.exists)
+
         let transport = app.buttons["player.transport"]
         if transport.label != "暂停" { transport.tap() }
         let elapsed = app.staticTexts["player.elapsed"]
@@ -83,7 +92,7 @@ final class PlayerCoreUXUITests: XCTestCase {
     func testListenAlongCaptureAndEmptyReadingPeek() throws {
         let app = try openFixture("CORE_UX_EMPTY_ID")
         let capture = app.buttons["player.listenAlong.capture"]
-        XCTAssertTrue(capture.waitForExistence(timeout: 8))
+        XCTAssertTrue(scrollToElement(capture, in: app))
         capture.tap()
 
         let editor = app.textFields["player.listenAlong.editor"]
@@ -108,7 +117,6 @@ final class PlayerCoreUXUITests: XCTestCase {
         XCTAssertTrue(noteButton.label.contains("Step2 note"))
         captureAcceptanceScreenshot("core-ux-listen-along")
 
-        switchSide(in: app, toReading: true)
         let empty = app.staticTexts["player.reading.empty"]
         let firstParagraph = app.staticTexts["player.reading.paragraph.0"]
         if empty.waitForExistence(timeout: 15) {
@@ -116,14 +124,14 @@ final class PlayerCoreUXUITests: XCTestCase {
             XCTAssertTrue(empty.exists)
         } else if firstParagraph.waitForExistence(timeout: 5) {
             firstParagraph.press(forDuration: 0.8)
+            openOriginalInSentenceSheet(in: app)
             assertOriginalPeekShown(in: app)
-            app.buttons["关闭"].tap()
+            app.buttons["player.sentence.sheet.close"].tap()
         } else {
-            XCTFail("Expected either empty reading state or transcript paragraph on B side")
+            XCTFail("Expected either empty reading state or transcript paragraph on captions tab")
         }
 
-        switchSide(in: app, toReading: false)
-        XCTAssertTrue(app.textViews["player.listenNote.editor"].waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollToElement(app.textViews["player.listenNote.editor"], in: app))
 
         let deleteButton = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "player.listenAlong.delete.")).firstMatch
         if deleteButton.exists, deleteButton.isHittable {
@@ -133,18 +141,15 @@ final class PlayerCoreUXUITests: XCTestCase {
 
     func testOriginalPeekOnSegmentedEpisodeWithoutStoppingPlayback() throws {
         let app = try openFixture("CORE_UX_SEGMENTED_ID")
-        let aClock = app.staticTexts["player.elapsed"]
+        let clockLabel = app.staticTexts["player.elapsed"]
         let transport = app.buttons["player.transport"]
         if transport.label != "暂停" { transport.tap() }
-        let origin = try seconds(aClock)
-        try waitForAdvance(aClock, from: origin)
+        let origin = try seconds(clockLabel)
+        try waitForAdvance(clockLabel, from: origin)
 
-        switchSide(in: app, toReading: true)
-        let bClock = app.staticTexts["player.reading.elapsed"]
-        XCTAssertTrue(bClock.waitForExistence(timeout: 5))
         let originalHint = app.staticTexts["player.reading.originalHint"]
         XCTAssertTrue(originalHint.waitForExistence(timeout: 15))
-        let beforePeek = try seconds(bClock)
+        let beforePeek = try seconds(clockLabel)
 
         let firstParagraph = app.staticTexts["player.reading.paragraph.0"]
         if scrollToElement(firstParagraph, in: app) {
@@ -155,19 +160,16 @@ final class PlayerCoreUXUITests: XCTestCase {
             firstNode.press(forDuration: 0.8)
         }
 
+        openOriginalInSentenceSheet(in: app)
         let unavailable = app.staticTexts["player.reading.original.unavailable"]
         XCTAssertTrue(unavailable.waitForExistence(timeout: 5))
         XCTAssertEqual(unavailable.label, "本集没有对应原文")
         XCTAssertFalse(app.staticTexts["player.reading.original"].exists)
         captureAcceptanceScreenshot("core-ux-original-peek")
-        app.buttons["关闭"].tap()
+        app.buttons["player.sentence.sheet.close"].tap()
 
-        XCTAssertTrue(bClock.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(try seconds(bClock), beforePeek)
-
-        switchSide(in: app, toReading: false)
-        XCTAssertTrue(aClock.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(try seconds(aClock), beforePeek)
+        XCTAssertTrue(clockLabel.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(try seconds(clockLabel), beforePeek)
         XCTAssertEqual(transport.label, "暂停")
     }
 
@@ -177,36 +179,44 @@ final class PlayerCoreUXUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.navigationBars["正在播放"].waitForExistence(timeout: 8))
 
-        switchSide(in: app, toReading: true)
         let originalHint = app.staticTexts["player.reading.originalHint"]
         XCTAssertTrue(originalHint.waitForExistence(timeout: 10))
         let firstParagraph = app.staticTexts["player.reading.paragraph.0"]
-        XCTAssertTrue(firstParagraph.waitForExistence(timeout: 10))
+        XCTAssertTrue(scrollToElement(firstParagraph, in: app))
         firstParagraph.press(forDuration: 0.8)
 
+        openOriginalInSentenceSheet(in: app)
         let original = app.staticTexts["player.reading.original"]
         XCTAssertTrue(original.waitForExistence(timeout: 5))
         XCTAssertTrue(original.label.contains("First synthetic English original paragraph"))
         XCTAssertFalse(app.staticTexts["player.reading.original.unavailable"].exists)
         captureAcceptanceScreenshot("core-ux-original-peek-bilingual")
-        app.buttons["关闭"].tap()
+        app.buttons["player.sentence.sheet.close"].tap()
 
         let secondParagraph = app.staticTexts["player.reading.paragraph.1"]
-        XCTAssertTrue(secondParagraph.waitForExistence(timeout: 5))
+        XCTAssertTrue(scrollToElement(secondParagraph, in: app))
         secondParagraph.press(forDuration: 0.8)
+        openOriginalInSentenceSheet(in: app)
         XCTAssertTrue(original.waitForExistence(timeout: 5))
         XCTAssertTrue(original.label.contains("Second synthetic English paragraph"))
         XCTAssertFalse(app.staticTexts["player.reading.original.unavailable"].exists)
-        app.buttons["关闭"].tap()
+        app.buttons["player.sentence.sheet.close"].tap()
 
         let firstNode = app.buttons["player.reading.node.vp-bilingual-1"]
         if firstNode.waitForExistence(timeout: 5), firstNode.isHittable {
             firstNode.press(forDuration: 0.8)
+            openOriginalInSentenceSheet(in: app)
             XCTAssertTrue(original.waitForExistence(timeout: 5))
             XCTAssertTrue(original.label.contains("First synthetic English original paragraph"))
             XCTAssertFalse(app.staticTexts["player.reading.original.unavailable"].exists)
-            app.buttons["关闭"].tap()
+            app.buttons["player.sentence.sheet.close"].tap()
         }
+    }
+
+    private func openOriginalInSentenceSheet(in app: XCUIApplication) {
+        let originalAction = app.buttons["player.sentence.action.original"]
+        XCTAssertTrue(originalAction.waitForExistence(timeout: 5))
+        originalAction.tap()
     }
 
     private func assertOriginalPeekShown(in app: XCUIApplication) {
@@ -238,8 +248,8 @@ final class PlayerCoreUXUITests: XCTestCase {
         return app
     }
 
-    private func switchSide(in app: XCUIApplication, toReading: Bool) {
-        app.segmentedControls["player.side"].buttons[toReading ? "B 面 · 译稿与分段" : "A 面 · 播放"].tap()
+    private func switchTab(in app: XCUIApplication, toGuide: Bool) {
+        app.buttons[toGuide ? "player.tabs.guide" : "player.tabs.captions"].tap()
     }
 
     private func clock(_ label: String) -> Int? {

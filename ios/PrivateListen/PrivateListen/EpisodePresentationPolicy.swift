@@ -1,0 +1,503 @@
+import Foundation
+
+// MARK: - 1. 字幕/精选/搜词跳转防出声策略
+
+enum EpisodeSeekIntent: Equatable {
+    /// 点一句正文、「先听这几段」、本集搜词结果等常规跳转。
+    case tapJump
+    /// 句级底栏里明确的「从这里播放」（暂停时唯一会开始播放的入口）。
+    case explicitPlayFromHere
+    /// 点击「回到刚才」返回原进度，同样遵守防出声，且不再套娃生成新锚点。
+    case returnBack
+}
+
+struct EpisodeSeekContext: Equatable {
+    /// 只看本集播放态；另一集正在播时必须为 false。
+    var isCurrentEpisode: Bool
+    /// `PlayerModel.isPlaying`
+    var isPlayerPlaying: Bool
+    /// 列表正在拖动或惯性滑动、尚未停稳时为 true。
+    var isScrollDeceleratingOrDragging: Bool
+    /// 句级底栏已打开或长按防误触窗口期内为 true。
+    var isInteractionBlocked: Bool
+    var currentSeconds: Double
+    var targetSeconds: Double
+    var intent: EpisodeSeekIntent
+}
+
+struct EpisodeSeekReturnAnchor: Equatable {
+    let previousSeconds: Double
+    let targetSeconds: Double
+
+    var deltaSeconds: Double {
+        abs(targetSeconds - previousSeconds)
+    }
+}
+
+struct EpisodeSeekDecision: Equatable {
+    enum Action: Equatable {
+        case ignore
+        case seekOnly(target: Double)
+        case seekAndPlay(target: Double)
+    }
+
+    let action: Action
+    let returnAnchor: EpisodeSeekReturnAnchor?
+
+    static let ignored = EpisodeSeekDecision(action: .ignore, returnAnchor: nil)
+
+    var targetSeconds: Double? {
+        switch action {
+        case .ignore: return nil
+        case .seekOnly(let target), .seekAndPlay(let target): return target
+        }
+    }
+
+    var shouldAutoplay: Bool {
+        switch action {
+        case .seekAndPlay: return true
+        case .ignore, .seekOnly: return false
+        }
+    }
+}
+
+enum EpisodeSeekPolicy {
+    /// 跨度达到或超过 15 秒的跳转提供「回到刚才」，避免无声定位或误跳丢掉原进度。
+    static let returnBackThresholdSeconds: Double = 15.0
+
+    /// 「回到刚才」浮条的墙钟最长停留时间（秒）；超时自动清除，避免误跳提示长期叠在字幕上。
+    static let returnBackTimeoutSeconds: TimeInterval = 15.0
+
+    /// 判断在 `offeredAt` 创建的「回到刚才」锚点在 `now` 时刻是否仍有效。
+    /// 边界：`elapsed == timeout` 视为已超时；若系统时钟回拨（`elapsed < 0`）或 `timeout <= 0`，保守判定为失效，避免浮条永驻。
+    static func isReturnAnchorActive(
+        offeredAt: Date,
+        at now: Date = Date(),
+        timeout: TimeInterval = returnBackTimeoutSeconds
+    ) -> Bool {
+        guard timeout.isFinite, timeout > 0 else { return false }
+        let elapsed = now.timeIntervalSince(offeredAt)
+        guard elapsed.isFinite else { return false }
+        return elapsed >= 0 && elapsed < timeout
+    }
+
+    /// 返回未超时的「回到刚才」锚点；已超时或缺少创建时间时返回 `nil`。
+    static func activeReturnAnchor(
+        _ anchor: EpisodeSeekReturnAnchor?,
+        offeredAt: Date?,
+        at now: Date = Date(),
+        timeout: TimeInterval = returnBackTimeoutSeconds
+    ) -> EpisodeSeekReturnAnchor? {
+        guard let anchor, let offeredAt,
+              isReturnAnchorActive(offeredAt: offeredAt, at: now, timeout: timeout) else {
+            return nil
+        }
+        return anchor
+    }
+
+    static func shouldOfferReturnBack(
+        from previousSeconds: Double,
+        to targetSeconds: Double,
+        threshold: Double = returnBackThresholdSeconds
+    ) -> Bool {
+        guard previousSeconds.isFinite, previousSeconds >= 0,
+              targetSeconds.isFinite, targetSeconds >= 0,
+              threshold.isFinite, threshold > 0 else {
+            return false
+        }
+        return abs(targetSeconds - previousSeconds) >= threshold
+    }
+
+    static func decide(
+        _ context: EpisodeSeekContext,
+        returnBackThreshold: Double = returnBackThresholdSeconds
+    ) -> EpisodeSeekDecision {
+        guard !context.isInteractionBlocked,
+              !context.isScrollDeceleratingOrDragging,
+              context.targetSeconds.isFinite,
+              context.targetSeconds >= 0 else {
+            return .ignored
+        }
+
+        // 只看本集播放态：另一集正在播不得当成本集正在播。
+        let isThisEpisodePlaying = context.isCurrentEpisode && context.isPlayerPlaying
+        let shouldPlay: Bool
+        switch context.intent {
+        case .explicitPlayFromHere:
+            shouldPlay = true
+        case .tapJump, .returnBack:
+            shouldPlay = isThisEpisodePlaying
+        }
+
+        let action: EpisodeSeekDecision.Action = shouldPlay
+            ? .seekAndPlay(target: context.targetSeconds)
+            : .seekOnly(target: context.targetSeconds)
+
+        let anchor: EpisodeSeekReturnAnchor?
+        if context.intent != .returnBack,
+           context.isCurrentEpisode,
+           shouldOfferReturnBack(
+               from: context.currentSeconds,
+               to: context.targetSeconds,
+               threshold: returnBackThreshold
+           ) {
+            anchor = EpisodeSeekReturnAnchor(
+                previousSeconds: context.currentSeconds,
+                targetSeconds: context.targetSeconds
+            )
+        } else {
+            anchor = nil
+        }
+
+        return EpisodeSeekDecision(action: action, returnAnchor: anchor)
+    }
+}
+
+// MARK: - 2. 句级底栏与长按防误触
+
+struct EpisodeSentenceTapGuard: Equatable {
+    static let longPressSuppressWindowSeconds: TimeInterval = 0.6
+
+    private(set) var lastLongPressDate: Date?
+
+    mutating func recordLongPress(at now: Date = Date()) {
+        lastLongPressDate = now
+    }
+
+    mutating func clear() {
+        lastLongPressDate = nil
+    }
+
+    func shouldSuppressTap(sheetPresented: Bool, at now: Date = Date()) -> Bool {
+        if sheetPresented { return true }
+        guard let lastLongPressDate else { return false }
+        let elapsed = now.timeIntervalSince(lastLongPressDate)
+        return elapsed >= 0 && elapsed < Self.longPressSuppressWindowSeconds
+    }
+}
+
+/// 打开句级底栏时捕获的不可变快照；钉住所选句，不随播放推进改换目标。
+struct EpisodeSentenceTarget: Identifiable, Equatable {
+    let id: String
+    let sentenceID: String
+    let text: String
+    let timeSeconds: Double?
+    let originalText: String?
+    let canPlayFromHere: Bool
+
+    init(
+        sentenceID: String,
+        text: String,
+        timeSeconds: Double?,
+        originalText: String?,
+        canPlayFromHere: Bool
+    ) {
+        self.id = "\(sentenceID)-\(timeSeconds.map { String(Int($0.rounded())) } ?? "na")"
+        self.sentenceID = sentenceID
+        self.text = text
+        self.timeSeconds = timeSeconds
+        self.originalText = originalText
+        self.canPlayFromHere = canPlayFromHere
+    }
+
+    var timeLabel: String {
+        if let timeSeconds, timeSeconds.isFinite, timeSeconds >= 0 {
+            return listenClock(timeSeconds)
+        }
+        return "译稿句"
+    }
+}
+
+enum EpisodeSentenceAction: String, Equatable, Identifiable {
+    case note
+    case playFromHere
+    case copy
+    case viewOriginal
+
+    var id: String { rawValue }
+}
+
+enum EpisodeSentenceSheetPolicy {
+    /// 第一期只放声间当时已经能完成的动作：不做海报，不放「问问这句」空入口。
+    static func availableActions(
+        for target: EpisodeSentenceTarget,
+        canWriteListenNote: Bool
+    ) -> [EpisodeSentenceAction] {
+        var actions: [EpisodeSentenceAction] = []
+        if canWriteListenNote {
+            actions.append(.note)
+        }
+        if target.canPlayFromHere, let seconds = target.timeSeconds, seconds.isFinite, seconds >= 0 {
+            actions.append(.playFromHere)
+        }
+        if !target.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            actions.append(.copy)
+        }
+        actions.append(.viewOriginal)
+        return actions
+    }
+}
+
+// MARK: - 3. 单集页签按实货显隐
+
+enum EpisodeContentTab: String, CaseIterable, Identifiable, Hashable {
+    case captions
+    case guide
+    case deepRead
+    case qa
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .captions: return "字幕"
+        case .guide: return "导读"
+        case .deepRead: return "精读"
+        case .qa: return "问答"
+        }
+    }
+
+    var accessibilityIdentifier: String {
+        "player.tabs.\(rawValue)"
+    }
+}
+
+enum EpisodeTabPolicy {
+    /// 预留四槽（字幕/导读/精读/问答），第一期常驻字幕与导读。
+    /// 精读仅在确有与导读不是同一份长摘要的独立长文时出现；问答仅在围段追问真正落地后出现。
+    static func visibleTabs(
+        hasIndependentDeepRead: Bool = false,
+        hasSegmentQA: Bool = false
+    ) -> [EpisodeContentTab] {
+        var tabs: [EpisodeContentTab] = [.captions, .guide]
+        if hasIndependentDeepRead {
+            tabs.append(.deepRead)
+        }
+        if hasSegmentQA {
+            tabs.append(.qa)
+        }
+        return tabs
+    }
+
+    static func defaultTab(visibleTabs: [EpisodeContentTab]) -> EpisodeContentTab {
+        if visibleTabs.contains(.captions) {
+            return .captions
+        }
+        return visibleTabs.first ?? .captions
+    }
+
+    static func normalizedSelection(
+        _ current: EpisodeContentTab,
+        visibleTabs: [EpisodeContentTab]
+    ) -> EpisodeContentTab {
+        if visibleTabs.contains(current) {
+            return current
+        }
+        return defaultTab(visibleTabs: visibleTabs)
+    }
+}
+
+// MARK: - 4. 播放器在字幕页展开，其它页收成一条
+
+enum EpisodePlayerChromePolicy {
+    static func isExpanded(
+        tab: EpisodeContentTab,
+        manuallyExpanded: Bool,
+        isKeyboardVisible: Bool
+    ) -> Bool {
+        if isKeyboardVisible {
+            return false
+        }
+        if tab == .captions {
+            return true
+        }
+        return manuallyExpanded
+    }
+}
+
+// MARK: - 6. 「先听这几段」卡片显示与撤掉持久化
+
+enum ListenPicksCardPolicy {
+    static func shouldShow(
+        picks: [ListenPick],
+        isDismissed: Bool,
+        isUnavailable: Bool,
+        isPendingTranscript: Bool
+    ) -> Bool {
+        guard !isUnavailable, !isPendingTranscript, !isDismissed else { return false }
+        return !picks.isEmpty
+    }
+}
+
+final class ListenPicksDismissStore {
+    static let storageKey = "PrivateListen.dismissedListenPicks.v1"
+
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func isDismissed(mediaKey: String) -> Bool {
+        loadKeys().contains(mediaKey)
+    }
+
+    func dismiss(mediaKey: String) {
+        guard !mediaKey.isEmpty else { return }
+        var keys = loadKeys()
+        guard keys.insert(mediaKey).inserted else { return }
+        saveKeys(keys)
+    }
+
+    func reset(mediaKey: String) {
+        guard !mediaKey.isEmpty else { return }
+        var keys = loadKeys()
+        guard keys.remove(mediaKey) != nil else { return }
+        saveKeys(keys)
+    }
+
+    private func saveKeys(_ keys: Set<String>) {
+        if let data = try? JSONEncoder().encode(Array(keys).sorted()) {
+            defaults.set(data, forKey: Self.storageKey)
+        }
+    }
+
+    private func loadKeys() -> Set<String> {
+        guard let data = defaults.data(forKey: Self.storageKey),
+              let keys = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return Set(keys)
+    }
+}
+
+// MARK: - 7. 本集搜词
+
+struct EpisodeSearchHit: Equatable, Identifiable {
+    enum Kind: Equatable {
+        case node(ListenViewpoint)
+        case line(index: Int, line: PlayerReading.Line)
+    }
+
+    let id: String
+    let kind: Kind
+    let text: String
+    let secondaryText: String?
+    let timeSeconds: Double?
+    let canSeek: Bool
+}
+
+enum EpisodeTranscriptSearch {
+    static func normalizedQuery(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func tokens(from raw: String) -> [String] {
+        normalizedQuery(raw)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+            .filter { !$0.isEmpty }
+    }
+
+    static func search(
+        query rawQuery: String,
+        nodes: [ListenViewpoint],
+        lines: [PlayerReading.Line],
+        canSeekNodes: Bool
+    ) -> [EpisodeSearchHit] {
+        let terms = tokens(from: rawQuery)
+        guard !terms.isEmpty else { return [] }
+
+        var hits: [EpisodeSearchHit] = []
+
+        for node in nodes {
+            let mainText = node.viewpointText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let spanText = node.span?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let mainMatches = matchesAll(terms, in: mainText)
+            let combinedMatches = mainMatches || matchesAll(terms, in: mainText + " " + spanText)
+            guard combinedMatches else { continue }
+
+            let validStart = node.tStart.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+            let secondary = (!mainMatches && !spanText.isEmpty) ? spanText : nil
+            hits.append(
+                EpisodeSearchHit(
+                    id: "node-\(node.id)",
+                    kind: .node(node),
+                    text: mainText,
+                    secondaryText: secondary,
+                    timeSeconds: validStart,
+                    canSeek: canSeekNodes && validStart != nil
+                )
+            )
+        }
+
+        for (index, line) in lines.enumerated() {
+            let display = line.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let original = line.originalText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let displayMatches = matchesAll(terms, in: display)
+            let combinedMatches = displayMatches || (!original.isEmpty && matchesAll(terms, in: display + " " + original))
+            guard combinedMatches else { continue }
+
+            let secondary = (!displayMatches && !original.isEmpty) ? original : nil
+            hits.append(
+                EpisodeSearchHit(
+                    id: "line-\(index)-\(line.id)",
+                    kind: .line(index: index, line: line),
+                    text: display,
+                    secondaryText: secondary,
+                    timeSeconds: nil,
+                    canSeek: false
+                )
+            )
+        }
+
+        return hits
+    }
+
+    private static func matchesAll(_ terms: [String], in haystack: String) -> Bool {
+        guard !haystack.isEmpty else { return false }
+        return terms.allSatisfy { haystack.localizedStandardContains($0) }
+    }
+}
+
+// MARK: - 8. 句级底栏「对这句留一句」草稿合并（须本人明确保存，绝不自动写星图）
+
+struct EpisodeSentenceQuoteDraft: Equatable, Identifiable {
+    let id = UUID()
+    let timeLabel: String?
+    let quoteText: String
+}
+
+enum ListenNoteSentenceDraftPolicy {
+    static func formattedEntry(quote: EpisodeSentenceQuoteDraft, thought: String) -> String? {
+        let cleanQuote = quote.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanThought = thought.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanQuote.isEmpty || !cleanThought.isEmpty else { return nil }
+
+        var lines: [String] = []
+        if !cleanQuote.isEmpty {
+            if let time = quote.timeLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !time.isEmpty {
+                lines.append("「\(time)」\(cleanQuote)")
+            } else {
+                lines.append("「\(cleanQuote)」")
+            }
+        }
+        if !cleanThought.isEmpty {
+            lines.append(cleanThought)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static func mergedDraft(
+        existing: String,
+        quote: EpisodeSentenceQuoteDraft,
+        thought: String
+    ) -> String? {
+        guard let entry = formattedEntry(quote: quote, thought: thought) else { return nil }
+        let base = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.isEmpty {
+            return entry
+        }
+        return base + "\n\n" + entry
+    }
+}
