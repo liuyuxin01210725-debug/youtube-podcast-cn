@@ -224,20 +224,19 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(read(self.studio.job(ident) / 'config.json')['prefer_male_slots'])
 
     def test_expected_speaker_defaults_overrides_and_atomic_validation(self):
-        sources = [{'kind': 'web', 'value': 'https://example.com/solo'}]
-        ident = self.studio.create(sources, {'content_type': 'monologue'})[0]
+        ident = self.studio.create([{'kind': 'youtube', 'value': 'https://youtu.be/aaaaaaaaaaa'}], {'content_type': 'monologue'})[0]
         self.assertEqual(read(self.studio.job(ident) / 'config.json')['expected_speakers'], 1)
-        ident = self.studio.create(sources, {'expected_speakers': 3})[0]
+        ident = self.studio.create([{'kind': 'youtube', 'value': 'https://youtu.be/bbbbbbbbbbb'}], {'expected_speakers': 3})[0]
         self.assertEqual(read(self.studio.job(ident) / 'config.json')['expected_speakers'], 3)
         self.assertTrue(read(self.studio.job(ident) / 'config.json')['prefer_male_slots'])
-        ident = self.studio.create(sources, {'expected_speakers': 4})[0]
+        ident = self.studio.create([{'kind': 'youtube', 'value': 'https://youtu.be/ccccccccccc'}], {'expected_speakers': 4})[0]
         self.assertFalse(read(self.studio.job(ident) / 'config.json')['prefer_male_slots'])
-        ident = self.studio.create([{**sources[0], 'expected_speakers': 4}], {'expected_speakers': 2})[0]
+        ident = self.studio.create([{'kind': 'youtube', 'value': 'https://youtu.be/ddddddddddd', 'expected_speakers': 4}], {'expected_speakers': 2})[0]
         self.assertEqual(read(self.studio.job(ident) / 'config.json')['expected_speakers'], 4)
         for invalid in (0, 6, True, 2.0, '2'):
             before = set(self.studio.root.iterdir())
             with self.assertRaises(ValueError):
-                self.studio.create([sources[0], {**sources[0], 'value': 'https://example.com/b', 'expected_speakers': invalid}], {})
+                self.studio.create([{'kind': 'youtube', 'value': 'https://youtu.be/eeeeeeeeeee', 'expected_speakers': invalid}], {})
             self.assertEqual(set(self.studio.root.iterdir()), before)
 
     def test_confirm_voices_cannot_bypass_count_or_slot_gate_and_count_can_be_fixed(self):
@@ -295,11 +294,14 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.studio.create([{'kind':'youtube','value':'https://youtu.be/a'}],{'tts':'bad'})
         with self.assertRaises(ValueError): self.studio.create([{'kind':'web','value':'http://example.com/a'}],{'action':'run'})
         with self.assertRaises(ValueError): self.studio.create([{'kind':'web','value':'https://127.0.0.1/secret'}],{'action':'run'})
+        # Generic web URL without sufficient episode evidence is rejected before disk write.
+        with self.assertRaises(ValueError):
+            self.studio.create([{'kind':'web','value':'https://example.invalid/feed.rss'}], {'action':'run','tts':'edge'})
         self.assertEqual(self.studio.list(),[])
-        ident = self.studio.create([{'kind':'web','value':'https://example.com/p/hello-world?utm_source=share'}], {'action':'run','tts':'edge'})[0]
+        ident = self.studio.create([{'kind':'youtube','value':'https://youtu.be/hello123456'}], {'action':'run','tts':'edge'})[0]
         config = read(self.studio.job(ident) / 'config.json')
         state = read(self.studio.job(ident) / 'state.json')
-        self.assertEqual(config['source'], {'kind':'web','value':'https://example.com/p/hello-world'})
+        self.assertEqual(config['source'], {'kind':'youtube','value':'https://www.youtube.com/watch?v=hello123456'})
         self.assertEqual(config['tts'], 'edge')
         self.assertEqual(state['action'], 'run')
         self.assertNotIn('http', state['title'])

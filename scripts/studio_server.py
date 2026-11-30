@@ -82,16 +82,18 @@ def wait_for_engine(process):
 
 
 class Studio:
-    def __init__(self, root, engine=None, recover=True):
+    def __init__(self, root, engine=None, recover=True, allowlist_path=None):
         self.root=Path(root).expanduser().resolve(); self.root.mkdir(parents=True,exist_ok=True)
         self.token=secrets.token_urlsafe(32); self.lock=threading.RLock(); self.process=None; self.active=None
         python=ROOT/'.venv/bin/python'
         self.engine=engine or [str(python if python.is_file() else sys.executable), '-E', str(ROOT/'scripts/studio_engine.py')]
         self.stop=False; self.lock_fd=None
+        from studio_episodes import DEFAULT_ALLOWLIST_PATH
+        self.allowlist_path=Path(allowlist_path) if allowlist_path is not None else DEFAULT_ALLOWLIST_PATH
         if not recover:
             return
         for p in self.root.iterdir():
-            if p.is_dir() and (p/'state.json').exists():
+            if p.is_dir() and not p.name.startswith('.') and (p/'state.json').exists():
                 s=read(p/'state.json',{})
                 if s.get('status') in ('running','queued','cancelling'):
                     s.update(status='interrupted',message='工作台已重新启动；可继续任务。'); write(p/'state.json',s)
@@ -136,11 +138,29 @@ class Studio:
         return dict(id=p.name,title=s.get('title','合成英文测试对话' if p.name=='demo-dialogue' else p.name),status=s.get('status','complete' if (p/'output.mp3').exists() else 'interrupted'),action=s.get('action'),message=s.get('message'),progress=progress,document=read(p/'document.json'),config=read(p/'config.json',{}),files={n:(p/n).exists() for n in ('preview.mp3','output.mp3')},stale=any(asset_stale.values()),asset_stale=asset_stale,accept_unreviewed=bool(s.get('accept_unreviewed')),updated_at=s.get('updated_at',0))
     def list(self):
         with self.lock: return sorted([self.info(p) for p in self.root.iterdir() if p.is_dir() and not p.is_symlink() and (p/'config.json').exists()],key=lambda j:j['updated_at'],reverse=True)
+    def _find_existing_episode(self, verified):
+        for p in self.root.iterdir():
+            if not p.is_dir() or p.is_symlink() or p.name.startswith('.'):
+                continue
+            cfg = read(p / 'config.json')
+            if not isinstance(cfg, dict):
+                continue
+            existing_key = cfg.get('dedup_key')
+            if isinstance(existing_key, list) and tuple(existing_key) == verified.dedup_key:
+                if cfg.get('episode_binding') != verified.binding:
+                    raise ValueError('单集身份与既有任务绑定冲突')
+                return p.name
+            if verified.dedup_key[0] == 'youtube':
+                src = cfg.get('source') or {}
+                if src.get('kind') == 'youtube' and isinstance(src.get('value'), str):
+                    import studio_publish_icloud
+                    if studio_publish_icloud.youtube_id_from_url(src['value']) == verified.dedup_key[1]:
+                        return p.name
+        return None
+
     def create(self, sources, options):
-        ids=[]
-        if not isinstance(sources,list) or not 1<=len(sources)<=50: raise ValueError('每次可添加 1 至 50 个来源')
+        if not isinstance(sources,list) or len(sources)!=1: raise ValueError('每次仅可添加 1 个单集来源')
         if options.get('action','prepare') not in ('prepare','run'): raise ValueError('操作无效')
-        if len({s.get('value') for s in sources})!=len(sources): raise ValueError('请移除重复来源')
         if options.get('provider','deepseek') not in ('deepseek','qwen') or options.get('tts','edge') not in ('clone','edge') or options.get('style','conversation') not in ('conversation','documentary'): raise ValueError('设置无效')
         content_type=options.get('content_type', 'conversation')
         if content_type not in ('conversation', 'monologue', 'book'): raise ValueError('内容类型无效')
@@ -148,62 +168,75 @@ class Studio:
             if len(sources)!=1: raise ValueError('书听一次只收一份你自己的文本')
             if options.get('tts','edge')!='edge': raise ValueError('书听只用一位朗读者的系统音色')
             if options.get('book_language','zh') not in ('zh','en'): raise ValueError('书的语言无效')
-        counts=[]
-        for source in sources:
-            if not isinstance(source, dict): raise ValueError('不支持的来源')
-            counts.append(expected_speakers({**options, **{k: source[k] for k in ('expected_speakers',) if k in source}}))
-            if content_type=='book' and source.get('kind')!='upload':
-                raise ValueError('书听只接受你放入的 txt 或 md，不会从网上抓书')
-            if source.get('kind')=='youtube':
-                u=urlparse(source.get('value') or '')
-                if u.scheme!='https' or u.hostname not in ('youtube.com','www.youtube.com','m.youtube.com','youtu.be'): raise ValueError('请输入有效的 HTTPS YouTube 链接')
-            elif source.get('kind')=='upload':
-                name=source.get('value')
-                if not isinstance(name, str) or not re.fullmatch(r'[a-f0-9]{32}\.[a-z0-9]{1,8}',name): raise ValueError('上传文件无效')
-                upload=self.root/'.uploads'/name
-                if not upload.is_file(): raise ValueError('上传文件不存在')
-                suffix=Path(name).suffix.lower()
-                if content_type=='book':
-                    if suffix not in TEXT_UPLOAD_EXT: raise ValueError('书听只接受 txt 或 md')
-                    if upload.stat().st_size>MAX_BOOK_UPLOAD: raise ValueError('书稿请小于 8 MB')
-                elif suffix in TEXT_UPLOAD_EXT:
-                    raise ValueError('文本请用内容类型「书」')
-                elif suffix not in AUDIO_UPLOAD_EXT:
-                    raise ValueError('请选择常见音频或视频文件')
-            elif source.get('kind')=='web':
-                from studio_urls import is_public_https
-                if not isinstance(source.get('value'), str) or not is_public_https(source['value']): raise ValueError('请输入公开的 HTTPS 链接')
-            else: raise ValueError('不支持的来源')
-        fetched=_youtube_metadata(sources)
+        source = sources[0]
+        if not isinstance(source, dict): raise ValueError('不支持的来源')
+        count = expected_speakers({**options, **{k: source[k] for k in ('expected_speakers',) if k in source}})
+        if content_type=='book' and source.get('kind')!='upload':
+            raise ValueError('书听只接受你放入的 txt 或 md，不会从网上抓书')
+
+        verified = None
+        fetched = {}
+        if source.get('kind')=='upload':
+            name=source.get('value')
+            if not isinstance(name, str) or not re.fullmatch(r'[a-f0-9]{32}\.[a-z0-9]{1,8}',name): raise ValueError('上传文件无效')
+            upload=self.root/'.uploads'/name
+            if not upload.is_file(): raise ValueError('上传文件不存在')
+            suffix=Path(name).suffix.lower()
+            if content_type=='book':
+                if suffix not in TEXT_UPLOAD_EXT: raise ValueError('书听只接受 txt 或 md')
+                if upload.stat().st_size>MAX_BOOK_UPLOAD: raise ValueError('书稿请小于 8 MB')
+            elif suffix in TEXT_UPLOAD_EXT:
+                raise ValueError('文本请用内容类型「书」')
+            elif suffix not in AUDIO_UPLOAD_EXT:
+                raise ValueError('请选择常见音频或视频文件')
+        elif source.get('kind') in ('youtube', 'web'):
+            from studio_episodes import has_chinese_metadata, verify_podcast_source
+            verified = verify_podcast_source(source, allowlist_path=self.allowlist_path)
+            if verified.source['kind'] == 'youtube':
+                fetched = _youtube_metadata([verified.source])
+                meta = fetched.get(verified.source['value']) or {}
+                if meta:
+                    if meta.get('video_id') and verified.youtube_video_id and meta['video_id'] != verified.youtube_video_id:
+                        raise ValueError('YouTube 元数据视频 ID 与所选单集不一致')
+                    if has_chinese_metadata(meta.get('source_title'), meta.get('channel')):
+                        raise ValueError('仅支持英文播客单集，已拒绝中文元数据')
+        else:
+            raise ValueError('不支持的来源')
+
         provider=options.get('provider','deepseek')
-        with self.lock:
-            for source, count in zip(sources, counts):
-                ident=uuid.uuid4().hex; p=self.root/ident; p.mkdir()
+        from studio_recovery import studio_root_lock
+        with studio_root_lock(self.root), self.lock:
+            if verified is not None:
+                existing = self._find_existing_episode(verified)
+                if existing is not None:
+                    return [existing]
+
+            ident=uuid.uuid4().hex
+            staging=self.root/f'.staging-{ident}'
+            target=self.root/ident
+            staging.mkdir()
+            try:
                 import studio_publish_icloud
                 if source['kind']=='upload':
-                    dest=p/('source'+Path(source['value']).suffix); shutil.move(str(self.root/'.uploads'/source['value']),dest)
+                    dest_rel='source'+Path(source['value']).suffix
+                    shutil.move(str(self.root/'.uploads'/source['value']), staging/dest_rel)
+                    dest=target/dest_rel
                     if content_type=='book':
                         src={'kind':'text','value':str(dest)}
                         label=Path(str(source.get('title') or dest.name)).stem or dest.stem
                     else:
                         src={'kind':'local','value':str(dest)}
                         label=source.get('title') or dest.name
-                elif source['kind']=='web':
-                    from studio_urls import canonical_url, web_label
-                    canonical=canonical_url(source['value'])
-                    if not canonical: raise ValueError('请输入公开的 HTTPS 链接')
-                    if studio_publish_icloud.youtube_id_from_url(canonical):
-                        src={'kind':'youtube','value':canonical}
-                        label=studio_publish_icloud.youtube_id_from_url(canonical) or ident
-                    else:
-                        src={'kind':'web','value':canonical}
-                        label=web_label(canonical)
-                        if studio_publish_icloud.looks_like_url_title(label): label=ident
                 else:
-                    src=source
-                    label=studio_publish_icloud.youtube_id_from_url(source['value']) or ident
+                    src=verified.source
+                    label=verified.title or ident
                 config={'source':src,'provider':provider,'tts':options.get('tts','edge'),'style':options.get('style','conversation')}
                 config.update(content_type=content_type, expected_speakers=count)
+                if verified is not None:
+                    config['dedup_key']=list(verified.dedup_key)
+                    config['episode_binding']=verified.binding
+                    if verified.official_subtitles is not None:
+                        config['official_subtitles']=verified.official_subtitles
                 if content_type=='book':
                     config['diarization']='skipped'
                     config['book_language']=options.get('book_language','zh')
@@ -212,29 +245,34 @@ class Studio:
                         config['prefer_male_slots']=options.get('prefer_male_slots') is True and count<=3
                     else:
                         config['prefer_male_slots']=count<=3
+                    config['prefer_official_subtitles']=bool(options.get('prefer_official_subtitles', True))
                 if src['kind']=='youtube': config['diarization_threshold']=0.9
                 if config['provider'] not in ('deepseek','qwen') or config['tts'] not in ('clone','edge') or config['style'] not in ('conversation','documentary'): raise ValueError('设置无效')
-                write(p/'config.json',config); write(p/'state.json',{'title':label,'status':'queued','action':options.get('action','prepare'),'updated_at':time.time()})
+                write(staging/'config.json',config)
+                write(staging/'state.json',{'title':label,'status':'queued','action':options.get('action','prepare'),'updated_at':time.time()})
                 if src['kind']=='youtube':
-                    meta=fetched.get(source['value']) or fetched.get(src.get('value')) or {}
+                    meta=fetched.get(src.get('value')) or {}
                     given=source.get('title')
                     if not isinstance(given, str) or studio_publish_icloud.looks_like_url_title(given):
                         given=None
                     try:
                         studio_publish_icloud.remember_source_title(
-                            p,
+                            staging,
                             source_title=meta.get('source_title') or given,
-                            video_id=meta.get('video_id') or studio_publish_icloud.youtube_id_from_url(src.get('value') or source['value']),
+                            video_id=meta.get('video_id') or verified.youtube_video_id,
                             channel=meta.get('channel'),
-                            webpage_url=meta.get('webpage_url') or src.get('value') or source['value'],
+                            webpage_url=meta.get('webpage_url') or src.get('value'),
                             thumbnail_url=meta.get('thumbnail_url'),
                             provider=provider,
                             translator=lambda topic, prov=provider: lookup_chinese_topic(topic, prov),
                         )
                     except Exception:
                         pass
-                ids.append(ident)
-        return ids
+                os.replace(staging, target)
+            except BaseException:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise
+            return [ident]
     def voice(self,ident,backend):
         if backend not in ('clone','edge'): raise ValueError('声音模式无效')
         with self.lock:

@@ -404,8 +404,10 @@ class StudioEngine:
                 target, error.errno, write_error.errno,
             )
 
-    def command(self, args, **kwargs):
+    def command(self, args, *, deadline=None, **kwargs):
         self.check_cancel()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError('识别超时')
         if args and args[0] == 'yt-dlp':
             args = [sys.executable, '-m', 'yt_dlp', *args[1:]]
         # File-backed output avoids pipe deadlocks and unbounded child logs.
@@ -417,6 +419,8 @@ class StudioEngine:
             try:
                 while self.process.poll() is None:
                     self.check_cancel()
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise TimeoutError('识别超时')
                     time.sleep(.15)
                 stdout.seek(0)
                 stderr.seek(0)
@@ -442,13 +446,13 @@ class StudioEngine:
             args = [*args, '--cluster-threshold', str(getattr(self, 'diarization_threshold', 0.5))]
         return self.command(args)
 
-    def ffmpeg(self, *args):
-        self.command(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', *map(str, args)])
+    def ffmpeg(self, *args, deadline=None):
+        self.command(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', *map(str, args)], deadline=deadline)
 
-    def worker(self, payload):
+    def worker(self, payload, *, deadline=None):
         request = self.temp / 'worker.json'
         python = ROOT / '.speech-venv/bin/python'
-        if payload['operation'] == 'asr':
+        if payload['operation'] in ('asr', 'lang_detect'):
             diagnostic = self.temp / 'asr-diagnostic.json'
             payload = {**payload, 'diagnostic': str(diagnostic)}
             atomic_json(diagnostic, {'backend': None, 'attempts': []})
@@ -457,7 +461,7 @@ class StudioEngine:
                 python = Path(sys.executable)
         atomic_json(request, payload)
         try:
-            self.command([str(python), '-E', str(ROOT / 'scripts/studio_worker.py'), str(request)])
+            self.command([str(python), '-E', str(ROOT / 'scripts/studio_worker.py'), str(request)], deadline=deadline)
         except StudioError:
             if payload['operation'] != 'asr':
                 raise
@@ -473,28 +477,86 @@ class StudioEngine:
                 })
 
     def acquire(self, config):
-        source = config['source']
-        kind = source['kind']
-        if kind == 'web' and isinstance(source.get('value'), str) and _is_exact_youtube_url(source['value']):
+        self.temp.mkdir(exist_ok=True)
+        source = config.get('source')
+        if not isinstance(source, dict):
+            raise StudioInputError('不支持的来源类型')
+        kind = source.get('kind')
+        value = source.get('value')
+        if kind == 'web' and isinstance(value, str) and _is_exact_youtube_url(value):
             kind = 'youtube'
         if kind == 'youtube':
-            if not isinstance(source.get('value'), str) or not _is_exact_youtube_url(source['value']):
+            if not isinstance(value, str) or not _is_exact_youtube_url(value):
                 raise StudioInputError('请输入完整的 YouTube 视频链接')
-            media = download_audio_only(source['value'], self.temp, runner=self.runner)
+            media = download_audio_only(value, self.temp, runner=self.runner)
+            self.final_media_url = value
         elif kind == 'web':
+            from studio_episodes import has_chinese_metadata, is_youtube_non_single_url
+            from studio_public_fetch_loader import PublicFetchLoadError, load_studio_public_fetch
             from studio_urls import is_public_https
-            if not isinstance(source.get('value'), str) or not is_public_https(source['value']):
+
+            if not isinstance(value, str) or not is_public_https(value):
                 raise StudioInputError('请输入公开的 HTTPS 链接')
-            media = download_audio_only(source['value'], self.temp, runner=self.runner)
+            if is_youtube_non_single_url(value):
+                raise StudioInputError('仅支持单个 YouTube 视频链接，不支持频道或播放列表')
+            binding = config.get('episode_binding')
+            if isinstance(binding, dict):
+                bound_enc = binding.get('enclosure_url')
+                if isinstance(bound_enc, str) and bound_enc and bound_enc != value:
+                    raise StudioInputError('任务音频来源与单集绑定记录不一致')
+            if has_chinese_metadata(language=config.get('source_language')):
+                raise StudioInputError('仅支持英文播客单集，已拒绝中文来源')
+            try:
+                fetch_mod = load_studio_public_fetch()
+                dest = self.temp / 'source.media'
+                result = fetch_mod.fetch_audio_to_file(value, dest, cancel_check=self.check_cancel)
+            except PublicFetchLoadError as exc:
+                raise StudioError('public_fetch_invalid', str(exc)) from None
+            except Exception as exc:
+                raise StudioError('source_fetch_failed', f'音频获取失败: {exc}') from None
+            media = result.path
+            self.final_media_url = result.final_url
         elif kind == 'local':
-            media = Path(source['value']).expanduser().resolve(strict=True)
+            if not isinstance(value, str) or not value:
+                raise StudioInputError('请选择本地音频或视频文件')
+            media = Path(value).expanduser().resolve(strict=True)
             if not media.is_file():
                 raise StudioInputError('请选择本地音频或视频文件')
+            self.final_media_url = str(media)
         else:
             raise StudioInputError('不支持的来源类型')
         wav = self.temp / 'source.wav'
-        self._normalize_source_audio(media, wav)
+        try:
+            self._normalize_source_audio(media, wav)
+        finally:
+            if kind == 'web' and isinstance(media, Path) and media != wav:
+                media.unlink(missing_ok=True)
         return wav
+
+    def detect_audio_language(self, wav, config):
+        """Run bounded short-window local language detection on the locked WAV."""
+        sample = self.temp / 'lang-probe.wav'
+        output = self.temp / 'lang-probe.json'
+        output.unlink(missing_ok=True)
+        self.ffmpeg('-ss', 0, '-i', wav, '-t', 30, sample)
+        self.worker({'operation': 'lang_detect', 'audio': str(sample), 'output': str(output)})
+        payload = decode_json_object(output.read_bytes())
+        return str(payload.get('language') or '').strip().casefold()
+
+    def verify_audio_language(self, wav, config):
+        """Second gate after audio lock: Chinese -> hard stop; non-English -> source review."""
+        from studio_episodes import is_chinese_language_tag
+
+        try:
+            lang = self.detect_audio_language(wav, config)
+        except (Cancelled, StudioError):
+            raise
+        except Exception:
+            raise StudioError('source_language_unverified', '无法确认音频为英文，已停在源审核，未执行声纹或翻译') from None
+        if is_chinese_language_tag(lang):
+            raise StudioError('source_language_chinese', '音频语种检测为中文，已硬停，未执行声纹或翻译')
+        if lang != 'en' and not lang.startswith('en-'):
+            raise StudioError('source_language_unverified', '无法确认音频为英文，已停在源审核，未执行声纹或翻译')
 
     def _normalize_source_audio(self, media, wav):
         self.ffmpeg('-i', media, '-vn', '-ac', 1, '-ar', 16000, '-c:a', 'pcm_s16le', wav)
@@ -608,16 +670,60 @@ class StudioEngine:
             })
             raise StudioError('source_coverage_failed', '译稿有段落超出锁定音源时长；请核对来源与时轴，禁止删尾过闸。')
 
+    def recognize_window(self, wav, start_ms, end_ms, deadline, config):
+        """Run bounded short-window local ASR for subtitle anchor verification."""
+        self.check_cancel()
+        if time.monotonic() >= deadline:
+            raise TimeoutError('锚点识别超时')
+        duration_s = max(0.5, (end_ms - start_ms) / 1000.0)
+        chunk = self.temp / 'anchor.wav'
+        output = self.temp / 'anchor.json'
+        output.unlink(missing_ok=True)
+        self.ffmpeg('-ss', start_ms / 1000.0, '-i', wav, '-t', duration_s, chunk, deadline=deadline)
+        self.worker({
+            'operation': 'asr',
+            'audio': str(chunk),
+            'output': str(output),
+            'start_ms': start_ms,
+            'model': config.get('asr_model', ASR_MODEL),
+        }, deadline=deadline)
+        records = json.loads(output.read_text())['segments']
+        return [
+            {
+                'start': float(rec['start']) + start_ms / 1000.0,
+                'end': float(rec['end']) + start_ms / 1000.0,
+                'text': rec.get('text', ''),
+            }
+            for rec in records
+        ]
+
+    def _record_subtitle_fallback(self, reason):
+        self.reference_pieces = None
+        try:
+            atomic_json(self.job / 'debug-subtitle-fallback.json', {
+                'reason': reason or 'unknown',
+                'updated_at': time.time(),
+            })
+        except OSError:
+            pass
+        self.progress(
+            'asr',
+            message=f'英文字幕不可用（{(reason or "")[:80]}），改用本地识别',
+            subtitle_fallback_reason=(reason or 'unknown')[:180],
+        )
+
     def transcribe(self, wav, config):
-        kind = config['source']['kind']
-        if kind == 'web' and isinstance(config['source'].get('value'), str) and _is_exact_youtube_url(config['source']['value']):
+        source = config['source']
+        kind = source['kind']
+        if kind == 'web' and isinstance(source.get('value'), str) and _is_exact_youtube_url(source['value']):
             kind = 'youtube'
-        if kind in ('youtube', 'web'):
+        prefer_subs = config.get('prefer_official_subtitles', True)
+        if kind == 'youtube' and prefer_subs:
             reason = None
             try:
-                info = fetch_video_info(config['source']['value'], runner=self.runner)
+                info = fetch_video_info(source['value'], runner=self.runner)
                 self.remember_video_info(info, config.get('provider', 'deepseek'))
-                vtt = download_english_subtitles(config['source']['value'], self.temp, info, runner=self.runner)
+                vtt = download_english_subtitles(source['value'], self.temp, info, runner=self.runner)
                 vtt_text = vtt.read_text()
                 pieces = parse_vtt_pieces(vtt_text)
                 self.reference_pieces = raw_reference_pieces(vtt_text)
@@ -630,18 +736,69 @@ class StudioEngine:
                 reason = failure_details(error)[1]
                 if reason == _FAILURE_MESSAGE:
                     reason = '英文字幕读取或解析失败'
-            try:
-                atomic_json(self.job / 'debug-subtitle-fallback.json', {
-                    'reason': reason or 'unknown',
-                    'updated_at': time.time(),
-                })
-            except OSError:
-                pass
-            self.progress(
-                'asr',
-                message=f'英文字幕不可用（{(reason or "")[:80]}），改用本地识别',
-                subtitle_fallback_reason=(reason or 'unknown')[:180],
+            self._record_subtitle_fallback(reason)
+        elif kind == 'web' and prefer_subs:
+            from studio_public_fetch_loader import load_studio_public_fetch
+            from studio_rss_transcript import validate_vtt_payload
+            from studio_subtitle_align import (
+                build_subtitle_manifest,
+                load_valid_cached_vtt,
+                save_cached_vtt,
+                verify_dialogue_alignment,
             )
+
+            official = config.get('official_subtitles') or {}
+            status = official.get('status')
+            track = official.get('track')
+            if status == 'locked' and isinstance(track, dict) and track.get('url'):
+                reason = None
+                try:
+                    media_lock = self.locked_source(source) or self._source_media_fields(wav)
+                    if 'sha256' not in media_lock:
+                        media_lock = {**media_lock, **self._source_media_fields(wav)}
+                    vtt_text = load_valid_cached_vtt(
+                        self.job, config=config, source_identity=media_lock, track=track
+                    )
+                    resp_ctype = track.get('mime_type', 'text/vtt')
+                    if vtt_text is None:
+                        fetch_mod = load_studio_public_fetch()
+                        resp = fetch_mod.fetch_vtt(track['url'], cancel_check=self.check_cancel)
+                        resp_ctype = resp.content_type
+                        vtt_text = validate_vtt_payload(resp_ctype, resp.body)
+                    duration_ms = int(media_lock['duration_ms'])
+                    alignment = verify_dialogue_alignment(
+                        vtt_text,
+                        duration_ms,
+                        lambda ws, we, dl: self.recognize_window(wav, ws, we, dl, config),
+                    )
+                    if not alignment.ok:
+                        raise StudioInputError(f'官方字幕对白对齐失败: {alignment.reason}')
+                    vtt_bytes = vtt_text.encode('utf-8')
+                    manifest = build_subtitle_manifest(
+                        config=config,
+                        source_identity=media_lock,
+                        final_media_url=getattr(self, 'final_media_url', source.get('value', '')),
+                        track=track,
+                        response_content_type=resp_ctype,
+                        vtt_sha256=hashlib.sha256(vtt_bytes).hexdigest(),
+                        alignment=alignment,
+                    )
+                    save_cached_vtt(self.job, vtt_bytes, manifest)
+                    pieces = parse_vtt_pieces(vtt_text)
+                    self.reference_pieces = raw_reference_pieces(vtt_text)
+                    if pieces:
+                        return pieces, 'subtitles'
+                    reason = '英文字幕文件为空或无法解析'
+                except (Cancelled, asyncio.CancelledError):
+                    raise
+                except Exception as error:
+                    reason = user_facing_message(error) or failure_details(error)[1]
+                    if reason == _FAILURE_MESSAGE:
+                        reason = '官方字幕读取或对齐失败'
+                self._record_subtitle_fallback(reason)
+            else:
+                reason = official.get('reason') or ('no_official_track' if status != 'ambiguous' else 'ambiguous_official_tracks')
+                self._record_subtitle_fallback(str(reason))
         with wave.open(str(wav)) as audio:
             seconds = audio.getnframes() / audio.getframerate()
         pieces = []
@@ -814,6 +971,8 @@ class StudioEngine:
             wav = self.acquire(config) if wav is None else wav
             if source_identity is not None:
                 source_identity = self.locked_source(source_identity, wav)
+            if config.get('source'):
+                self.verify_audio_language(wav, config)
             draft = self._prepare_source(config, wav)
         elif source_identity is not None:
             # Remote URLs can resolve to new bytes. Verify before reusing a checkpoint.

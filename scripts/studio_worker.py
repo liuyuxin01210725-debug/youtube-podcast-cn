@@ -109,6 +109,32 @@ def run_asr(request, *, mlx=mlx_asr, cpu=cpu_asr):
     raise RuntimeError('MLX 和 CPU ASR 均不可用')
 
 
+def run_lang_detect(request):
+    """Best-effort bounded local language detection without any network access."""
+    import whisper
+
+    cache = Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache'))
+    for name in ('base.pt', 'small.pt', 'tiny.pt', 'small.en.pt'):
+        model_path = cache / 'whisper' / name
+        if model_path.is_file():
+            model = whisper.load_model(str(model_path.resolve(strict=True)), device='cpu')
+            audio = whisper.load_audio(request['audio'])
+            audio = whisper.pad_or_trim(audio)
+            mel = whisper.log_mel_spectrogram(audio).to(model.device)
+            if getattr(model, 'is_multilingual', False):
+                _, probs = model.detect_language(mel)
+                lang = max(probs, key=probs.get)
+            else:
+                result = model.transcribe(request['audio'], fp16=False)
+                lang = str(result.get('language') or 'en')
+            output = Path(request['output'])
+            staged = output.with_suffix('.tmp')
+            staged.write_text(json.dumps({'language': lang}, ensure_ascii=False))
+            staged.replace(output)
+            return
+    raise FileNotFoundError('cached OpenAI Whisper checkpoint missing for language detection')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('request')
@@ -117,6 +143,8 @@ def main():
     output = Path(request['output'])
     if request['operation'] == 'asr':
         run_asr(request)
+    elif request['operation'] == 'lang_detect':
+        run_lang_detect(request)
     else:
         model_path = local_snapshot(request['model'])
         import numpy as np
