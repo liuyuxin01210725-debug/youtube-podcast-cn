@@ -50,7 +50,7 @@ struct LibraryView: View {
                         list.task(id: continueToReveal) {
                             guard let id = continueToReveal else { return }
                             continueToReveal = nil
-                            guard showsContinueSection, !bookWinsContinue,
+                            guard showsContinueSection, winningBookContinueMark == nil,
                                   continueSectionRows.first?.id == id else { return }
                             scroll.scrollTo(Self.shelfTop, anchor: .top)
                         }
@@ -210,14 +210,15 @@ struct LibraryView: View {
     }
 
     private var list: some View {
-        List {
+        let winningBookMark = showsContinueSection ? winningBookContinueMark : nil
+        return List {
             Section {
                 chipBar
                     .id(Self.shelfTop)
                     .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     .listRowBackground(Color.clear)
             }
-            if showsContinueSection && bookWinsContinue, let mark = books.continueMark {
+            if showsContinueSection, let mark = winningBookMark {
                 Section("继续播放") {
                     NavigationLink(value: BookRoute(bookID: mark.reference.bookID, revision: mark.reference.packageRevision, chapterID: mark.reference.chapterID, play: true)) {
                         VStack(alignment: .leading) { Text(mark.bookTitle); Text("\(mark.chapterTitle) · 上次 \(Int(mark.seconds)) 秒").font(.caption).foregroundStyle(.secondary) }
@@ -493,8 +494,10 @@ struct LibraryView: View {
             (searchText.isEmpty || e.manifest.title.localizedCaseInsensitiveContains(searchText)) && (filter == .all || (filter == .finished ? books.heard(e) : !books.heard(e)))
         }
     }
-    private var bookWinsContinue: Bool {
-        BookProgressPolicy.bookWins(bookTouch: books.continueMark?.lastActuallyListenedAt, podcastTouch: library.continueEntries(in: library.episodes).first?.touchedAt)
+    private var winningBookContinueMark: BookMark? {
+        guard let mark = books.continueMark else { return nil }
+        let podcastTouch = library.continueEntries(in: library.episodes).first?.touchedAt
+        return BookProgressPolicy.bookWins(bookTouch: mark.lastActuallyListenedAt, podcastTouch: podcastTouch) ? mark : nil
     }
 
     private var showsContinueSection: Bool {

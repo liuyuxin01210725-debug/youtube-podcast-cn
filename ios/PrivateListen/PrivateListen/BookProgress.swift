@@ -19,6 +19,14 @@ struct BookMark: Codable, Equatable {
     var lastActuallyListenedAt: TimeInterval = 0
     var playedRanges: [BookPlayedRange] = []
 }
+struct BookContinueEditionSnapshot: Equatable {
+    var bookID: String
+    var packageRevision: String
+    /// Maps chapterID -> audioRevision for chapters that have valid audio & asset metadata.
+    /// Editions with no audio chapters must still be included with an empty dictionary.
+    var chapterAudioRevisions: [String: String]
+}
+
 enum BookProgressPolicy {
     static func actualAdvance(previous: Double?, current: Double, playing: Bool, rate: Float) -> Double {
         guard let previous, playing, previous.isFinite, current.isFinite else { return 0 }
@@ -52,5 +60,57 @@ enum BookProgressPolicy {
     static func bookWins(bookTouch: TimeInterval?, podcastTouch: TimeInterval?) -> Bool {
         guard let bookTouch, bookTouch > 0 else { return false }
         return podcastTouch == nil || bookTouch > podcastTouch!
+    }
+    static func effectiveSelectedRevision(
+        bookID: String,
+        selected: [String: String],
+        availableRevisions: [String]
+    ) -> String? {
+        if let chosen = selected[bookID] {
+            return availableRevisions.contains(chosen) ? chosen : nil
+        }
+        return availableRevisions.min { "\(bookID)|\($0)" < "\(bookID)|\($1)" }
+    }
+    static func continueMark(
+        marks: [String: BookMark],
+        dismissed: Set<String>,
+        selected: [String: String],
+        editions: [BookContinueEditionSnapshot],
+        isAudioOpenable: (BookPlaybackReference) -> Bool
+    ) -> BookMark? {
+        guard !marks.isEmpty, !editions.isEmpty else { return nil }
+        let candidates = marks.values.filter {
+            !$0.finished &&
+            $0.lastActuallyListenedAt.isFinite &&
+            $0.lastActuallyListenedAt > 0 &&
+            !dismissed.contains($0.reference.key)
+        }.sorted {
+            if $0.lastActuallyListenedAt != $1.lastActuallyListenedAt {
+                return $0.lastActuallyListenedAt > $1.lastActuallyListenedAt
+            }
+            return $0.reference.key > $1.reference.key
+        }
+        guard !candidates.isEmpty else { return nil }
+        let editionsByBook = Dictionary(grouping: editions, by: \.bookID)
+        for mark in candidates {
+            guard let bookEditions = editionsByBook[mark.reference.bookID], !bookEditions.isEmpty else { continue }
+            let availableRevisions = bookEditions.map(\.packageRevision)
+            guard let effectiveRevision = effectiveSelectedRevision(
+                bookID: mark.reference.bookID,
+                selected: selected,
+                availableRevisions: availableRevisions
+            ),
+                  mark.reference.packageRevision == effectiveRevision,
+                  let edition = bookEditions.first(where: { $0.packageRevision == effectiveRevision }) else {
+                continue
+            }
+            guard let audioRevision = edition.chapterAudioRevisions[mark.reference.chapterID],
+                  audioRevision == mark.reference.audioRevision else {
+                continue
+            }
+            guard isAudioOpenable(mark.reference) else { continue }
+            return mark
+        }
+        return nil
     }
 }

@@ -51,6 +51,30 @@ enum BookFiles {
         guard resolved.path.hasPrefix(root.standardizedFileURL.resolvingSymlinksInPath().path + "/") else { throw BookFailure(message: "书包路径越界") }
         return resolved
     }
+    static func isAudioOpenable(edition: BookEdition, chapter: BookChapter) -> Bool {
+        guard let audio = chapter.audio,
+              let asset = edition.manifest.assets[audio.path],
+              asset.bytes > 0,
+              asset.sha256 == audio.sha256,
+              let resolved = try? url(audio.path, in: edition.root) else {
+            return false
+        }
+        guard let values = try? resolved.resourceValues(forKeys: [
+            .isRegularFileKey,
+            .fileSizeKey,
+            .isReadableKey,
+            .ubiquitousItemDownloadingStatusKey
+        ]) else {
+            return false
+        }
+        guard values.isRegularFile == true else { return false }
+        guard values.isReadable != false,
+              FileManager.default.isReadableFile(atPath: resolved.path) else { return false }
+        guard values.ubiquitousItemDownloadingStatus == nil ||
+              values.ubiquitousItemDownloadingStatus == .current else { return false }
+        guard values.fileSize == asset.bytes else { return false }
+        return true
+    }
     static func hash(_ url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
         var h = SHA256()
@@ -222,7 +246,33 @@ enum BookFiles {
         saveState()
     }
     var continueMark: BookMark? {
-        state.marks.values.filter { !$0.finished && $0.lastActuallyListenedAt > 0 && !state.dismissed.contains($0.reference.key) }.sorted { $0.lastActuallyListenedAt > $1.lastActuallyListenedAt }.first
+        guard !state.marks.isEmpty, !editions.isEmpty else { return nil }
+        let snapshots: [BookContinueEditionSnapshot] = editions.map { edition in
+            var chapterAudioRevisions: [String: String] = [:]
+            for chapter in edition.manifest.chapters {
+                guard let audio = chapter.audio,
+                      let asset = edition.manifest.assets[audio.path],
+                      asset.sha256 == audio.sha256,
+                      asset.bytes > 0 else { continue }
+                chapterAudioRevisions[chapter.id] = audio.audioRevision
+            }
+            return BookContinueEditionSnapshot(
+                bookID: edition.manifest.bookId,
+                packageRevision: edition.manifest.packageRevision,
+                chapterAudioRevisions: chapterAudioRevisions
+            )
+        }
+        return BookProgressPolicy.continueMark(
+            marks: state.marks,
+            dismissed: state.dismissed,
+            selected: state.selected,
+            editions: snapshots
+        ) { ref in
+            guard let edition = self.edition(bookID: ref.bookID, revision: ref.packageRevision),
+                  let chapter = edition.manifest.chapters.first(where: { $0.id == ref.chapterID }),
+                  edition.reference(chapter) == ref else { return false }
+            return BookFiles.isAudioOpenable(edition: edition, chapter: chapter)
+        }
     }
     func dismissContinue(_ mark: BookMark) { state.dismissed.insert(mark.reference.key); saveState() }
     func resume(_ ref: BookPlaybackReference) -> Double { guard let m = state.marks[ref.key], !m.finished else { return 0 }; return m.seconds }
