@@ -89,6 +89,22 @@ struct PlayerPlaybackPolicyProbe {
             PlayerPlaybackPolicy.didLandSeek(finished: true, target: 0, liveClock: 0)
                 && !PlayerPlaybackPolicy.didLandSeek(finished: true, target: 0, liveClock: 0.8)
         )
+        check(
+            "sanitizedSeekLanding 只洗 (-0.1, 0) 微小负值，保留合法正值与异常值",
+            PlayerPlaybackPolicy.sanitizedSeekLanding(rawClock: -0.05) == 0
+                && PlayerPlaybackPolicy.sanitizedSeekLanding(rawClock: -0.1) == -0.1
+                && PlayerPlaybackPolicy.sanitizedSeekLanding(rawClock: -0.5) == -0.5
+                && PlayerPlaybackPolicy.sanitizedSeekLanding(rawClock: 0) == 0
+                && PlayerPlaybackPolicy.sanitizedSeekLanding(rawClock: 12.3) == 12.3
+                && PlayerPlaybackPolicy.sanitizedSeekLanding(rawClock: .nan).isNaN
+        )
+        check(
+            "playbackStartAnchor 优先采用已落地锚点，其次清洗后时钟，再次可信 fallback",
+            PlayerPlaybackPolicy.playbackStartAnchor(preferred: 250.5, liveClock: .nan, fallback: 251.0) == 250.5
+                && PlayerPlaybackPolicy.playbackStartAnchor(preferred: nil, liveClock: -0.02, fallback: 5.0) == 0
+                && PlayerPlaybackPolicy.playbackStartAnchor(preferred: nil, liveClock: .nan, fallback: 12.0) == 12.0
+                && PlayerPlaybackPolicy.playbackStartAnchor(preferred: .nan, liveClock: -1.0, fallback: nil) == nil
+        )
 
         if !failures.isEmpty {
             fputs("\(failures.count) failed: \(failures.joined(separator: ", "))\n", stderr)

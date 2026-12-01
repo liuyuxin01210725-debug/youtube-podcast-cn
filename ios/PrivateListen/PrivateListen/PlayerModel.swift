@@ -166,6 +166,9 @@ final class PlayerModel: ObservableObject {
             pendingResume = start
         } else {
             positionTrusted = true
+            if currentID != nil, !clipSuppressListenMark {
+                podcastProgress.noteTrustedOrigin(0)
+            }
         }
         item.publisher(for: \.status)
             .receive(on: RunLoop.main)
@@ -245,8 +248,7 @@ final class PlayerModel: ObservableObject {
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self, self.openGeneration == generation, self.resumeSeekID == seekID else { return }
-                let rawLanded = self.player.currentTime().seconds
-                let landed = (rawLanded.isFinite && rawLanded < 0 && rawLanded > -0.1) ? 0 : rawLanded
+                let landed = PlayerPlaybackPolicy.sanitizedSeekLanding(rawClock: self.player.currentTime().seconds)
                 guard PlayerPlaybackPolicy.didLandSeek(finished: finished, target: start, liveClock: landed) else {
                     if allowRetry {
                         self.seekToResumePoint(start, generation: generation, seekID: seekID, allowRetry: false)
@@ -261,7 +263,10 @@ final class PlayerModel: ObservableObject {
                 self.resumeSeekInFlight = false
                 self.current = landed
                 self.positionTrusted = true
-                if self.playWhenReady { self.startPlayback() }
+                if self.currentID != nil, !self.clipSuppressListenMark {
+                    self.podcastProgress.noteTrustedOrigin(landed)
+                }
+                if self.playWhenReady { self.startPlayback(anchor: landed) }
                 self.updateNowPlaying()
             }
         }
@@ -305,11 +310,16 @@ final class PlayerModel: ObservableObject {
         updateNowPlaying()
     }
 
-    private func startPlayback() {
+    private func startPlayback(anchor: Double? = nil) {
         playWhenReady = false
         try? AVAudioSession.sharedInstance().setActive(true)
-        if currentID != nil, !clipSuppressListenMark {
-            podcastProgress.beginPlayback(at: player.currentTime().seconds)
+        if currentID != nil, !clipSuppressListenMark,
+           let startAnchor = PlayerPlaybackPolicy.playbackStartAnchor(
+               preferred: anchor,
+               liveClock: player.currentTime().seconds,
+               fallback: positionTrusted ? current : nil
+           ) {
+            podcastProgress.beginPlayback(at: startAnchor)
         }
         player.playImmediately(atRate: speed.rate)
         isPlaying = true
@@ -322,6 +332,7 @@ final class PlayerModel: ObservableObject {
     }
 
     func pause() {
+        let wasPlaying = isPlaying || player.rate > 0
         recordPauseIfPlaying()
         playWhenReady = false
         player.pause()
@@ -329,7 +340,7 @@ final class PlayerModel: ObservableObject {
         let suppress = clipSuppressListenMark
         clearClipPlayback(restoreListenMarkWrites: !suppress)
         if !suppress {
-            checkpoint()
+            checkpoint(wasPlaying: wasPlaying)
         }
         if !podcastProgress.allowsCheckpoint { podcastProgress.reset() }
         updateNowPlaying()
@@ -486,8 +497,7 @@ final class PlayerModel: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.openGeneration == generation, self.resumeSeekID == seekID else { return }
                 self.resumeSeekInFlight = false
-                let rawLanded = self.player.currentTime().seconds
-                let landed = (rawLanded.isFinite && rawLanded < 0 && rawLanded > -0.1) ? 0 : rawLanded
+                let landed = PlayerPlaybackPolicy.sanitizedSeekLanding(rawClock: self.player.currentTime().seconds)
                 let tolerance = waitForPlaybackAdvance || !clearClip || self.currentBookReference != nil ? 1.0 : 0.1
                 guard PlayerPlaybackPolicy.didLandSeek(
                     finished: finished, target: targetSeconds, liveClock: landed, tolerance: tolerance
@@ -504,7 +514,11 @@ final class PlayerModel: ObservableObject {
                 }
                 self.reachedEnd = false
                 self.positionTrusted = true
-                self.current = PlayerPlaybackPolicy.progressAfterSeek(target: targetSeconds, liveClock: landed)
+                self.current = landed
+                if self.currentID != nil, !self.clipSuppressListenMark {
+                    self.podcastProgress.reset()
+                    self.podcastProgress.noteTrustedOrigin(landed)
+                }
                 if waitForPlaybackAdvance {
                     self.lastSaved = -1
                 } else if !self.clipSuppressListenMark {
@@ -517,11 +531,13 @@ final class PlayerModel: ObservableObject {
                     }
                 }
                 if self.playWhenReady, continueRunning, self.player.rate > 0 {
-                    self.podcastProgress.beginPlayback(at: landed)
+                    if self.currentID != nil, !self.clipSuppressListenMark {
+                        self.podcastProgress.beginPlayback(at: landed)
+                    }
                     self.playWhenReady = false
                     self.isPlaying = true
                 } else if self.playWhenReady {
-                    self.startPlayback()
+                    self.startPlayback(anchor: landed)
                 }
                 self.updateNowPlaying()
             }
@@ -546,7 +562,7 @@ final class PlayerModel: ObservableObject {
 
     /// Returns true when the corresponding progress writer received the live playhead.
     @discardableResult
-    func checkpoint() -> Bool {
+    func checkpoint(wasPlaying: Bool? = nil) -> Bool {
         guard !clipSuppressListenMark, positionTrusted else { return false }
         let liveClock = player.currentTime().seconds
         if let ref = currentBookReference {
@@ -555,13 +571,16 @@ final class PlayerModel: ObservableObject {
             onBookProgress(ref, current, duration, 0, false)
             return true
         }
-        guard let currentID, let onProgress, podcastProgress.observe(seconds: liveClock) else { return false }
+        let playing = wasPlaying ?? (isPlaying || player.rate > 0)
+        guard let currentID, let onProgress,
+              let playhead = podcastProgress.persistPlayhead(
+                  observed: current,
+                  liveClock: liveClock,
+                  wasPlaying: playing
+              ) else { return false }
         // Observer ticks are 0.5s apart. Leaving must store the clock the
         // listener reached, including a short play that has not crossed 5s.
-        current = ContinueListening.playheadToPersist(
-            observed: current,
-            liveClock: liveClock
-        )
+        current = playhead
         lastSaved = current
         if onProgress(currentID, current, duration, podcastCheckpointCompletion),
            podcastCheckpointCompletion == nil {
@@ -596,6 +615,9 @@ final class PlayerModel: ObservableObject {
             clearClipPlayback(restoreListenMarkWrites: false)
             updateNowPlaying()
             return
+        }
+        if !clipSuppressListenMark, currentID != nil {
+            _ = podcastProgress.observeTimeUpdate(seconds: seconds, isPlaying: isPlaying || player.rate > 0)
         }
         if lastSaved < 0 || abs(seconds - lastSaved) >= 5 {
             checkpoint()
@@ -633,7 +655,13 @@ final class PlayerModel: ObservableObject {
             let endDelta = BookProgressPolicy.actualAdvance(previous: bookObservedClock, current: current, playing: positionTrusted && !resumeSeekInFlight, rate: speed.rate)
             onBookProgress?(ref, current, duration, endDelta, true)
             bookObservedClock = nil
-        } else if !suppress, let currentID, podcastProgress.observe(seconds: liveClock) {
+        } else if !suppress, let currentID,
+                  let playhead = podcastProgress.persistPlayhead(
+                      observed: current,
+                      liveClock: liveClock,
+                      wasPlaying: true
+                  ) {
+            current = playhead
             podcastProgress.reset()
             lastSaved = -1
             _ = onProgress?(currentID, current, duration, true)
@@ -645,9 +673,10 @@ final class PlayerModel: ObservableObject {
         guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         if type == .began {
+            let wasPlaying = isPlaying || player.rate > 0
             recordPauseIfPlaying()
             isPlaying = false
-            checkpoint()
+            checkpoint(wasPlaying: wasPlaying)
             updateNowPlaying()
         }
     }

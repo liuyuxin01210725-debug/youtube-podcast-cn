@@ -29,6 +29,34 @@ enum PlayerPlaybackPolicy {
         return playhead >= duration - max(0, epsilon)
     }
 
+    /// Clean tiny negative rounding noise near 0; keep valid positives, larger negatives, and NaN intact.
+    static func sanitizedSeekLanding(rawClock: Double) -> Double {
+        if rawClock.isFinite, rawClock < 0, rawClock > -0.1 {
+            return 0
+        }
+        return rawClock
+    }
+
+    /// Resolve the playback start anchor in priority order: landed seek target,
+    /// sanitized live clock, or trusted fallback.
+    static func playbackStartAnchor(
+        preferred: Double? = nil,
+        liveClock: Double,
+        fallback: Double? = nil
+    ) -> Double? {
+        if let preferred, preferred.isFinite, preferred >= 0 {
+            return preferred
+        }
+        let cleanedClock = sanitizedSeekLanding(rawClock: liveClock)
+        if cleanedClock.isFinite, cleanedClock >= 0 {
+            return cleanedClock
+        }
+        if let fallback, fallback.isFinite, fallback >= 0 {
+            return fallback
+        }
+        return nil
+    }
+
     /// A completed seek still needs a credible live clock before progress can be written.
     static func didLandSeek(finished: Bool, target: Double, liveClock: Double, tolerance: Double = 0.1) -> Bool {
         guard finished, target.isFinite, target >= 0, liveClock.isFinite, liveClock >= 0 else { return false }

@@ -227,8 +227,17 @@ enum ContinueListening {
 /// Arm on transport start, after any seek has landed. A loaded or scrubbed
 /// playhead only becomes a checkpoint once playback advances the live clock.
 struct PodcastProgressGate {
+    static let armedAdvanceEpsilon = 0.01
+    static let unarmedAdvanceFloor = 2.5
+
     private var playbackStart: Double?
+    private(set) var trustedOrigin: Double?
     private(set) var allowsCheckpoint = false
+
+    mutating func noteTrustedOrigin(_ seconds: Double) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        trustedOrigin = seconds
+    }
 
     mutating func beginPlayback(at seconds: Double) {
         guard !allowsCheckpoint, playbackStart == nil, seconds.isFinite, seconds >= 0 else { return }
@@ -242,5 +251,44 @@ struct PodcastProgressGate {
         guard let playbackStart, seconds.isFinite, seconds > playbackStart + 0.01 else { return false }
         allowsCheckpoint = true
         return true
+    }
+
+    mutating func observeTimeUpdate(seconds: Double, isPlaying: Bool) -> Bool {
+        if allowsCheckpoint { return true }
+        if playbackStart == nil {
+            guard isPlaying, let origin = trustedOrigin else { return false }
+            playbackStart = origin
+        }
+        guard let playbackStart, seconds.isFinite, seconds > playbackStart + Self.armedAdvanceEpsilon else {
+            return false
+        }
+        allowsCheckpoint = true
+        return true
+    }
+
+    mutating func observeForCheckpoint(seconds: Double, wasPlaying: Bool) -> Bool {
+        if allowsCheckpoint { return true }
+        guard seconds.isFinite else { return false }
+        if let playbackStart {
+            guard seconds > playbackStart + Self.armedAdvanceEpsilon else { return false }
+            allowsCheckpoint = true
+            return true
+        }
+        guard let origin = trustedOrigin else { return false }
+        let advanced = wasPlaying
+            ? seconds > origin + Self.armedAdvanceEpsilon
+            : seconds >= origin + Self.unarmedAdvanceFloor
+        guard advanced else { return false }
+        allowsCheckpoint = true
+        return true
+    }
+
+    mutating func persistPlayhead(observed: Double, liveClock: Double, wasPlaying: Bool) -> Double? {
+        let playhead = ContinueListening.playheadToPersist(observed: observed, liveClock: liveClock)
+        guard playhead.isFinite, playhead > 0,
+              observeForCheckpoint(seconds: playhead, wasPlaying: wasPlaying) else {
+            return nil
+        }
+        return playhead
     }
 }

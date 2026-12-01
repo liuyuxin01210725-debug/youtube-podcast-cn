@@ -288,6 +288,95 @@ struct ContinueUXProbe {
                 && ContinueListening.playheadToPersist(observed: 40, liveClock: .nan) == 40
         )
 
+        // R1–R5 PodcastProgressGate 闸臂与持久化合并入口验证
+        var dragToEndGate = PodcastProgressGate()
+        dragToEndGate.noteTrustedOrigin(0)
+        dragToEndGate.reset()
+        dragToEndGate.noteTrustedOrigin(590)
+        check(
+            "0 打开后暂停拖近尾声退出拒写",
+            dragToEndGate.persistPlayhead(observed: 590, liveClock: 590, wasPlaying: false) == nil
+        )
+
+        var manualDoneGate = PodcastProgressGate()
+        manualDoneGate.noteTrustedOrigin(0)
+        manualDoneGate.beginPlayback(at: 0)
+        _ = manualDoneGate.observeTimeUpdate(seconds: 40, isPlaying: true)
+        manualDoneGate.reset()
+        check(
+            "标已听完后残余 timeUpdate 拒写",
+            !manualDoneGate.observeTimeUpdate(seconds: 40.5, isPlaying: true)
+                && !manualDoneGate.observeTimeUpdate(seconds: 41.0, isPlaying: true)
+                && manualDoneGate.persistPlayhead(observed: 41.0, liveClock: 41.0, wasPlaying: true) == nil
+        )
+
+        var shortSampleGate = PodcastProgressGate()
+        shortSampleGate.noteTrustedOrigin(0)
+        let shortLeave = shortSampleGate.persistPlayhead(observed: 2.7, liveClock: .nan, wasPlaying: false)
+        check(
+            "实播 3.1s 采样停在 2.7s 且退出 liveClock=NaN/wasPlaying=false 放行",
+            shortLeave == 2.7
+        )
+
+        var landedAnchorGate = PodcastProgressGate()
+        landedAnchorGate.noteTrustedOrigin(250.5)
+        landedAnchorGate.beginPlayback(at: 250.5)
+        check(
+            "第二次时钟 NaN/负值仍以 landed 臂闸，推进后放行并换卡",
+            landedAnchorGate.persistPlayhead(observed: 254.0, liveClock: -1, wasPlaying: true) == 254.0
+        )
+        if let written = landedAnchorGate.persistPlayhead(observed: 254.0, liveClock: .nan, wasPlaying: false) {
+            let resumed = ContinueListening.afterLeavingPlayer(
+                marks: older,
+                dismissed: [],
+                durations: journeyDurations,
+                episodeID: "a",
+                seconds: written,
+                duration: 600,
+                touchedAt: 500,
+                clipSuppressListenMark: false,
+                playerID: "a",
+                controlsUsable: true
+            )
+            check("中途续播推进后回库继续播放换成新集", resumed.cardID == "a" && resumed.marks["a"]?.seconds == 254.0)
+        } else {
+            check("中途续播推进后回库继续播放换成新集", false)
+        }
+
+        var unarmedAdvanceGate = PodcastProgressGate()
+        unarmedAdvanceGate.noteTrustedOrigin(250.5)
+        check(
+            "闸未臂但离开时已前进须写入",
+            unarmedAdvanceGate.persistPlayhead(observed: 253.5, liveClock: .nan, wasPlaying: false) == 253.5
+        )
+
+        var zeroUntouchedGate = PodcastProgressGate()
+        zeroUntouchedGate.noteTrustedOrigin(0)
+        check(
+            "打开于 0 未动离开不偷槽",
+            zeroUntouchedGate.persistPlayhead(observed: 0, liveClock: 0, wasPlaying: false) == nil
+        )
+
+        var midJitterGate = PodcastProgressGate()
+        midJitterGate.noteTrustedOrigin(250.5)
+        check(
+            "中途续播落地未推进（含 0.05s 抖动）不偷槽",
+            midJitterGate.persistPlayhead(observed: 250.55, liveClock: 250.55, wasPlaying: false) == nil
+        )
+
+        var tailEndedGate = PodcastProgressGate()
+        tailEndedGate.noteTrustedOrigin(598.5)
+        check(
+            "尾段 <3s 自然完播（wasPlaying=true）放行，未推进 >0.01 仍拒写",
+            tailEndedGate.persistPlayhead(observed: 600.0, liveClock: 600.0, wasPlaying: true) == 600.0
+        )
+        var tailNoAdvanceGate = PodcastProgressGate()
+        tailNoAdvanceGate.noteTrustedOrigin(600.0)
+        check(
+            "尾段未推进自然完播拒写",
+            tailNoAdvanceGate.persistPlayhead(observed: 600.0, liveClock: 600.0, wasPlaying: true) == nil
+        )
+
         if !failures.isEmpty {
             fputs("\(failures.count) failed: \(failures.joined(separator: ", "))\n", stderr)
             exit(1)
