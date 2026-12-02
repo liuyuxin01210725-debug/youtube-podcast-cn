@@ -403,7 +403,8 @@ enum EpisodeTranscriptSearch {
         query rawQuery: String,
         nodes: [ListenViewpoint],
         lines: [PlayerReading.Line],
-        canSeekNodes: Bool
+        canSeekNodes: Bool,
+        canSeekLines: Bool
     ) -> [EpisodeSearchHit] {
         let terms = tokens(from: rawQuery)
         guard !terms.isEmpty else { return [] }
@@ -438,6 +439,7 @@ enum EpisodeTranscriptSearch {
             let combinedMatches = displayMatches || (!original.isEmpty && matchesAll(terms, in: display + " " + original))
             guard combinedMatches else { continue }
 
+            let validStart = canSeekLines ? line.seekSeconds : nil
             let secondary = (!displayMatches && !original.isEmpty) ? original : nil
             hits.append(
                 EpisodeSearchHit(
@@ -445,8 +447,8 @@ enum EpisodeTranscriptSearch {
                     kind: .line(index: index, line: line),
                     text: display,
                     secondaryText: secondary,
-                    timeSeconds: nil,
-                    canSeek: false
+                    timeSeconds: validStart,
+                    canSeek: validStart != nil
                 )
             )
         }
@@ -499,5 +501,147 @@ enum ListenNoteSentenceDraftPolicy {
             return entry
         }
         return base + "\n\n" + entry
+    }
+}
+
+// MARK: - 9. 成片译稿轴门闩与提示矩阵
+
+enum TranscriptSeekGateRefusal: String, Equatable {
+    case audioHashMismatchOrNotVerified
+    case unstructuredOrEmptyLines
+    case invalidTimeline
+    case missingOrInvalidAudioSHA256
+    case invalidAudioDuration
+    case invalidSegmentTiming
+}
+
+enum TranscriptSeekGate {
+    static let expectedTimeline = "output.mp3.seconds"
+    static let durationToleranceSeconds: Double = 0.12
+
+    struct SegmentTiming: Equatable {
+        let start: Double?
+        let end: Double?
+    }
+
+    static func evaluate(
+        matchesAudio: Bool,
+        isStructuredSegments: Bool,
+        timeline: String?,
+        declaredAudioSHA256: String?,
+        actualAudioSHA256: String?,
+        audioDuration: Double?,
+        segmentTimings: [SegmentTiming]
+    ) -> TranscriptSeekGateRefusal? {
+        guard matchesAudio else {
+            return .audioHashMismatchOrNotVerified
+        }
+        guard isStructuredSegments, !segmentTimings.isEmpty else {
+            return .unstructuredOrEmptyLines
+        }
+        guard timeline == expectedTimeline else {
+            return .invalidTimeline
+        }
+        guard let declared = declaredAudioSHA256?.lowercased(),
+              let actual = actualAudioSHA256?.lowercased(),
+              isLowercaseHex64(declared),
+              isLowercaseHex64(actual),
+              declared == actual else {
+            return .missingOrInvalidAudioSHA256
+        }
+        guard let duration = audioDuration, duration.isFinite, duration > 0 else {
+            return .invalidAudioDuration
+        }
+        for timing in segmentTimings {
+            guard let start = timing.start,
+                  let end = timing.end,
+                  start.isFinite,
+                  end.isFinite,
+                  0 <= start,
+                  start < duration,
+                  start < end,
+                  end <= duration + durationToleranceSeconds else {
+                return .invalidSegmentTiming
+            }
+        }
+        return nil
+    }
+
+    static func isAllowed(
+        matchesAudio: Bool,
+        isStructuredSegments: Bool,
+        timeline: String?,
+        declaredAudioSHA256: String?,
+        actualAudioSHA256: String?,
+        audioDuration: Double?,
+        segmentTimings: [SegmentTiming]
+    ) -> Bool {
+        evaluate(
+            matchesAudio: matchesAudio,
+            isStructuredSegments: isStructuredSegments,
+            timeline: timeline,
+            declaredAudioSHA256: declaredAudioSHA256,
+            actualAudioSHA256: actualAudioSHA256,
+            audioDuration: audioDuration,
+            segmentTimings: segmentTimings
+        ) == nil
+    }
+
+    private static func isLowercaseHex64(_ value: String) -> Bool {
+        value.count == 64 && value.unicodeScalars.allSatisfy { scalar in
+            (scalar.value >= 48 && scalar.value <= 57) || (scalar.value >= 97 && scalar.value <= 102)
+        }
+    }
+}
+
+enum EpisodeSeekRuntimePolicy {
+    static func canSeekEpisodeRuntime(
+        isUnavailable: Bool,
+        isPendingTranscript: Bool,
+        isPlayableNow: Bool,
+        audioURL: URL?,
+        episodeAudioURL: URL,
+        isAudioCurrent: Bool
+    ) -> Bool {
+        !isUnavailable
+            && !isPendingTranscript
+            && isPlayableNow
+            && isAudioCurrent
+            && audioURL == episodeAudioURL
+    }
+}
+
+enum EpisodeCaptionsHintPolicy {
+    static func hintText(
+        hasNodes: Bool,
+        canSeekNodes: Bool,
+        hasLines: Bool,
+        canSeekLines: Bool,
+        hasSeekableTranscript: Bool
+    ) -> String? {
+        guard hasNodes || hasLines else { return nil }
+
+        if !hasNodes && canSeekLines {
+            return "点一句译稿跳转（暂停时仅定位不出声）；长按任意一句打开句级底栏"
+        }
+        if !hasNodes && hasLines && !hasSeekableTranscript {
+            return "当前译稿暂不支持点句跳转；长按任意一句打开句级底栏"
+        }
+        if canSeekNodes && hasLines && !hasSeekableTranscript {
+            return "点分段跳转（暂停时仅定位不出声）；长按分段或译稿句、或点当前分段「…」打开句级底栏（下方译稿暂不支持点句跳转）"
+        }
+        if canSeekNodes && canSeekLines {
+            return "点分段或译稿句跳转（暂停时仅定位不出声）；长按分段或译稿句、或点当前分段「…」打开句级底栏"
+        }
+        if canSeekNodes && !hasLines {
+            return "点分段跳转（暂停时仅定位不出声）；长按任意一段或点当前分段「…」打开句级底栏"
+        }
+        if !canSeekNodes && !canSeekLines && hasLines {
+            return "长按任意一句打开句级底栏"
+        }
+        if !canSeekNodes && hasNodes && !hasLines {
+            return "长按任意一段打开句级底栏"
+        }
+        return nil
     }
 }

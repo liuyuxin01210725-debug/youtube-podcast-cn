@@ -6,8 +6,31 @@ struct PlayerReading {
         let id: String
         let displayText: String
         let originalText: String?
-        let start: Double?
-        let end: Double?
+        fileprivate let start: Double?
+        fileprivate let end: Double?
+        let isSeekable: Bool
+
+        init(
+            id: String,
+            displayText: String,
+            originalText: String?,
+            start: Double?,
+            end: Double?,
+            isSeekable: Bool = false
+        ) {
+            self.id = id
+            self.displayText = displayText
+            self.originalText = originalText
+            self.start = start
+            self.end = end
+            self.isSeekable = isSeekable
+        }
+
+        /// 对外唯一译稿跳转秒数出口；未通过成片译稿轴门闩时恒为 `nil`。
+        var seekSeconds: Double? {
+            guard isSeekable, let start, start.isFinite, start >= 0 else { return nil }
+            return start
+        }
     }
 
     var lines: [Line] = []
@@ -16,6 +39,8 @@ struct PlayerReading {
     var index: PointListenIndex?
     var packet: ExtractionPacket?
     var picks: [ListenPick] = []
+    var transcriptTimeline: String?
+    var hasSeekableTranscript: Bool = false
 
     var paragraphs: [String] { lines.map(\.displayText) }
 
@@ -59,42 +84,94 @@ struct PlayerReading {
         }
 
         var result = Self()
-        if let bytes = data(transcriptName), let transcript = try? JSONDecoder().decode(Transcript.self, from: bytes) {
-            var matchesAudio = true
+        var audioCache: [URL: PointListenAudio] = [:]
+        func loadAudio(at url: URL) async -> PointListenAudio? {
+            let standardized = url.standardizedFileURL
+            if let cached = audioCache[standardized] {
+                return cached
+            }
+            guard let loaded = try? await PointListenAudio.load(url) else { return nil }
+            audioCache[standardized] = loaded
+            return loaded
+        }
+
+        let transcript = data(transcriptName).flatMap { try? JSONDecoder().decode(Transcript.self, from: $0) }
+        let pointListenBytes = data(PointListening.indexFileName)
+        let hasPointListenIndex = pointListenBytes != nil
+        let trimmedDeclaredSHA = transcript?.audio_sha256?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasDeclaredTranscriptSHA = trimmedDeclaredSHA.map { !$0.isEmpty } ?? false
+
+        var matchesAudio = false
+        if let transcript {
+            matchesAudio = true
             if let old = episode.legacyCompanions, episode.publishedAsset(transcriptName) == nil {
                 if let digest = transcript.audio_sha256 {
                     matchesAudio = digest == old.audioDigest
                 } else if let url = try? LibrarySnapshot.path("output.mp3", in: old.folder) {
-                    matchesAudio = (try? await PointListenAudio.load(url).sha256) == old.audioDigest
+                    matchesAudio = (await loadAudio(at: url))?.sha256 == old.audioDigest
                 } else {
                     matchesAudio = false
                 }
             } else if let digest = transcript.audio_sha256 {
-                matchesAudio = (try? await PointListenAudio.load(episode.audioURL).sha256) == digest
+                if digest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    matchesAudio = false
+                } else {
+                    matchesAudio = (await loadAudio(at: episode.audioURL))?.sha256 == digest
+                }
             }
-            if matchesAudio { result.lines = transcript.lines }
         }
-        guard !Task.isCancelled,
-              let bytes = data(PointListening.indexFileName),
-              let index = try? JSONDecoder().decode(PointListenIndex.self, from: bytes),
-              let packet = ["extract.json", "extract.live.json"].lazy
-                .compactMap({ data($0).flatMap(ExtractPacketDecoding.decode) }).first(where: { $0.packetId == index.packetId }),
-              let audio = try? await PointListenAudio.load(episode.audioURL) else { return result }
-        result.audio = audio
-        result.index = index
-        result.packet = packet
-        result.nodes = PointListening.rows(packet: packet, index: index).filter {
-            PointListening.refusal(row: $0, index: index, packet: packet, episodeID: episode.id,
-                                   audioHash: audio.sha256, duration: audio.duration) == nil
-        }.sorted { ($0.tStart ?? 0) < ($1.tStart ?? 0) }
-        result.picks = ListenPicks.select(
-            nodes: result.nodes,
-            index: index,
-            packet: packet,
-            episode: episode,
-            audioHash: audio.sha256,
-            duration: audio.duration
-        )
+
+        guard !Task.isCancelled else { return result }
+
+        var hasPointListen = false
+        var verifiedEpisodeAudio: PointListenAudio?
+        if hasPointListenIndex || hasDeclaredTranscriptSHA {
+            verifiedEpisodeAudio = await loadAudio(at: episode.audioURL)
+        }
+
+        if let pointListenBytes,
+           let index = try? JSONDecoder().decode(PointListenIndex.self, from: pointListenBytes),
+           let packet = ["extract.json", "extract.live.json"].lazy
+            .compactMap({ data($0).flatMap(ExtractPacketDecoding.decode) }).first(where: { $0.packetId == index.packetId }),
+           let audio = verifiedEpisodeAudio {
+            hasPointListen = true
+            result.index = index
+            result.packet = packet
+            result.nodes = PointListening.rows(packet: packet, index: index).filter {
+                PointListening.refusal(row: $0, index: index, packet: packet, episodeID: episode.id,
+                                       audioHash: audio.sha256, duration: audio.duration) == nil
+            }.sorted { ($0.tStart ?? 0) < ($1.tStart ?? 0) }
+            result.picks = ListenPicks.select(
+                nodes: result.nodes,
+                index: index,
+                packet: packet,
+                episode: episode,
+                audioHash: audio.sha256,
+                duration: audio.duration
+            )
+        }
+
+        if let transcript, matchesAudio {
+            let canSeekTranscript = TranscriptSeekGate.isAllowed(
+                matchesAudio: matchesAudio,
+                isStructuredSegments: transcript.hasStructuredSegments,
+                timeline: transcript.timeline,
+                declaredAudioSHA256: transcript.audio_sha256,
+                actualAudioSHA256: verifiedEpisodeAudio?.sha256,
+                audioDuration: verifiedEpisodeAudio?.duration,
+                segmentTimings: transcript.segmentTimings
+            )
+            result.transcriptTimeline = transcript.timeline
+            result.hasSeekableTranscript = canSeekTranscript
+            result.lines = transcript.makeLines(seekable: canSeekTranscript)
+        }
+
+        if hasPointListen || result.hasSeekableTranscript {
+            result.audio = verifiedEpisodeAudio
+        } else {
+            result.audio = nil
+        }
+
         return result
     }
 
@@ -130,9 +207,18 @@ struct PlayerReading {
         let segments: [Segment]?
         let text: String?
         let audio_sha256: String?
+        let timeline: String?
 
-        var lines: [Line] {
-            let trimmedSegments: [Line] = (segments ?? []).enumerated().compactMap { index, segment in
+        private struct ParsedSegment {
+            let lineID: String
+            let displayText: String
+            let originalText: String?
+            let rawStart: Double?
+            let rawEnd: Double?
+        }
+
+        private var parsedSegments: [ParsedSegment] {
+            (segments ?? []).enumerated().compactMap { index, segment in
                 let zh = segment.zh?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let rawText = segment.text?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let en = segment.en?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -150,15 +236,50 @@ struct PlayerReading {
                     original = nil
                 }
 
-                let start = segment.t_start.flatMap { $0.isFinite ? $0 : nil }
-                let end = segment.t_end.flatMap { $0.isFinite ? $0 : nil }
                 let lineID = (segment.id?.isEmpty == false) ? segment.id! : "line-\(index)"
-                return Line(id: lineID, displayText: display, originalText: original, start: start, end: end)
+                return ParsedSegment(
+                    lineID: lineID,
+                    displayText: display,
+                    originalText: original,
+                    rawStart: segment.t_start,
+                    rawEnd: segment.t_end
+                )
             }
-            if !trimmedSegments.isEmpty { return trimmedSegments }
+        }
+
+        var hasStructuredSegments: Bool {
+            !parsedSegments.isEmpty
+        }
+
+        var segmentTimings: [TranscriptSeekGate.SegmentTiming] {
+            parsedSegments.map {
+                TranscriptSeekGate.SegmentTiming(start: $0.rawStart, end: $0.rawEnd)
+            }
+        }
+
+        func makeLines(seekable: Bool) -> [Line] {
+            let items = parsedSegments
+            if !items.isEmpty {
+                return items.map { item in
+                    let start = item.rawStart.flatMap { $0.isFinite ? $0 : nil }
+                    let end = item.rawEnd.flatMap { $0.isFinite ? $0 : nil }
+                    return Line(
+                        id: item.lineID,
+                        displayText: item.displayText,
+                        originalText: item.originalText,
+                        start: start,
+                        end: end,
+                        isSeekable: seekable
+                    )
+                }
+            }
             return (text?.split(whereSeparator: \.isNewline).map(String.init) ?? []).enumerated().map { index, value in
-                Line(id: "line-\(index)", displayText: value, originalText: nil, start: nil, end: nil)
+                Line(id: "line-\(index)", displayText: value, originalText: nil, start: nil, end: nil, isSeekable: false)
             }
+        }
+
+        var lines: [Line] {
+            makeLines(seekable: false)
         }
 
         var paragraphs: [String] { lines.map(\.displayText) }

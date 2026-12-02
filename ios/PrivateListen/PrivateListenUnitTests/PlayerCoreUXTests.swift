@@ -65,8 +65,8 @@ final class PlayerCoreUXTests: XCTestCase {
         XCTAssertEqual(readable.lines.count, 2)
         XCTAssertEqual(readable.lines[0].displayText, "中文")
         XCTAssertEqual(readable.lines[0].originalText, "source")
-        XCTAssertEqual(readable.lines[0].start, 2)
-        XCTAssertEqual(readable.lines[0].end, 8)
+        XCTAssertNil(readable.lines[0].seekSeconds)
+        XCTAssertFalse(readable.lines[0].isSeekable)
         XCTAssertEqual(readable.lines[1].displayText, "第二段")
         XCTAssertNil(readable.lines[1].originalText)
 

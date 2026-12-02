@@ -375,31 +375,51 @@ final class EpisodePresentationPolicyTests: XCTestCase {
             ListenViewpoint(id: "A", viewpointText: "推理成本下降重塑毛利", span: "讨论 Token 推理成本曲线", tStart: 12, tEnd: 28, indexInclude: true, sourceKind: "claim", sourcePointId: "c1"),
             ListenViewpoint(id: "B", viewpointText: "米曲发酵需要控温", span: "室温密封发酵七天", tStart: 60, tEnd: 80, indexInclude: true, sourceKind: "claim", sourcePointId: "c2"),
         ]
-        let lines = [
-            PlayerReading.Line(id: "l1", displayText: "中文段落提到推理成本和开源模型", originalText: "Inference cost curve drops fast.", start: 10, end: 25),
-            PlayerReading.Line(id: "l2", displayText: "另一段无关内容", originalText: nil, start: 30, end: 40),
+        let unseekableLines = [
+            PlayerReading.Line(id: "l1", displayText: "中文段落提到推理成本和开源模型", originalText: "Inference cost curve drops fast.", start: 10, end: 25, isSeekable: false),
+            PlayerReading.Line(id: "l2", displayText: "另一段无关内容", originalText: nil, start: 30, end: 40, isSeekable: false),
         ]
 
-        XCTAssertTrue(EpisodeTranscriptSearch.search(query: "   ", nodes: nodes, lines: lines, canSeekNodes: true).isEmpty)
+        XCTAssertTrue(EpisodeTranscriptSearch.search(query: "   ", nodes: nodes, lines: unseekableLines, canSeekNodes: true, canSeekLines: true).isEmpty)
 
-        // 多词 AND 匹配，并同时命中分段与译稿
-        let zhHits = EpisodeTranscriptSearch.search(query: "推理 成本", nodes: nodes, lines: lines, canSeekNodes: true)
-        XCTAssertEqual(zhHits.map(\.id), ["node-A", "line-0-l1"])
-        XCTAssertEqual(zhHits[0].timeSeconds, 12)
-        XCTAssertTrue(zhHits[0].canSeek)
-        // 译稿段落不伪造可跳转成片时间
-        XCTAssertNil(zhHits[1].timeSeconds)
-        XCTAssertFalse(zhHits[1].canSeek)
+        // N-AF-02 混合：分段可跳，无安全轴译稿（isSeekable == false）即使传 canSeekLines == true 也绝不伪造秒数
+        let mixedHits = EpisodeTranscriptSearch.search(query: "推理 成本", nodes: nodes, lines: unseekableLines, canSeekNodes: true, canSeekLines: true)
+        XCTAssertEqual(mixedHits.map(\.id), ["node-A", "line-0-l1"])
+        XCTAssertEqual(mixedHits[0].timeSeconds, 12)
+        XCTAssertTrue(mixedHits[0].canSeek)
+        XCTAssertNil(mixedHits[1].timeSeconds)
+        XCTAssertFalse(mixedHits[1].canSeek)
 
         // 英文大小写不敏感命中原文，带出 secondaryText
-        let enHits = EpisodeTranscriptSearch.search(query: "inference CURVE", nodes: nodes, lines: lines, canSeekNodes: true)
+        let enHits = EpisodeTranscriptSearch.search(query: "inference CURVE", nodes: nodes, lines: unseekableLines, canSeekNodes: true, canSeekLines: false)
         XCTAssertEqual(enHits.map(\.id), ["line-0-l1"])
         XCTAssertEqual(enHits[0].secondaryText, "Inference cost curve drops fast.")
+        XCTAssertNil(enHits[0].timeSeconds)
+        XCTAssertFalse(enHits[0].canSeek)
 
-        // 音频未就绪时节点也标记不可跳
-        let unseekableHits = EpisodeTranscriptSearch.search(query: "发酵", nodes: nodes, lines: lines, canSeekNodes: false)
-        XCTAssertEqual(unseekableHits.count, 1)
-        XCTAssertFalse(unseekableHits[0].canSeek)
+        // 音频未就绪时节点与可跳译稿均标记不可跳
+        let seekableLines = [
+            PlayerReading.Line(id: "l1", displayText: "中文段落提到推理成本和开源模型", originalText: "Inference cost curve drops fast.", start: 10, end: 25, isSeekable: true),
+        ]
+        let runtimeBlockedHits = EpisodeTranscriptSearch.search(query: "推理 成本", nodes: nodes, lines: seekableLines, canSeekNodes: false, canSeekLines: false)
+        XCTAssertEqual(runtimeBlockedHits.count, 2)
+        XCTAssertFalse(runtimeBlockedHits[0].canSeek)
+        XCTAssertNil(runtimeBlockedHits[1].timeSeconds)
+        XCTAssertFalse(runtimeBlockedHits[1].canSeek)
+
+        // 成片轴 + canSeekLines == true + isSeekable == true → 译稿命中可跳且带真实秒数
+        let seekableLineHits = EpisodeTranscriptSearch.search(query: "推理 成本", nodes: [], lines: seekableLines, canSeekNodes: false, canSeekLines: true)
+        XCTAssertEqual(seekableLineHits.map(\.id), ["line-0-l1"])
+        XCTAssertEqual(seekableLineHits[0].timeSeconds, 10)
+        XCTAssertTrue(seekableLineHits[0].canSeek)
+
+        // N-AF-02 典型调用：canSeekNodes == true, canSeekLines == false
+        let naf02Hits = EpisodeTranscriptSearch.search(query: "推理 成本", nodes: nodes, lines: seekableLines, canSeekNodes: true, canSeekLines: false)
+        XCTAssertEqual(naf02Hits.count, 2)
+        XCTAssertTrue(naf02Hits[0].canSeek)
+        XCTAssertEqual(naf02Hits[0].timeSeconds, 12)
+        XCTAssertFalse(naf02Hits[1].canSeek)
+        XCTAssertNil(naf02Hits[1].timeSeconds)
     }
 
     // MARK: - 第 8 条：句级「对这句留一句」草稿合并
@@ -414,5 +434,296 @@ final class EpisodePresentationPolicyTests: XCTestCase {
 
         let quoteOnly = ListenNoteSentenceDraftPolicy.mergedDraft(existing: "", quote: quote, thought: "   ")
         XCTAssertEqual(quoteOnly, "「0:40」推理成本下降重塑毛利")
+    }
+
+    // MARK: - 第 9 条：成片译稿轴门闩与提示矩阵
+
+    func testTranscriptSeekGateMatrix() {
+        let validSHA = String(repeating: "a", count: 64)
+        let otherSHA = String(repeating: "b", count: 64)
+        let validTimings = [
+            TranscriptSeekGate.SegmentTiming(start: 0.0, end: 12.5),
+            TranscriptSeekGate.SegmentTiming(start: 12.5, end: 120.1), // 在 120.0 + 0.12 容差内
+        ]
+
+        // 安全轴通过
+        XCTAssertNil(
+            TranscriptSeekGate.evaluate(
+                matchesAudio: true,
+                isStructuredSegments: true,
+                timeline: TranscriptSeekGate.expectedTimeline,
+                declaredAudioSHA256: validSHA,
+                actualAudioSHA256: validSHA.uppercased(),
+                audioDuration: 120.0,
+                segmentTimings: validTimings
+            )
+        )
+
+        // matchesAudio 为 false 拒绝
+        XCTAssertEqual(
+            TranscriptSeekGate.evaluate(
+                matchesAudio: false,
+                isStructuredSegments: true,
+                timeline: TranscriptSeekGate.expectedTimeline,
+                declaredAudioSHA256: validSHA,
+                actualAudioSHA256: validSHA,
+                audioDuration: 120.0,
+                segmentTimings: validTimings
+            ),
+            .audioHashMismatchOrNotVerified
+        )
+
+        // 缺 timeline 拒绝（Lauren Tan 类：有合法哈希、句轴在时长内仍拒绝）
+        XCTAssertEqual(
+            TranscriptSeekGate.evaluate(
+                matchesAudio: true,
+                isStructuredSegments: true,
+                timeline: nil,
+                declaredAudioSHA256: validSHA,
+                actualAudioSHA256: validSHA,
+                audioDuration: 120.0,
+                segmentTimings: validTimings
+            ),
+            .invalidTimeline
+        )
+
+        // 非精确匹配 timeline（源轴/前缀）拒绝
+        XCTAssertEqual(
+            TranscriptSeekGate.evaluate(
+                matchesAudio: true,
+                isStructuredSegments: true,
+                timeline: "output.mp3.seconds.v1",
+                declaredAudioSHA256: validSHA,
+                actualAudioSHA256: validSHA,
+                audioDuration: 120.0,
+                segmentTimings: validTimings
+            ),
+            .invalidTimeline
+        )
+
+        // 缺 audio_sha256 拒绝（Karol / 豆腐西传类，即使句轴在时长内）
+        XCTAssertEqual(
+            TranscriptSeekGate.evaluate(
+                matchesAudio: true,
+                isStructuredSegments: true,
+                timeline: TranscriptSeekGate.expectedTimeline,
+                declaredAudioSHA256: nil,
+                actualAudioSHA256: validSHA,
+                audioDuration: 120.0,
+                segmentTimings: validTimings
+            ),
+            .missingOrInvalidAudioSHA256
+        )
+
+        // 哈希不一致拒绝
+        XCTAssertEqual(
+            TranscriptSeekGate.evaluate(
+                matchesAudio: true,
+                isStructuredSegments: true,
+                timeline: TranscriptSeekGate.expectedTimeline,
+                declaredAudioSHA256: validSHA,
+                actualAudioSHA256: otherSHA,
+                audioDuration: 120.0,
+                segmentTimings: validTimings
+            ),
+            .missingOrInvalidAudioSHA256
+        )
+
+        // NaN / ±infinity 拒绝
+        for badTiming in [
+            TranscriptSeekGate.SegmentTiming(start: .nan, end: 5),
+            TranscriptSeekGate.SegmentTiming(start: 0, end: .infinity),
+            TranscriptSeekGate.SegmentTiming(start: -.infinity, end: 5),
+        ] {
+            XCTAssertEqual(
+                TranscriptSeekGate.evaluate(
+                    matchesAudio: true,
+                    isStructuredSegments: true,
+                    timeline: TranscriptSeekGate.expectedTimeline,
+                    declaredAudioSHA256: validSHA,
+                    actualAudioSHA256: validSHA,
+                    audioDuration: 120.0,
+                    segmentTimings: [badTiming]
+                ),
+                .invalidSegmentTiming
+            )
+        }
+
+        // 缺 start 或 end 拒绝（不得被 0 兜底放行）
+        for missingTiming in [
+            TranscriptSeekGate.SegmentTiming(start: nil, end: 5),
+            TranscriptSeekGate.SegmentTiming(start: 0, end: nil),
+        ] {
+            XCTAssertEqual(
+                TranscriptSeekGate.evaluate(
+                    matchesAudio: true,
+                    isStructuredSegments: true,
+                    timeline: TranscriptSeekGate.expectedTimeline,
+                    declaredAudioSHA256: validSHA,
+                    actualAudioSHA256: validSHA,
+                    audioDuration: 120.0,
+                    segmentTimings: [missingTiming]
+                ),
+                .invalidSegmentTiming
+            )
+        }
+
+        // 部分句越界整份拒绝（end > duration + 0.12 或 start >= duration 或 start < 0 或 start >= end）
+        for outOfBounds in [
+            TranscriptSeekGate.SegmentTiming(start: 10, end: 120.13),
+            TranscriptSeekGate.SegmentTiming(start: 120.0, end: 120.05),
+            TranscriptSeekGate.SegmentTiming(start: -0.01, end: 5.0),
+            TranscriptSeekGate.SegmentTiming(start: 10.0, end: 10.0),
+        ] {
+            XCTAssertEqual(
+                TranscriptSeekGate.evaluate(
+                    matchesAudio: true,
+                    isStructuredSegments: true,
+                    timeline: TranscriptSeekGate.expectedTimeline,
+                    declaredAudioSHA256: validSHA,
+                    actualAudioSHA256: validSHA,
+                    audioDuration: 120.0,
+                    segmentTimings: [
+                        TranscriptSeekGate.SegmentTiming(start: 0, end: 10),
+                        outOfBounds,
+                    ]
+                ),
+                .invalidSegmentTiming
+            )
+        }
+
+        // 空段 / 纯 text 拆段拒绝
+        XCTAssertEqual(
+            TranscriptSeekGate.evaluate(
+                matchesAudio: true,
+                isStructuredSegments: false,
+                timeline: TranscriptSeekGate.expectedTimeline,
+                declaredAudioSHA256: validSHA,
+                actualAudioSHA256: validSHA,
+                audioDuration: 120.0,
+                segmentTimings: validTimings
+            ),
+            .unstructuredOrEmptyLines
+        )
+        XCTAssertEqual(
+            TranscriptSeekGate.evaluate(
+                matchesAudio: true,
+                isStructuredSegments: true,
+                timeline: TranscriptSeekGate.expectedTimeline,
+                declaredAudioSHA256: validSHA,
+                actualAudioSHA256: validSHA,
+                audioDuration: 120.0,
+                segmentTimings: []
+            ),
+            .unstructuredOrEmptyLines
+        )
+    }
+
+    func testEpisodeCaptionsHintMatrixStates1Through7() {
+        // 1. 仅可 seek 译稿、无分段：不含「…」
+        let s1 = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: false, canSeekNodes: false, hasLines: true, canSeekLines: true, hasSeekableTranscript: true
+        )
+        XCTAssertEqual(s1, "点一句译稿跳转（暂停时仅定位不出声）；长按任意一句打开句级底栏")
+        XCTAssertFalse(s1?.contains("…") == true)
+
+        // 2. 仅不可 seek 译稿（无安全轴）、无分段：不含「点一句跳转」和「…」
+        let s2 = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: false, canSeekNodes: false, hasLines: true, canSeekLines: false, hasSeekableTranscript: false
+        )
+        XCTAssertEqual(s2, "当前译稿暂不支持点句跳转；长按任意一句打开句级底栏")
+        XCTAssertFalse(s2?.contains("点一句跳转") == true)
+        XCTAssertFalse(s2?.contains("…") == true)
+
+        // 3. 可 seek 分段 + 无安全轴译稿（N-AF-02）
+        let s3 = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: true, canSeekNodes: true, hasLines: true, canSeekLines: false, hasSeekableTranscript: false
+        )
+        XCTAssertEqual(s3, "点分段跳转（暂停时仅定位不出声）；长按分段或译稿句、或点当前分段「…」打开句级底栏（下方译稿暂不支持点句跳转）")
+
+        // 4. 可 seek 分段 + 可 seek 译稿
+        let s4 = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: true, canSeekNodes: true, hasLines: true, canSeekLines: true, hasSeekableTranscript: true
+        )
+        XCTAssertEqual(s4, "点分段或译稿句跳转（暂停时仅定位不出声）；长按分段或译稿句、或点当前分段「…」打开句级底栏")
+
+        // 5. 仅可 seek 分段、无译稿
+        let s5 = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: true, canSeekNodes: true, hasLines: false, canSeekLines: false, hasSeekableTranscript: false
+        )
+        XCTAssertEqual(s5, "点分段跳转（暂停时仅定位不出声）；长按任意一段或点当前分段「…」打开句级底栏")
+
+        // 6a. 运行时均不可 seek，有译稿（含有安全轴但运行时未就绪，不得用状态 2 文案）
+        let s6aSafe = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: false, canSeekNodes: false, hasLines: true, canSeekLines: false, hasSeekableTranscript: true
+        )
+        XCTAssertEqual(s6aSafe, "长按任意一句打开句级底栏")
+        XCTAssertNotEqual(s6aSafe, s2)
+
+        let s6aMixed = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: true, canSeekNodes: false, hasLines: true, canSeekLines: false, hasSeekableTranscript: false
+        )
+        XCTAssertEqual(s6aMixed, "长按任意一句打开句级底栏")
+
+        // 6b. 运行时均不可 seek，仅分段无译稿
+        let s6b = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: true, canSeekNodes: false, hasLines: false, canSeekLines: false, hasSeekableTranscript: false
+        )
+        XCTAssertEqual(s6b, "长按任意一段打开句级底栏")
+
+        // 7. 既无分段也无译稿
+        XCTAssertNil(
+            EpisodeCaptionsHintPolicy.hintText(
+                hasNodes: false, canSeekNodes: false, hasLines: false, canSeekLines: false, hasSeekableTranscript: false
+            )
+        )
+    }
+
+    func testSeekableTranscriptLineSentenceSheetAndNoBackToCurrentRegression() {
+        let seekableLineTarget = EpisodeSentenceTarget(
+            sentenceID: "paragraph-0",
+            text: "这是一句通过成片译稿轴门闩的句子",
+            timeSeconds: 42.5,
+            originalText: "This line passed the gate.",
+            canPlayFromHere: true
+        )
+        XCTAssertEqual(
+            EpisodeSentenceSheetPolicy.availableActions(for: seekableLineTarget, canWriteListenNote: true),
+            [.note, .playFromHere, .copy, .viewOriginal]
+        )
+
+        let unseekableLineTarget = EpisodeSentenceTarget(
+            sentenceID: "paragraph-1",
+            text: "未通过门闩的译稿句",
+            timeSeconds: nil,
+            originalText: nil,
+            canPlayFromHere: false
+        )
+        XCTAssertEqual(
+            EpisodeSentenceSheetPolicy.availableActions(for: unseekableLineTarget, canWriteListenNote: true),
+            [.note, .copy, .viewOriginal]
+        )
+
+        // 7 个安全集在 audio != nil 且 nodes.isEmpty 时，不会触发 activeNodeID 或「回到当前」
+        XCTAssertNil(
+            SegmentPlaybackTracker.activeNodeID(
+                at: 25,
+                in: [],
+                duration: 120,
+                isCurrentEpisode: true,
+                isAudioCurrent: true,
+                isPendingTranscript: false,
+                isUnavailable: false
+            )
+        )
+        var followState = SegmentScrollFollowState()
+        followState.userDidScroll()
+        XCTAssertFalse(followState.showsBackToCurrentButton(activeID: nil))
+
+        // Line.seekSeconds 仅在 isSeekable == true 且有限非负时返回秒数
+        let seekableLine = PlayerReading.Line(id: "s1", displayText: "可跳", originalText: nil, start: 12.5, end: 18.0, isSeekable: true)
+        XCTAssertEqual(seekableLine.seekSeconds, 12.5)
+        let lockedLine = PlayerReading.Line(id: "s2", displayText: "不可跳", originalText: nil, start: 12.5, end: 18.0, isSeekable: false)
+        XCTAssertNil(lockedLine.seekSeconds)
     }
 }

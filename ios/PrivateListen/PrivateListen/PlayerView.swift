@@ -19,6 +19,7 @@ struct PlayerView: View {
     @State private var isEditingListenNote = false
     @State private var pendingSentenceQuote: EpisodeSentenceQuoteDraft?
     @State private var sentenceSheet: EpisodeSentenceTarget?
+    @State private var sentenceSheetSourceLine: PlayerReading.Line?
     @State private var tapGuard = EpisodeSentenceTapGuard()
     @State private var pickRefusalMessage: String?
     @State private var picksDismissed = false
@@ -128,6 +129,9 @@ struct PlayerView: View {
                     onJumpNode: { node, reading in
                         jumpNode(node, in: reading, ignoreScrollLock: false)
                     },
+                    onJumpLine: { line, reading in
+                        jumpLine(line, in: reading, ignoreScrollLock: false)
+                    },
                     onJumpPick: jumpToPick,
                     onDismissPicks: dismissPicks,
                     onJumpSeconds: jumpToSeconds,
@@ -171,6 +175,7 @@ struct PlayerView: View {
             searchQuery = ""
             pendingSentenceQuote = nil
             sentenceSheet = nil
+            sentenceSheetSourceLine = nil
             tapGuard.clear()
             followState.resetForNewEpisode()
             manualChromeExpanded = false
@@ -231,7 +236,16 @@ struct PlayerView: View {
                 target: target,
                 canWriteListenNote: !listenNotes.isReadOnly,
                 onPlayFromHere: { seconds in
-                    performPolicySeek(to: seconds, intent: .explicitPlayFromHere, ignoreScrollLock: true)
+                    if target.sentenceID.hasPrefix("paragraph-") {
+                        guard let reading,
+                              canSeekLines(in: reading),
+                              let lineSeconds = sentenceSheetSourceLine?.seekSeconds else {
+                            return
+                        }
+                        performPolicySeek(to: lineSeconds, intent: .explicitPlayFromHere, ignoreScrollLock: true)
+                    } else {
+                        performPolicySeek(to: seconds, intent: .explicitPlayFromHere, ignoreScrollLock: true)
+                    }
                 },
                 onStartNote: { selected in
                     pendingSentenceQuote = EpisodeSentenceQuoteDraft(
@@ -243,6 +257,7 @@ struct PlayerView: View {
                 },
                 onClose: {
                     sentenceSheet = nil
+                    sentenceSheetSourceLine = nil
                 }
             )
         }
@@ -321,13 +336,34 @@ struct PlayerView: View {
         performPolicySeek(to: pick.tStart, intent: .tapJump, ignoreScrollLock: false)
     }
 
+    private func canSeekEpisodeRuntime(in reading: PlayerReading) -> Bool {
+        guard let audio = reading.audio else { return false }
+        return EpisodeSeekRuntimePolicy.canSeekEpisodeRuntime(
+            isUnavailable: episode.unavailableReason != nil,
+            isPendingTranscript: episode.pendingTranscript != nil,
+            isPlayableNow: episode.isPlayableNow,
+            audioURL: audio.url,
+            episodeAudioURL: episode.audioURL,
+            isAudioCurrent: audio.isCurrent
+        )
+    }
+
+    private func canSeekLines(in reading: PlayerReading) -> Bool {
+        !reading.lines.isEmpty && reading.hasSeekableTranscript && canSeekEpisodeRuntime(in: reading)
+    }
+
     private func jumpNode(_ node: ListenViewpoint, in reading: PlayerReading, ignoreScrollLock: Bool) {
-        guard episode.unavailableReason == nil,
-              player.isCurrent(episode),
-              let audio = reading.audio,
-              audio.isCurrent,
-              audio.url == episode.audioURL,
+        guard player.isCurrent(episode),
+              canSeekEpisodeRuntime(in: reading),
               let seconds = node.tStart else { return }
+        performPolicySeek(to: seconds, intent: .tapJump, ignoreScrollLock: ignoreScrollLock)
+    }
+
+    private func jumpLine(_ line: PlayerReading.Line, in reading: PlayerReading, ignoreScrollLock: Bool) {
+        guard !tapGuard.shouldSuppressTap(sheetPresented: sentenceSheet != nil) else { return }
+        guard player.isCurrent(episode),
+              canSeekLines(in: reading),
+              let seconds = line.seekSeconds else { return }
         performPolicySeek(to: seconds, intent: .tapJump, ignoreScrollLock: ignoreScrollLock)
     }
 
@@ -410,7 +446,10 @@ struct PlayerView: View {
             dismissKeyboard()
             searchQuery = ""
             scrollToNodeID = node.id
-        case .line(let index, _):
+        case .line(let index, let line):
+            if hit.canSeek, let reading {
+                jumpLine(line, in: reading, ignoreScrollLock: false)
+            }
             dismissKeyboard()
             searchQuery = ""
             scrollToParagraphIndex = index
@@ -423,12 +462,8 @@ struct PlayerView: View {
         if fromLongPress {
             tapGuard.recordLongPress()
         }
-        let canPlay = episode.unavailableReason == nil
-            && episode.pendingTranscript == nil
-            && episode.isPlayableNow
-            && reading.audio?.isCurrent == true
-            && reading.audio?.url == episode.audioURL
-            && node.tStart != nil
+        sentenceSheetSourceLine = nil
+        let canPlay = canSeekEpisodeRuntime(in: reading) && node.tStart != nil
         sentenceSheet = EpisodeSentenceTarget(
             sentenceID: node.id,
             text: node.viewpointText,
@@ -438,14 +473,16 @@ struct PlayerView: View {
         )
     }
 
-    private func openLineSentenceSheet(index: Int, line: PlayerReading.Line) {
+    private func openLineSentenceSheet(index: Int, line: PlayerReading.Line, in reading: PlayerReading) {
         tapGuard.recordLongPress()
+        let validSeconds = canSeekLines(in: reading) ? line.seekSeconds : nil
+        sentenceSheetSourceLine = (validSeconds != nil) ? line : nil
         sentenceSheet = EpisodeSentenceTarget(
             sentenceID: "paragraph-\(index)",
             text: line.displayText,
-            timeSeconds: nil,
+            timeSeconds: validSeconds,
             originalText: line.originalText,
-            canPlayFromHere: false
+            canPlayFromHere: validSeconds != nil
         )
     }
 
@@ -500,13 +537,14 @@ private struct EpisodeCaptionsPane: View {
     @Binding var scrollToNodeID: String?
     @Binding var scrollToParagraphIndex: Int?
     let onJumpNode: (ListenViewpoint, PlayerReading) -> Void
+    let onJumpLine: (PlayerReading.Line, PlayerReading) -> Void
     let onJumpPick: (ListenPick, PlayerReading) -> Void
     let onDismissPicks: () -> Void
     let onJumpSeconds: (Double) -> Void
     let onReturnBack: () -> Void
     let onDismissReturnBack: () -> Void
     let onOpenNodeSheet: (ListenViewpoint, PlayerReading, Bool) -> Void
-    let onOpenLineSheet: (Int, PlayerReading.Line) -> Void
+    let onOpenLineSheet: (Int, PlayerReading.Line, PlayerReading) -> Void
     let onSelectSearchHit: (EpisodeSearchHit) -> Void
     let onScrollToListenNote: () -> Void
 
@@ -535,13 +573,26 @@ private struct EpisodeCaptionsPane: View {
         return !reading.nodes.isEmpty || !reading.lines.isEmpty
     }
 
-    private var canSeekNodes: Bool {
+    private var canSeekEpisodeRuntime: Bool {
         guard let reading, let audio = reading.audio else { return false }
-        return episode.unavailableReason == nil
-            && episode.pendingTranscript == nil
-            && episode.isPlayableNow
-            && audio.isCurrent
-            && audio.url == episode.audioURL
+        return EpisodeSeekRuntimePolicy.canSeekEpisodeRuntime(
+            isUnavailable: episode.unavailableReason != nil,
+            isPendingTranscript: episode.pendingTranscript != nil,
+            isPlayableNow: episode.isPlayableNow,
+            audioURL: audio.url,
+            episodeAudioURL: episode.audioURL,
+            isAudioCurrent: audio.isCurrent
+        )
+    }
+
+    private var canSeekNodes: Bool {
+        guard let reading else { return false }
+        return !reading.nodes.isEmpty && canSeekEpisodeRuntime
+    }
+
+    private var canSeekLines: Bool {
+        guard let reading else { return false }
+        return !reading.lines.isEmpty && reading.hasSeekableTranscript && canSeekEpisodeRuntime
     }
 
     private var searchHits: [EpisodeSearchHit] {
@@ -550,7 +601,8 @@ private struct EpisodeCaptionsPane: View {
             query: searchQuery,
             nodes: reading.nodes,
             lines: reading.lines,
-            canSeekNodes: canSeekNodes
+            canSeekNodes: canSeekNodes,
+            canSeekLines: canSeekLines
         )
     }
 
@@ -797,7 +849,7 @@ private struct EpisodeCaptionsPane: View {
                             case .node(let node):
                                 onOpenNodeSheet(node, reading, true)
                             case .line(let index, let line):
-                                onOpenLineSheet(index, line)
+                                onOpenLineSheet(index, line, reading)
                             }
                         }
                     )
@@ -875,64 +927,69 @@ private struct EpisodeCaptionsPane: View {
 
     @ViewBuilder
     private func captionsBody(reading: PlayerReading) -> some View {
-        if !reading.nodes.isEmpty || !reading.lines.isEmpty {
-            Text("点一句跳转（暂停时仅定位不出声）；长按任意一句或点当前句「…」打开句级底栏")
+        let hasNodes = !reading.nodes.isEmpty
+        let hasLines = !reading.lines.isEmpty
+        let nodesSeekable = canSeekNodes
+        let linesSeekable = canSeekLines
+
+        if let hintText = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: hasNodes,
+            canSeekNodes: nodesSeekable,
+            hasLines: hasLines,
+            canSeekLines: linesSeekable,
+            hasSeekableTranscript: reading.hasSeekableTranscript
+        ) {
+            Text(hintText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("player.reading.originalHint")
         }
 
-        if !reading.nodes.isEmpty {
+        if hasNodes {
             Text("分段")
                 .font(.headline)
             ForEach(reading.nodes) { node in
                 let isActive = node.id == activeNodeID
                 HStack(alignment: .top, spacing: 6) {
-                    Button {
-                        onJumpNode(node, reading)
-                    } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(isActive ? Color.accentColor : Color.clear)
-                                .frame(width: 3, height: 16)
-                            Text(listenClock(node.tStart ?? 0))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-                            Text(node.viewpointText)
-                                .font(.body)
-                                .foregroundStyle(.primary)
-                                .multilineTextAlignment(.leading)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 6)
-                        .padding(.leading, 8)
-                        .padding(.trailing, isActive ? 2 : 8)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .simultaneousGesture(
-                        LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                            onOpenNodeSheet(node, reading, true)
-                        }
-                    )
-                    .accessibilityIdentifier("player.reading.node.\(node.id)")
-                    .accessibilityValue(isActive ? "当前段" : "")
-                    .accessibilityHint("轻点跳转，长按打开句级底栏")
-
-                    if isActive {
+                    if nodesSeekable {
                         Button {
-                            onOpenNodeSheet(node, reading, false)
+                            onJumpNode(node, reading)
                         } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 34, height: 34)
-                                .contentShape(Rectangle())
+                            nodeRowLabel(node: node, isActive: isActive)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("本句操作")
-                        .accessibilityIdentifier("player.sentence.more.\(node.id)")
+                        .simultaneousGesture(
+                            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                                onOpenNodeSheet(node, reading, true)
+                            }
+                        )
+                        .accessibilityIdentifier("player.reading.node.\(node.id)")
+                        .accessibilityValue(isActive ? "当前段" : "")
+                        .accessibilityHint("轻点跳转，长按打开句级底栏")
+
+                        if isActive {
+                            Button {
+                                onOpenNodeSheet(node, reading, false)
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .frame(width: 34, height: 34)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("本句操作")
+                            .accessibilityIdentifier("player.sentence.more.\(node.id)")
+                        }
+                    } else {
+                        nodeRowLabel(node: node, isActive: isActive)
+                            .onLongPressGesture(minimumDuration: 0.45) {
+                                onOpenNodeSheet(node, reading, true)
+                            }
+                            .accessibilityIdentifier("player.reading.node.\(node.id)")
+                            .accessibilityValue(isActive ? "当前段" : "")
+                            .accessibilityHint("长按打开句级底栏")
                     }
                 }
                 .background(
@@ -945,28 +1002,76 @@ private struct EpisodeCaptionsPane: View {
             }
         }
 
-        if !reading.lines.isEmpty {
+        if hasLines {
             Text("中文译稿")
                 .font(.headline)
             ForEach(Array(reading.lines.enumerated()), id: \.offset) { index, line in
-                Text(line.displayText)
-                    .font(.body)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
-                    .onLongPressGesture(minimumDuration: 0.45) {
-                        onOpenLineSheet(index, line)
+                if linesSeekable, let seconds = line.seekSeconds {
+                    Button {
+                        onJumpLine(line, reading)
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(listenClock(seconds))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Text(line.displayText)
+                                .font(.body)
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                            onOpenLineSheet(index, line, reading)
+                        }
+                    )
                     .id("paragraph-\(index)")
                     .accessibilityIdentifier("player.reading.paragraph.\(index)")
-                    .accessibilityHint("长按打开句级底栏")
+                    .accessibilityHint("轻点跳转，长按打开句级底栏")
+                } else {
+                    Text(line.displayText)
+                        .font(.body)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                        .onLongPressGesture(minimumDuration: 0.45) {
+                            onOpenLineSheet(index, line, reading)
+                        }
+                        .id("paragraph-\(index)")
+                        .accessibilityIdentifier("player.reading.paragraph.\(index)")
+                        .accessibilityHint("长按打开句级底栏")
+                }
             }
-        } else if reading.nodes.isEmpty {
+        } else if !hasNodes {
             Text("本集暂无字幕或译稿。")
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 8)
                 .accessibilityIdentifier("player.reading.empty")
         }
+    }
+
+    private func nodeRowLabel(node: ListenViewpoint, isActive: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(isActive ? Color.accentColor : Color.clear)
+                .frame(width: 3, height: 16)
+            Text(listenClock(node.tStart ?? 0))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+            Text(node.viewpointText)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 6)
+        .padding(.leading, 8)
+        .padding(.trailing, isActive ? 2 : 8)
+        .contentShape(Rectangle())
     }
 
     // MARK: - 底部浮条（回到刚才 / 回到当前）
