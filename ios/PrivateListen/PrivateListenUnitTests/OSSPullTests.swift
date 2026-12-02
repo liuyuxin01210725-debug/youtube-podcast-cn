@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import XCTest
 @testable import PrivateListen
 
@@ -7,6 +9,7 @@ private final class InMemoryOSSSecretStore: OSSSecretStore, @unchecked Sendable 
     private let lock = NSLock()
     private var storage: [String: String] = [:]
     var failWrites = false
+    var writeResultOverride: OSSSecretWriteResult?
 
     private func key(_ service: String, _ account: String) -> String {
         "\(service)::\(account)"
@@ -18,12 +21,18 @@ private final class InMemoryOSSSecretStore: OSSSecretStore, @unchecked Sendable 
         return storage[key(service, account)]
     }
 
-    func write(_ value: String, service: String, account: String) -> Bool {
+    func write(_ value: String, service: String, account: String) -> OSSSecretWriteResult {
         lock.lock()
         defer { lock.unlock() }
-        if failWrites { return false }
+        if let override = writeResultOverride {
+            if override == .success {
+                storage[key(service, account)] = value
+            }
+            return override
+        }
+        if failWrites { return .failure }
         storage[key(service, account)] = value
-        return true
+        return .success
     }
 
     func delete(service: String, account: String) -> Bool {
@@ -55,32 +64,54 @@ private final class StubOSSURLProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
+    private struct ScopeEntry: Sendable {
+        let host: String
+        let pathPrefix: String
+        let handler: @Sendable (URLRequest) -> StubResponse
+        var scopeKey: String { "\(host)|\(pathPrefix)" }
+    }
+
     private final class Registry: @unchecked Sendable {
         let lock = NSLock()
-        var handlers: [String: @Sendable (URLRequest) -> StubResponse] = [:]
+        var entries: [String: ScopeEntry] = [:]
         var requestsByScope: [String: [RecordedRequest]] = [:]
     }
 
     private static let registry = Registry()
 
-    static func register(scopeHost: String, handler: @escaping @Sendable (URLRequest) -> StubResponse) {
+    static func register(
+        scopeHost: String,
+        pathPrefix: String = "",
+        handler: @escaping @Sendable (URLRequest) -> StubResponse
+    ) {
+        let entry = ScopeEntry(host: scopeHost, pathPrefix: pathPrefix, handler: handler)
         registry.lock.lock()
-        registry.handlers[scopeHost] = handler
-        registry.requestsByScope[scopeHost] = []
+        registry.entries[entry.scopeKey] = entry
+        registry.requestsByScope[entry.scopeKey] = []
         registry.lock.unlock()
     }
 
-    static func unregister(scopeHost: String) {
+    static func unregister(scopeHost: String, pathPrefix: String = "") {
+        let key = "\(scopeHost)|\(pathPrefix)"
         registry.lock.lock()
-        registry.handlers.removeValue(forKey: scopeHost)
-        registry.requestsByScope.removeValue(forKey: scopeHost)
+        registry.entries.removeValue(forKey: key)
+        registry.requestsByScope.removeValue(forKey: key)
         registry.lock.unlock()
     }
 
-    static func requests(for scopeHost: String) -> [RecordedRequest] {
+    static func requests(for scopeHost: String, pathPrefix: String = "") -> [RecordedRequest] {
+        let key = "\(scopeHost)|\(pathPrefix)"
         registry.lock.lock()
         defer { registry.lock.unlock() }
-        return registry.requestsByScope[scopeHost] ?? []
+        return registry.requestsByScope[key] ?? []
+    }
+
+    private static func matchingEntry(for url: URL) -> ScopeEntry? {
+        guard let host = url.host?.lowercased() else { return nil }
+        let path = url.path
+        return registry.entries.values
+            .filter { $0.host.lowercased() == host && ($0.pathPrefix.isEmpty || path.hasPrefix($0.pathPrefix)) }
+            .max { $0.pathPrefix.count < $1.pathPrefix.count }
     }
 
     static func makeSession() -> URLSession {
@@ -92,11 +123,11 @@ private final class StubOSSURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
-        guard let host = request.url?.host else { return false }
+        guard let url = request.url else { return false }
         registry.lock.lock()
-        let hasHandler = registry.handlers[host] != nil
+        let matched = matchingEntry(for: url) != nil
         registry.lock.unlock()
-        return hasHandler
+        return matched
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest {
@@ -104,7 +135,7 @@ private final class StubOSSURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func startLoading() {
-        guard let url = request.url, let host = url.host else {
+        guard let url = request.url else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
@@ -115,16 +146,18 @@ private final class StubOSSURLProtocol: URLProtocol, @unchecked Sendable {
         )
 
         Self.registry.lock.lock()
-        Self.registry.requestsByScope[host, default: []].append(recorded)
-        let handler = Self.registry.handlers[host]
+        let entry = Self.matchingEntry(for: url)
+        if let entry {
+            Self.registry.requestsByScope[entry.scopeKey, default: []].append(recorded)
+        }
         Self.registry.lock.unlock()
 
-        guard let handler else {
+        guard let entry else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
 
-        let stub = handler(request)
+        let stub = entry.handler(request)
         if let error = stub.error {
             client?.urlProtocol(self, didFailWithError: error)
             return
@@ -155,13 +188,18 @@ final class OSSPullTests: XCTestCase {
         let secretStore: InMemoryOSSSecretStore
         let bridgeHost: String
         let ossHost: String
+        let ossPathPrefix: String
 
         var baseURLString: String { "https://\(bridgeHost)" }
         var libraryRoot: URL { rootTemp.appendingPathComponent("中文播客私人库", isDirectory: true) }
 
+        func signedURL(workId: String, name: String, query: String = "?Signature=abc") -> String {
+            "https://\(ossHost)\(ossPathPrefix)/\(workId)/\(name)\(query)"
+        }
+
         func cleanup() {
             StubOSSURLProtocol.unregister(scopeHost: bridgeHost)
-            StubOSSURLProtocol.unregister(scopeHost: ossHost)
+            StubOSSURLProtocol.unregister(scopeHost: ossHost, pathPrefix: ossPathPrefix)
             defaults.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(at: rootTemp)
         }
@@ -179,7 +217,8 @@ final class OSSPullTests: XCTestCase {
             defaults: defaults,
             secretStore: InMemoryOSSSecretStore(),
             bridgeHost: "bridge-\(id).test",
-            ossHost: "oss-\(id).test"
+            ossHost: "oss-cn-shanghai.aliyuncs.com",
+            ossPathPrefix: "/fixture-\(id)"
         )
     }
 
@@ -371,19 +410,19 @@ final class OSSPullTests: XCTestCase {
                let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
                let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
                let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
-                let signed = "https://\(fx.ossHost)/\(workId)/\(name)?Signature=abc"
+                let signed = fx.signedURL(workId: workId, name: name)
                 let data = try! JSONSerialization.data(withJSONObject: ["ok": true, "url": signed])
                 return StubOSSURLProtocol.StubResponse(statusCode: 200, body: data)
             }
             return StubOSSURLProtocol.StubResponse(statusCode: 404)
         }
 
-        StubOSSURLProtocol.register(scopeHost: fx.ossHost) { req in
+        StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
             let path = req.url?.path ?? ""
-            if path == "/ep-remote-new/output.mp3" {
+            if path.hasSuffix("/ep-remote-new/output.mp3") {
                 return StubOSSURLProtocol.StubResponse(statusCode: 200, headers: ["Content-Type": "audio/mpeg"], body: remoteAudio)
             }
-            if path == "/ep-remote-new/document.json" {
+            if path.hasSuffix("/ep-remote-new/document.json") {
                 return StubOSSURLProtocol.StubResponse(statusCode: 200, headers: ["Content-Type": "application/json"], body: remoteDoc)
             }
             return StubOSSURLProtocol.StubResponse(statusCode: 404)
@@ -431,7 +470,7 @@ final class OSSPullTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: alongURL), alongData)
 
         // Presigned OSS downloads never received X-Shengjian-Token
-        let ossRequests = StubOSSURLProtocol.requests(for: fx.ossHost)
+        let ossRequests = StubOSSURLProtocol.requests(for: fx.ossHost, pathPrefix: fx.ossPathPrefix)
         XCTAssertFalse(ossRequests.isEmpty)
         XCTAssertTrue(ossRequests.allSatisfy { $0.tokenHeader == nil })
 
@@ -459,6 +498,7 @@ final class OSSPullTests: XCTestCase {
         let failureModes: [(String, StubOSSURLProtocol.StubResponse)] = [
             ("empty-502", StubOSSURLProtocol.StubResponse(statusCode: 502, body: Data())),
             ("json-502", StubOSSURLProtocol.StubResponse(statusCode: 502, body: Data("{\"ok\":false,\"error\":\"library_invalid_json\"}".utf8))),
+            ("404-catalog-missing", StubOSSURLProtocol.StubResponse(statusCode: 404, body: Data("{\"ok\":false,\"error\":\"catalog_missing\"}".utf8))),
             ("401", StubOSSURLProtocol.StubResponse(statusCode: 401, body: Data())),
             ("bad-json", StubOSSURLProtocol.StubResponse(statusCode: 200, body: Data("not-json".utf8))),
             ("timeout", StubOSSURLProtocol.StubResponse(error: URLError(.timedOut))),
@@ -542,16 +582,16 @@ final class OSSPullTests: XCTestCase {
                    let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
                    let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
                    let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
-                    let signed = "https://\(fx.ossHost)/\(workId)/\(name)?Signature=xyz"
+                    let signed = fx.signedURL(workId: workId, name: name, query: "?Signature=xyz")
                     return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: ["ok": true, "url": signed]))
                 }
                 return StubOSSURLProtocol.StubResponse(statusCode: 404)
             }
 
-            StubOSSURLProtocol.register(scopeHost: fx.ossHost) { req in
+            StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
                 let path = req.url?.path ?? ""
-                if path == "/ep-bad/output.mp3" { return badAudioStub }
-                if path == "/ep-good/output.mp3" {
+                if path.hasSuffix("/ep-bad/output.mp3") { return badAudioStub }
+                if path.hasSuffix("/ep-good/output.mp3") {
                     return StubOSSURLProtocol.StubResponse(statusCode: 200, headers: ["Content-Type": "audio/mpeg"], body: goodAudio)
                 }
                 return StubOSSURLProtocol.StubResponse(statusCode: 404)
@@ -614,14 +654,14 @@ final class OSSPullTests: XCTestCase {
                let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
                let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
                let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
-                let signed = "https://\(fx.ossHost)/\(workId)/\(name)?Signature=sig"
+                let signed = fx.signedURL(workId: workId, name: name, query: "?Signature=sig")
                 return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: ["ok": true, "url": signed]))
             }
             return StubOSSURLProtocol.StubResponse(statusCode: 404)
         }
 
-        StubOSSURLProtocol.register(scopeHost: fx.ossHost) { req in
-            if req.url?.path == "/ep-missing-cover/output.mp3" {
+        StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
+            if req.url?.path.hasSuffix("/ep-missing-cover/output.mp3") == true {
                 return StubOSSURLProtocol.StubResponse(statusCode: 200, headers: ["Content-Type": "audio/mpeg"], body: audio)
             }
             return StubOSSURLProtocol.StubResponse(statusCode: 404)
@@ -675,13 +715,13 @@ final class OSSPullTests: XCTestCase {
                let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
                let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
                let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
-                let signed = "https://\(fx.ossHost)/\(workId)/\(name)"
+                let signed = fx.signedURL(workId: workId, name: name, query: "")
                 return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: ["ok": true, "url": signed]))
             }
             return StubOSSURLProtocol.StubResponse(statusCode: 404)
         }
-        StubOSSURLProtocol.register(scopeHost: fx.ossHost) { req in
-            if req.url?.path == "/ep-remote/output.mp3" {
+        StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
+            if req.url?.path.hasSuffix("/ep-remote/output.mp3") == true {
                 return StubOSSURLProtocol.StubResponse(statusCode: 200, body: Data("remote-audio".utf8))
             }
             return StubOSSURLProtocol.StubResponse(statusCode: 404)
@@ -728,13 +768,13 @@ final class OSSPullTests: XCTestCase {
                let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
                let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
                let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
-                let signed = "https://\(fx.ossHost)/\(workId)/\(name)"
+                let signed = fx.signedURL(workId: workId, name: name, query: "")
                 return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: ["ok": true, "url": signed]))
             }
             return StubOSSURLProtocol.StubResponse(statusCode: 404)
         }
-        StubOSSURLProtocol.register(scopeHost: fx.ossHost) { req in
-            if req.url?.path == "/ep-remote/output.mp3" {
+        StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
+            if req.url?.path.hasSuffix("/ep-remote/output.mp3") == true {
                 return StubOSSURLProtocol.StubResponse(statusCode: 200, body: Data("remote-audio".utf8))
             }
             return StubOSSURLProtocol.StubResponse(statusCode: 404)
@@ -794,6 +834,15 @@ final class OSSPullTests: XCTestCase {
         XCTAssertEqual(StubOSSURLProtocol.requests(for: fx.bridgeHost).count, 0)
         let contents = try FileManager.default.contentsOfDirectory(atPath: cloudSim.path)
         XCTAssertTrue(contents.isEmpty)
+
+        let skippedURL = fx.rootTemp.appendingPathComponent(".library-activation-oss-pull-skipped.json")
+        let skippedData = try Data(contentsOf: skippedURL)
+        let skippedObject = try XCTUnwrap(try JSONSerialization.jsonObject(with: skippedData) as? [String: Any])
+        XCTAssertEqual(skippedObject["reason"] as? String, "external_folder_active")
+        XCTAssertNotNil(skippedObject["occurred_at"] as? String)
+        let skippedText = String(decoding: skippedData, as: UTF8.self)
+        XCTAssertFalse(skippedText.contains("tok"))
+        XCTAssertFalse(skippedText.contains("Signature="))
     }
 
     // 10. 每轮上限与逐集持久化
@@ -813,12 +862,12 @@ final class OSSPullTests: XCTestCase {
                let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
                let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
                let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
-                let signed = "https://\(fx.ossHost)/\(workId)/\(name)"
+                let signed = fx.signedURL(workId: workId, name: name, query: "")
                 return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: ["ok": true, "url": signed]))
             }
             return StubOSSURLProtocol.StubResponse(statusCode: 404)
         }
-        StubOSSURLProtocol.register(scopeHost: fx.ossHost) { req in
+        StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
             if req.url?.path.hasSuffix("/output.mp3") == true {
                 return StubOSSURLProtocol.StubResponse(statusCode: 200, headers: ["Content-Type": "audio/mpeg"], body: Data("audio-bytes".utf8))
             }
@@ -844,5 +893,740 @@ final class OSSPullTests: XCTestCase {
 
         XCTAssertEqual(store.episodes.count, 2)
         XCTAssertTrue(store.episodes.allSatisfy { $0.isPlayableNow })
+    }
+
+    // 11. normalizedBaseURL 强 HTTPS 与拒绝 userinfo
+    func testNormalizedBaseURLRejectsHTTPAndUserinfo() {
+        XCTAssertNil(OSSConfig.normalizedBaseURL(from: "http://bridge.example.com"))
+        XCTAssertNil(OSSConfig.normalizedBaseURL(from: "http://127.0.0.1:8080"))
+        XCTAssertNil(OSSConfig.normalizedBaseURL(from: "https://user:pass@bridge.example.com"))
+        XCTAssertNil(OSSConfig.normalizedBaseURL(from: "https://user@bridge.example.com"))
+        XCTAssertNil(OSSConfig.normalizedBaseURL(from: "https://"))
+        XCTAssertNil(OSSConfig.normalizedBaseURL(from: "file:///tmp/bridge"))
+        XCTAssertNil(OSSConfig.normalizedBaseURL(from: ""))
+
+        let valid1 = OSSConfig.normalizedBaseURL(from: "https://bridge.example.com/")
+        XCTAssertEqual(valid1?.absoluteString, "https://bridge.example.com")
+
+        let valid2 = OSSConfig.normalizedBaseURL(from: "  https://api.shengjian.example:8443/prefix///  ")
+        XCTAssertEqual(valid2?.absoluteString, "https://api.shengjian.example:8443/prefix")
+    }
+
+    // 12. fetchSignedURL 主机白名单与拒绝 HTTP / 内网 / 泛域名
+    func testFetchSignedURLHostWhitelistAndNoTokenForwarding() async throws {
+        let fx = try makeFixture()
+        defer { fx.cleanup() }
+
+        let client = OSSLibraryClient(session: StubOSSURLProtocol.makeSession())
+        let baseURL = URL(string: fx.baseURLString)!
+
+        let rejectedURLs = [
+            "http://oss-cn-shanghai.aliyuncs.com/ep-1/output.mp3?Signature=a",
+            "https://evil.aliyuncs.com/ep-1/output.mp3?Signature=a",
+            "https://oss-cn-shanghai-internal.aliyuncs.com/ep-1/output.mp3?Signature=a",
+            "https://shengjian-private-hx01.oss-cn-shanghai-internal.aliyuncs.com/ep-1/output.mp3?Signature=a",
+            "https://user:pass@oss-cn-shanghai.aliyuncs.com/ep-1/output.mp3?Signature=a",
+        ]
+
+        for badSigned in rejectedURLs {
+            StubOSSURLProtocol.register(scopeHost: fx.bridgeHost) { _ in
+                let data = try! JSONSerialization.data(withJSONObject: ["ok": true, "url": badSigned])
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, body: data)
+            }
+            do {
+                _ = try await client.fetchSignedURL(baseURL: baseURL, token: "tok", workId: "ep-1", name: "output.mp3")
+                XCTFail("Expected invalidPresignPayload for \(badSigned)")
+            } catch let error as OSSClientError {
+                XCTAssertEqual(error, .invalidPresignPayload)
+            }
+        }
+
+        let acceptedURLs = [
+            "https://oss-cn-shanghai.aliyuncs.com\(fx.ossPathPrefix)/ep-1/output.mp3?Signature=a",
+            "https://shengjian-private-hx01.oss-cn-shanghai.aliyuncs.com\(fx.ossPathPrefix)/ep-1/output.mp3?Signature=b",
+        ]
+        for goodSigned in acceptedURLs {
+            StubOSSURLProtocol.register(scopeHost: fx.bridgeHost) { _ in
+                let data = try! JSONSerialization.data(withJSONObject: ["ok": true, "url": goodSigned])
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, body: data)
+            }
+            let resolved = try await client.fetchSignedURL(baseURL: baseURL, token: "tok", workId: "ep-1", name: "output.mp3")
+            XCTAssertEqual(resolved.absoluteString, goodSigned)
+        }
+    }
+
+    // 13. 一次性沙盒引导文件生命周期
+    func testBootstrapFileLifecycle() throws {
+        let fx = try makeFixture()
+        defer { fx.cleanup() }
+
+        let bootstrapURL = fx.rootTemp.appendingPathComponent(".oss-bridge-bootstrap.json")
+
+        // 非法案例：坏 JSON / http URL / 空 token / LTAI 前缀 -> 立即删除且未启用
+        let invalidPayloads: [Data] = [
+            Data("{not-json".utf8),
+            try JSONSerialization.data(withJSONObject: ["base_url": "http://bridge.example.com", "token": "valid-tok"]),
+            try JSONSerialization.data(withJSONObject: ["base_url": fx.baseURLString, "token": "   "]),
+            try JSONSerialization.data(withJSONObject: ["base_url": fx.baseURLString, "token": "LTAI5tFakeAccessKey123"]),
+        ]
+
+        for payload in invalidPayloads {
+            fx.defaults.removeObject(forKey: OSSConfig.baseURLDefaultsKey)
+            _ = fx.secretStore.delete(service: OSSConfig.keychainService, account: OSSConfig.keychainAccount)
+            try payload.write(to: bootstrapURL, options: .atomic)
+
+            let config = OSSConfig(defaults: fx.defaults, secretStore: fx.secretStore)
+            let store = LibraryStore(
+                defaults: fx.defaults,
+                loadLibraryOnInit: false,
+                documentsDirectory: fx.rootTemp,
+                ossConfig: config,
+                ossPuller: OSSEpisodePuller(client: OSSLibraryClient(session: StubOSSURLProtocol.makeSession()))
+            )
+            store.refreshLocalLibraryOnActivation()
+
+            XCTAssertFalse(FileManager.default.fileExists(atPath: bootstrapURL.path))
+            XCTAssertFalse(config.isConfigured)
+            XCTAssertNil(config.bridgeBaseURL)
+            XCTAssertNil(config.bridgeToken)
+        }
+
+        // interactionNotAllowed -> 保留引导文件、设置排除备份、未启用；下次成功写入后删除
+        let validPayload = try JSONSerialization.data(withJSONObject: [
+            "base_url": fx.baseURLString + "/",
+            "token": "bootstrapped-secret-token",
+        ])
+        try validPayload.write(to: bootstrapURL, options: .atomic)
+
+        fx.secretStore.writeResultOverride = .interactionNotAllowed
+        let config = OSSConfig(defaults: fx.defaults, secretStore: fx.secretStore)
+        let store = LibraryStore(
+            defaults: fx.defaults,
+            loadLibraryOnInit: false,
+            documentsDirectory: fx.rootTemp,
+            ossConfig: config,
+            ossPuller: OSSEpisodePuller(client: OSSLibraryClient(session: StubOSSURLProtocol.makeSession()))
+        )
+        store.refreshLocalLibraryOnActivation()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bootstrapURL.path))
+        let resourceValues = try bootstrapURL.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(resourceValues.isExcludedFromBackup, true)
+        XCTAssertFalse(config.isConfigured)
+
+        // 恢复写入成功，再次激活完成迁移并删除引导文件
+        fx.secretStore.writeResultOverride = nil
+        store.refreshLocalLibraryOnActivation()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bootstrapURL.path))
+        XCTAssertTrue(config.isConfigured)
+        XCTAssertEqual(config.bridgeBaseURL?.absoluteString, fx.baseURLString)
+        XCTAssertEqual(config.bridgeToken, "bootstrapped-secret-token")
+    }
+
+    // 14. resetExternalLibraryFolderForTests 后可恢复拉库
+    func testResetExternalLibraryFolderEnablesOSSPull() async throws {
+        let fx = try makeFixture()
+        defer { fx.cleanup() }
+
+        let cloudSim = URL(fileURLWithPath: "/tmp/oss-cloud-reset-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: cloudSim, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: cloudSim) }
+
+        StubOSSURLProtocol.register(scopeHost: fx.bridgeHost) { req in
+            if req.url?.path == "/v1/library" {
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "episodes": [["id": "ep-after-reset", "title": "After Reset", "file": "output.mp3"]],
+                ]
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: payload))
+            }
+            if req.url?.path == "/v1/signed-get",
+               let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
+               let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
+               let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
+                return StubOSSURLProtocol.StubResponse(
+                    statusCode: 200,
+                    body: try! JSONSerialization.data(withJSONObject: ["ok": true, "url": fx.signedURL(workId: workId, name: name)])
+                )
+            }
+            return StubOSSURLProtocol.StubResponse(statusCode: 404)
+        }
+        StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
+            if req.url?.path.hasSuffix("/ep-after-reset/output.mp3") == true {
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, headers: ["Content-Type": "audio/mpeg"], body: Data("after-reset-audio".utf8))
+            }
+            return StubOSSURLProtocol.StubResponse(statusCode: 404)
+        }
+
+        let config = OSSConfig(defaults: fx.defaults, secretStore: fx.secretStore)
+        config.setBridgeBaseURL(fx.baseURLString)
+        XCTAssertTrue(config.setBridgeToken("tok"))
+
+        let client = OSSLibraryClient(session: StubOSSURLProtocol.makeSession())
+        let store = LibraryStore(
+            defaults: fx.defaults,
+            loadLibraryOnInit: false,
+            documentsDirectory: fx.rootTemp,
+            ossConfig: config,
+            ossPuller: OSSEpisodePuller(client: client)
+        )
+        store.adopt(cloudSim)
+        XCTAssertTrue(store.hasCloudFolder)
+
+        store.refreshLocalLibraryOnActivation()
+        await store.waitForOSSPull()
+        XCTAssertEqual(StubOSSURLProtocol.requests(for: fx.bridgeHost).count, 0)
+
+        store.resetExternalLibraryFolderForTests()
+        XCTAssertFalse(store.hasCloudFolder)
+
+        store.refreshLocalLibraryOnActivation()
+        await store.waitForOSSPull()
+        XCTAssertNotNil(store.episodes.first { $0.id == "ep-after-reset" })
+    }
+
+    // 15. 空库目录只有点文件时不阻断首拉
+    func testDotfilesInEmptyLibraryDirectoriesDoNotBlockInitialPull() async throws {
+        let fx = try makeFixture()
+        defer { fx.cleanup() }
+
+        let episodesDir = fx.libraryRoot.appendingPathComponent("episodes", isDirectory: true)
+        let objectsDir = fx.libraryRoot.appendingPathComponent("objects", isDirectory: true)
+        try FileManager.default.createDirectory(at: episodesDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: objectsDir, withIntermediateDirectories: true)
+        try Data("ds".utf8).write(to: episodesDir.appendingPathComponent(".DS_Store"))
+        try Data("keep".utf8).write(to: objectsDir.appendingPathComponent(".keep"))
+
+        StubOSSURLProtocol.register(scopeHost: fx.bridgeHost) { req in
+            if req.url?.path == "/v1/library" {
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "episodes": [["id": "ep-dotfile-ok", "title": "Dotfile OK", "file": "output.mp3"]],
+                ]
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: payload))
+            }
+            if req.url?.path == "/v1/signed-get",
+               let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
+               let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
+               let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
+                return StubOSSURLProtocol.StubResponse(
+                    statusCode: 200,
+                    body: try! JSONSerialization.data(withJSONObject: ["ok": true, "url": fx.signedURL(workId: workId, name: name)])
+                )
+            }
+            return StubOSSURLProtocol.StubResponse(statusCode: 404)
+        }
+        StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
+            if req.url?.path.hasSuffix("/ep-dotfile-ok/output.mp3") == true {
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, headers: ["Content-Type": "audio/mpeg"], body: Data("dotfile-audio".utf8))
+            }
+            return StubOSSURLProtocol.StubResponse(statusCode: 404)
+        }
+
+        let config = OSSConfig(defaults: fx.defaults, secretStore: fx.secretStore)
+        config.setBridgeBaseURL(fx.baseURLString)
+        XCTAssertTrue(config.setBridgeToken("tok"))
+
+        let store = LibraryStore(
+            defaults: fx.defaults,
+            loadLibraryOnInit: true,
+            documentsDirectory: fx.rootTemp,
+            ossConfig: config,
+            ossPuller: OSSEpisodePuller(client: OSSLibraryClient(session: StubOSSURLProtocol.makeSession()))
+        )
+
+        store.refreshLocalLibraryOnActivation()
+        await store.waitForOSSPull()
+
+        let ep = try XCTUnwrap(store.episodes.first { $0.id == "ep-dotfile-ok" })
+        XCTAssertTrue(ep.isPlayableNow)
+    }
+
+    // 16. 同 id 新 media_revision 更新：文件隔离、旧对象保留、进度与扩展字段保留
+    func testSameIDMediaRevisionUpdatePreservesProgressAndOldObject() async throws {
+        let fx = try makeFixture()
+        defer { fx.cleanup() }
+
+        let oldCatalogData = try writeLocalEpisode(
+            id: "ep-rev-update",
+            title: "Old Revision Title",
+            in: fx.libraryRoot,
+            extraRowFields: [
+                "resume_seconds": 45.0,
+                "starred": true,
+                "phone_only": "keep-extension",
+            ]
+        )
+        let oldSnapshot = try LibrarySnapshot(oldCatalogData)
+        let oldRevision = try XCTUnwrap(oldSnapshot.records.first?.mediaRevision)
+        let oldObjectDir = fx.libraryRoot.appendingPathComponent(oldRevision.path, isDirectory: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldObjectDir.path))
+
+        let newAudio = Data("new-revision-audio-bytes".utf8)
+        let newDoc = Data("{\"v\":2}".utf8)
+        let emptyJSON = Data("{}".utf8)
+        let newFiles: [String: Data] = [
+            "output.mp3": newAudio,
+            "document.json": newDoc,
+            "source-identity.json": emptyJSON,
+            "render-identity.json": emptyJSON,
+            "episode.json": emptyJSON,
+        ]
+        var newHashes: [String: String] = [:]
+        for (name, data) in newFiles {
+            newHashes[name] = sha256Hex(data)
+        }
+        let entries = newHashes.sorted { $0.key < $1.key }.map { "  \"\($0.key)\": \"\($0.value)\"" }
+        let newManifest = "{\n" + entries.joined(separator: ",\n") + "\n}\n"
+        let newRevisionSHA = sha256Hex(Data(newManifest.utf8))
+        XCTAssertNotEqual(newRevisionSHA, oldRevision.sha256)
+
+        StubOSSURLProtocol.register(scopeHost: fx.bridgeHost) { req in
+            if req.url?.path == "/v1/library" {
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "episodes": [
+                        [
+                            "id": "ep-rev-update",
+                            "title": "New Revision Title",
+                            "duration_sec": 180.0,
+                            "file": "output.mp3",
+                            "media_revision": [
+                                "sha256": newRevisionSHA,
+                                "path": "objects/\(newRevisionSHA)",
+                                "previous_path": "",
+                                "resume_policy": "reset_unmapped",
+                                "files": newHashes,
+                            ],
+                        ],
+                    ],
+                ]
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: payload))
+            }
+            if req.url?.path == "/v1/signed-get",
+               let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
+               let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
+               let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
+                return StubOSSURLProtocol.StubResponse(
+                    statusCode: 200,
+                    body: try! JSONSerialization.data(withJSONObject: ["ok": true, "url": fx.signedURL(workId: workId, name: name)])
+                )
+            }
+            return StubOSSURLProtocol.StubResponse(statusCode: 404)
+        }
+
+        StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
+            let filename = req.url?.lastPathComponent ?? ""
+            if let body = newFiles[filename] {
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, body: body)
+            }
+            return StubOSSURLProtocol.StubResponse(statusCode: 404)
+        }
+
+        let config = OSSConfig(defaults: fx.defaults, secretStore: fx.secretStore)
+        config.setBridgeBaseURL(fx.baseURLString)
+        XCTAssertTrue(config.setBridgeToken("tok"))
+
+        let store = LibraryStore(
+            defaults: fx.defaults,
+            loadLibraryOnInit: true,
+            documentsDirectory: fx.rootTemp,
+            ossConfig: config,
+            ossPuller: OSSEpisodePuller(client: OSSLibraryClient(session: StubOSSURLProtocol.makeSession()))
+        )
+        store.remember(id: "ep-rev-update", seconds: 45, duration: 120)
+
+        store.refreshLocalLibraryOnActivation()
+        await store.waitForOSSPull()
+
+        let updatedEp = try XCTUnwrap(store.episodes.first { $0.id == "ep-rev-update" })
+        XCTAssertEqual(updatedEp.title, "New Revision Title")
+        XCTAssertTrue(updatedEp.audioURL.path.contains("/objects/\(newRevisionSHA)/output.mp3"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldObjectDir.appendingPathComponent("output.mp3").path))
+
+        // reset_unmapped 语义下，UserDefaults 中的旧 revision 进度不得被清掉
+        let progressData = try XCTUnwrap(fx.defaults.data(forKey: "PrivateListen.progress"))
+        let progressMap = try XCTUnwrap(try JSONSerialization.jsonObject(with: progressData) as? [String: [String: Any]])
+        let oldMediaKey = "ep-rev-update.\(oldRevision.sha256)"
+        XCTAssertEqual((progressMap[oldMediaKey]?["seconds"] as? Double) ?? 0, 45, accuracy: 0.01)
+
+        let updatedCatalog = try LibrarySnapshot(Data(contentsOf: fx.libraryRoot.appendingPathComponent("library.json")))
+        let updatedRow = try XCTUnwrap(updatedCatalog.rows.first { ($0["id"] as? String) == "ep-rev-update" })
+        XCTAssertEqual(updatedRow["phone_only"] as? String, "keep-extension")
+        XCTAssertEqual(updatedRow["starred"] as? Bool, true)
+        XCTAssertEqual(updatedRow["resume_seconds"] as? Double, 45.0)
+        let updatedRev = try XCTUnwrap(updatedCatalog.records.first?.mediaRevision)
+        XCTAssertEqual(updatedRev.sha256, newRevisionSHA)
+        XCTAssertEqual(updatedRev.previousPath, oldRevision.path)
+    }
+
+    // 17. 本地无 media_revision 的历史集不被同 id 远端修订覆盖
+    func testSameIDWithoutLocalMediaRevisionIsNotOverwritten() async throws {
+        let fx = try makeFixture()
+        defer { fx.cleanup() }
+
+        let legacyDir = fx.libraryRoot.appendingPathComponent("episodes/ep-legacy", isDirectory: true)
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        let legacyAudio = Data("legacy-local-audio".utf8)
+        try legacyAudio.write(to: legacyDir.appendingPathComponent("output.mp3"))
+        let legacyCatalog: [String: Any] = [
+            "schema": PushStaging.schema,
+            "generation": 1,
+            "episodes": [
+                [
+                    "id": "ep-legacy",
+                    "title": "Legacy Local Title",
+                    "file": "output.mp3",
+                ],
+            ],
+            "transactions": [:],
+        ]
+        try LibrarySnapshot.json(legacyCatalog).write(to: fx.libraryRoot.appendingPathComponent("library.json"), options: .atomic)
+
+        let emptyJSON = Data("{}".utf8)
+        let newFiles: [String: Data] = [
+            "output.mp3": Data("remote-overwrite".utf8),
+            "document.json": emptyJSON,
+            "source-identity.json": emptyJSON,
+            "render-identity.json": emptyJSON,
+            "episode.json": emptyJSON,
+        ]
+        var hashes: [String: String] = [:]
+        for (name, data) in newFiles { hashes[name] = sha256Hex(data) }
+        let entries = hashes.sorted { $0.key < $1.key }.map { "  \"\($0.key)\": \"\($0.value)\"" }
+        let revSHA = sha256Hex(Data(("{\n" + entries.joined(separator: ",\n") + "\n}\n").utf8))
+
+        StubOSSURLProtocol.register(scopeHost: fx.bridgeHost) { req in
+            if req.url?.path == "/v1/library" {
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "episodes": [
+                        [
+                            "id": "ep-legacy",
+                            "title": "Remote Overwrite",
+                            "file": "output.mp3",
+                            "media_revision": [
+                                "sha256": revSHA,
+                                "path": "objects/\(revSHA)",
+                                "previous_path": "",
+                                "resume_policy": "reset_unmapped",
+                                "files": hashes,
+                            ],
+                        ],
+                    ],
+                ]
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: payload))
+            }
+            return StubOSSURLProtocol.StubResponse(statusCode: 404)
+        }
+
+        let config = OSSConfig(defaults: fx.defaults, secretStore: fx.secretStore)
+        config.setBridgeBaseURL(fx.baseURLString)
+        XCTAssertTrue(config.setBridgeToken("tok"))
+
+        let puller = OSSEpisodePuller(client: OSSLibraryClient(session: StubOSSURLProtocol.makeSession()))
+        let store = LibraryStore(
+            defaults: fx.defaults,
+            loadLibraryOnInit: true,
+            documentsDirectory: fx.rootTemp,
+            ossConfig: config,
+            ossPuller: puller
+        )
+
+        StubOSSURLProtocol.register(scopeHost: fx.bridgeHost) { req in
+            if req.url?.path == "/v1/library" {
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "episodes": [
+                        [
+                            "id": "ep-legacy",
+                            "title": "Remote Overwrite",
+                            "file": "output.mp3",
+                            "media_revision": [
+                                "sha256": revSHA,
+                                "path": "objects/\(revSHA)",
+                                "previous_path": "",
+                                "resume_policy": "reset_unmapped",
+                                "files": hashes,
+                            ],
+                        ],
+                    ],
+                ]
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: payload))
+            }
+            if req.url?.path == "/v1/signed-get",
+               let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
+               let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
+               let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
+                return StubOSSURLProtocol.StubResponse(
+                    statusCode: 200,
+                    body: try! JSONSerialization.data(withJSONObject: ["ok": true, "url": fx.signedURL(workId: workId, name: name)])
+                )
+            }
+            return StubOSSURLProtocol.StubResponse(statusCode: 404)
+        }
+        StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
+            let filename = req.url?.lastPathComponent ?? ""
+            if let body = newFiles[filename] {
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, body: body)
+            }
+            return StubOSSURLProtocol.StubResponse(statusCode: 404)
+        }
+
+        let catalog = try await puller.fetchCatalog(baseURL: URL(string: fx.baseURLString)!, token: "tok")
+        let item = try XCTUnwrap(catalog.first { $0.id == "ep-legacy" })
+        let package = try await puller.pullEpisode(item: item, baseURL: URL(string: fx.baseURLString)!, token: "tok")
+        defer { try? FileManager.default.removeItem(at: package.cleanupRoot) }
+
+        let committed = try store.commitOSSPulledEpisode(package)
+        XCTAssertFalse(committed)
+
+        let ep = try XCTUnwrap(store.episodes.first { $0.id == "ep-legacy" })
+        XCTAssertEqual(ep.title, "Legacy Local Title")
+        XCTAssertEqual(try Data(contentsOf: legacyDir.appendingPathComponent("output.mp3")), legacyAudio)
+        let skipDiag = fx.rootTemp.appendingPathComponent(".library-activation-oss-pull-update-skipped.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: skipDiag.path))
+    }
+
+    // 18. 404 冷却 300 秒后可重试，401 锁死 fingerprint
+    func testCatalogMissing404CooldownRetriesAfter300sWhile401StaysLocked() async throws {
+        final class Clock: @unchecked Sendable {
+            var current = Date(timeIntervalSince1970: 1_700_000_000)
+        }
+
+        // 404 catalog_missing -> 300s 后重试成功
+        do {
+            let fx = try makeFixture()
+            defer { fx.cleanup() }
+            let clock = Clock()
+            var return404 = true
+
+            StubOSSURLProtocol.register(scopeHost: fx.bridgeHost) { req in
+                if req.url?.path == "/v1/library" {
+                    if return404 {
+                        return StubOSSURLProtocol.StubResponse(
+                            statusCode: 404,
+                            body: Data("{\"ok\":false,\"error\":\"catalog_missing\"}".utf8)
+                        )
+                    }
+                    let payload: [String: Any] = [
+                        "ok": true,
+                        "episodes": [["id": "ep-after-404", "title": "Recovered", "file": "output.mp3"]],
+                    ]
+                    return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: payload))
+                }
+                if req.url?.path == "/v1/signed-get",
+                   let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
+                   let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
+                   let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
+                    return StubOSSURLProtocol.StubResponse(
+                        statusCode: 200,
+                        body: try! JSONSerialization.data(withJSONObject: ["ok": true, "url": fx.signedURL(workId: workId, name: name)])
+                    )
+                }
+                return StubOSSURLProtocol.StubResponse(statusCode: 404)
+            }
+            StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
+                if req.url?.path.hasSuffix("/ep-after-404/output.mp3") == true {
+                    return StubOSSURLProtocol.StubResponse(statusCode: 200, headers: ["Content-Type": "audio/mpeg"], body: Data("audio".utf8))
+                }
+                return StubOSSURLProtocol.StubResponse(statusCode: 404)
+            }
+
+            let config = OSSConfig(defaults: fx.defaults, secretStore: fx.secretStore)
+            config.setBridgeBaseURL(fx.baseURLString)
+            XCTAssertTrue(config.setBridgeToken("tok"))
+
+            let puller = OSSEpisodePuller(
+                client: OSSLibraryClient(session: StubOSSURLProtocol.makeSession()),
+                failureCooldown: 300,
+                now: { clock.current }
+            )
+            let store = LibraryStore(
+                defaults: fx.defaults,
+                loadLibraryOnInit: true,
+                documentsDirectory: fx.rootTemp,
+                ossConfig: config,
+                ossPuller: puller
+            )
+
+            store.refreshLocalLibraryOnActivation()
+            await store.waitForOSSPull()
+            XCTAssertEqual(StubOSSURLProtocol.requests(for: fx.bridgeHost).count, 1)
+
+            // 299 秒时仍在冷却中
+            clock.current = clock.current.addingTimeInterval(299)
+            store.refreshLocalLibraryOnActivation()
+            await store.waitForOSSPull()
+            XCTAssertEqual(StubOSSURLProtocol.requests(for: fx.bridgeHost).count, 1)
+
+            // 前进到 301 秒后重试成功
+            return404 = false
+            clock.current = clock.current.addingTimeInterval(2)
+            store.refreshLocalLibraryOnActivation()
+            await store.waitForOSSPull()
+            XCTAssertNotNil(store.episodes.first { $0.id == "ep-after-404" })
+        }
+
+        // 401 -> 即使推进 301 秒仍锁死 fingerprint
+        do {
+            let fx = try makeFixture()
+            defer { fx.cleanup() }
+            let clock = Clock()
+
+            StubOSSURLProtocol.register(scopeHost: fx.bridgeHost) { _ in
+                StubOSSURLProtocol.StubResponse(statusCode: 401, body: Data())
+            }
+
+            let config = OSSConfig(defaults: fx.defaults, secretStore: fx.secretStore)
+            config.setBridgeBaseURL(fx.baseURLString)
+            XCTAssertTrue(config.setBridgeToken("tok"))
+
+            let puller = OSSEpisodePuller(
+                client: OSSLibraryClient(session: StubOSSURLProtocol.makeSession()),
+                failureCooldown: 300,
+                now: { clock.current }
+            )
+            let store = LibraryStore(
+                defaults: fx.defaults,
+                loadLibraryOnInit: true,
+                documentsDirectory: fx.rootTemp,
+                ossConfig: config,
+                ossPuller: puller
+            )
+
+            store.refreshLocalLibraryOnActivation()
+            await store.waitForOSSPull()
+            XCTAssertEqual(StubOSSURLProtocol.requests(for: fx.bridgeHost).count, 1)
+
+            clock.current = clock.current.addingTimeInterval(301)
+            store.refreshLocalLibraryOnActivation()
+            await store.waitForOSSPull()
+            XCTAssertEqual(StubOSSURLProtocol.requests(for: fx.bridgeHost).count, 1)
+        }
+    }
+
+    // 19. 封面图像校验：合法 PNG/JPEG 通过，HTML/垃圾字节拒绝
+    func testArtworkValidationAcceptsValidImageAndRejectsGarbage() async throws {
+        let fx = try makeFixture()
+        defer { fx.cleanup() }
+
+        let validPNG = try makeTinyImageData(utType: UTType.png.identifier)
+        let validJPEG = try makeTinyImageData(utType: UTType.jpeg.identifier)
+
+        let pngURL = fx.rootTemp.appendingPathComponent("valid.png")
+        let jpgURL = fx.rootTemp.appendingPathComponent("valid.jpg")
+        let htmlURL = fx.rootTemp.appendingPathComponent("fake.jpg")
+        let randomURL = fx.rootTemp.appendingPathComponent("garbage.png")
+
+        try validPNG.write(to: pngURL)
+        try validJPEG.write(to: jpgURL)
+        try Data("<html>not an image</html>".utf8).write(to: htmlURL)
+        try Data([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]).write(to: randomURL)
+
+        XCTAssertTrue(ArtworkImageValidator.isValidImage(at: pngURL))
+        XCTAssertTrue(ArtworkImageValidator.isValidImage(at: jpgURL))
+        XCTAssertFalse(ArtworkImageValidator.isValidImage(at: htmlURL))
+        XCTAssertFalse(ArtworkImageValidator.isValidImage(at: randomURL))
+
+        // 端到端：valid cover.png 保留，HTML cover.jpg 去掉 artwork 字段
+        StubOSSURLProtocol.register(scopeHost: fx.bridgeHost) { req in
+            if req.url?.path == "/v1/library" {
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "episodes": [
+                        [
+                            "id": "ep-valid-art",
+                            "title": "Valid Art",
+                            "artwork": "cover.png",
+                            "artwork_kind": "provided",
+                            "file": "output.mp3",
+                        ],
+                        [
+                            "id": "ep-html-art",
+                            "title": "HTML Art",
+                            "artwork": "cover.jpg",
+                            "artwork_kind": "provided",
+                            "file": "output.mp3",
+                        ],
+                    ],
+                ]
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, body: try! JSONSerialization.data(withJSONObject: payload))
+            }
+            if req.url?.path == "/v1/signed-get",
+               let comps = URLComponents(url: req.url!, resolvingAgainstBaseURL: false),
+               let workId = comps.queryItems?.first(where: { $0.name == "work_id" })?.value,
+               let name = comps.queryItems?.first(where: { $0.name == "name" })?.value {
+                return StubOSSURLProtocol.StubResponse(
+                    statusCode: 200,
+                    body: try! JSONSerialization.data(withJSONObject: ["ok": true, "url": fx.signedURL(workId: workId, name: name)])
+                )
+            }
+            return StubOSSURLProtocol.StubResponse(statusCode: 404)
+        }
+        StubOSSURLProtocol.register(scopeHost: fx.ossHost, pathPrefix: fx.ossPathPrefix) { req in
+            let path = req.url?.path ?? ""
+            if path.hasSuffix("/output.mp3") {
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, headers: ["Content-Type": "audio/mpeg"], body: Data("audio-bytes".utf8))
+            }
+            if path.hasSuffix("/ep-valid-art/cover.png") {
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, headers: ["Content-Type": "image/png"], body: validPNG)
+            }
+            if path.hasSuffix("/ep-html-art/cover.jpg") {
+                return StubOSSURLProtocol.StubResponse(statusCode: 200, headers: ["Content-Type": "text/html"], body: Data("<html>login</html>".utf8))
+            }
+            return StubOSSURLProtocol.StubResponse(statusCode: 404)
+        }
+
+        let config = OSSConfig(defaults: fx.defaults, secretStore: fx.secretStore)
+        config.setBridgeBaseURL(fx.baseURLString)
+        XCTAssertTrue(config.setBridgeToken("tok"))
+
+        let store = LibraryStore(
+            defaults: fx.defaults,
+            loadLibraryOnInit: true,
+            documentsDirectory: fx.rootTemp,
+            ossConfig: config,
+            ossPuller: OSSEpisodePuller(client: OSSLibraryClient(session: StubOSSURLProtocol.makeSession()))
+        )
+
+        store.refreshLocalLibraryOnActivation()
+        await store.waitForOSSPull()
+
+        let validEp = try XCTUnwrap(store.episodes.first { $0.id == "ep-valid-art" })
+        XCTAssertEqual(validEp.artworkFile, "cover.png")
+
+        let htmlEp = try XCTUnwrap(store.episodes.first { $0.id == "ep-html-art" })
+        XCTAssertNil(htmlEp.artworkFile)
+        XCTAssertTrue(htmlEp.isPlayableNow)
+    }
+
+    private func makeTinyImageData(utType: String) throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let context = CGContext(
+            data: nil,
+            width: 2,
+            height: 2,
+            bitsPerComponent: 8,
+            bytesPerRow: 8,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            throw XCTSkip("CGContext unavailable")
+        }
+        context.setFillColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1.0)
+        context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        guard let cgImage = context.makeImage() else {
+            throw XCTSkip("CGImage unavailable")
+        }
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(mutableData, utType as CFString, 1, nil) else {
+            throw XCTSkip("CGImageDestination unavailable")
+        }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        return mutableData as Data
     }
 }

@@ -1,9 +1,15 @@
 import Foundation
 import Security
 
+enum OSSSecretWriteResult: Equatable, Sendable {
+    case success
+    case interactionNotAllowed
+    case failure
+}
+
 protocol OSSSecretStore: Sendable {
     func read(service: String, account: String) -> String?
-    func write(_ value: String, service: String, account: String) -> Bool
+    func write(_ value: String, service: String, account: String) -> OSSSecretWriteResult
     func delete(service: String, account: String) -> Bool
 }
 
@@ -26,7 +32,7 @@ struct KeychainOSSSecretStore: OSSSecretStore {
         return value
     }
 
-    func write(_ value: String, service: String, account: String) -> Bool {
+    func write(_ value: String, service: String, account: String) -> OSSSecretWriteResult {
         let encoded = Data(value.utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -39,16 +45,25 @@ struct KeychainOSSSecretStore: OSSSecretStore {
         ]
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if updateStatus == errSecSuccess {
-            return true
+            return .success
+        }
+        if updateStatus == errSecInteractionNotAllowed {
+            return .interactionNotAllowed
         }
         guard updateStatus == errSecItemNotFound else {
-            return false
+            return .failure
         }
         var addQuery = query
         addQuery[kSecValueData as String] = encoded
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        return addStatus == errSecSuccess
+        if addStatus == errSecSuccess {
+            return .success
+        }
+        if addStatus == errSecInteractionNotAllowed {
+            return .interactionNotAllowed
+        }
+        return .failure
     }
 
     func delete(service: String, account: String) -> Bool {
@@ -98,7 +113,7 @@ struct OSSConfig: @unchecked Sendable {
         }
         // Fail-closed: only remove the legacy plaintext entry and accept the
         // token once it is safely persisted in Keychain.
-        guard secretStore.write(legacy, service: Self.keychainService, account: Self.keychainAccount) else {
+        guard secretStore.write(legacy, service: Self.keychainService, account: Self.keychainAccount) == .success else {
             return nil
         }
         defaults.removeObject(forKey: Self.legacyTokenDefaultsKey)
@@ -130,11 +145,25 @@ struct OSSConfig: @unchecked Sendable {
             defaults.removeObject(forKey: Self.legacyTokenDefaultsKey)
             return deleted
         }
-        let wrote = secretStore.write(trimmed, service: Self.keychainService, account: Self.keychainAccount)
+        let wrote = secretStore.write(trimmed, service: Self.keychainService, account: Self.keychainAccount) == .success
         if wrote {
             defaults.removeObject(forKey: Self.legacyTokenDefaultsKey)
         }
         return wrote
+    }
+
+    func writeBridgeTokenWithStatus(_ token: String) -> OSSSecretWriteResult {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .failure }
+        let result = secretStore.write(trimmed, service: Self.keychainService, account: Self.keychainAccount)
+        guard result == .success else { return result }
+        guard let verified = secretStore.read(service: Self.keychainService, account: Self.keychainAccount)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              verified == trimmed else {
+            return .failure
+        }
+        defaults.removeObject(forKey: Self.legacyTokenDefaultsKey)
+        return .success
     }
 
     var fingerprint: String {
@@ -148,7 +177,7 @@ struct OSSConfig: @unchecked Sendable {
               !trimmed.isEmpty,
               var components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
+              scheme == "https",
               let host = components.host,
               !host.isEmpty,
               components.user == nil,

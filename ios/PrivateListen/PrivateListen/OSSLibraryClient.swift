@@ -3,6 +3,7 @@ import Foundation
 enum OSSClientError: Error, Equatable, Sendable {
     case notConfigured
     case unauthorized(Int)
+    case catalogMissing
     case bridgeHTTPStatus(Int, code: String?)
     case invalidCatalogPayload
     case invalidPresignPayload
@@ -17,6 +18,8 @@ enum OSSClientError: Error, Equatable, Sendable {
             return "notConfigured"
         case .unauthorized(let status):
             return "unauthorized(\(status))"
+        case .catalogMissing:
+            return "catalogMissing"
         case .bridgeHTTPStatus(let status, let code):
             if let code {
                 return "bridgeHTTPStatus(\(status), code: \(code))"
@@ -44,10 +47,16 @@ struct OSSRemoteCatalogItem: Sendable {
     let declaredArtwork: (name: String, kind: String?)?
     let declaredRevisionFiles: [String: String]?
     let declaredRevisionSHA256: String?
+    let declaredRevisionTimestamp: Date?
     let declaresPendingTranscript: Bool
 }
 
 final class OSSLibraryClient: @unchecked Sendable {
+    private static let allowedPresignedHosts: Set<String> = [
+        "shengjian-private-hx01.oss-cn-shanghai.aliyuncs.com",
+        "oss-cn-shanghai.aliyuncs.com",
+    ]
+
     static let allowedArtifactNames: Set<String> = [
         "output.mp3",
         "document.json",
@@ -120,6 +129,9 @@ final class OSSLibraryClient: @unchecked Sendable {
         if http.statusCode == 401 || http.statusCode == 403 {
             throw OSSClientError.unauthorized(http.statusCode)
         }
+        if http.statusCode == 404 {
+            throw OSSClientError.catalogMissing
+        }
         guard http.statusCode == 200 else {
             throw OSSClientError.bridgeHTTPStatus(http.statusCode, code: Self.sanitizedErrorCode(from: data))
         }
@@ -166,12 +178,17 @@ final class OSSLibraryClient: @unchecked Sendable {
 
             var revisionFiles: [String: String]?
             var revisionSHA256: String?
+            var revisionTimestamp: Date?
             if let revRaw = rawRow["media_revision"] as? [String: Any],
                let revData = try? LibrarySnapshot.json(revRaw),
                let decoded = try? decoder.decode(MediaRevision.self, from: revData),
                decoded.isValid(for: id) {
                 revisionFiles = decoded.files
                 revisionSHA256 = decoded.sha256
+                // Only media_revision timestamps count; never fall back to the episode row created_at.
+                revisionTimestamp = Self.parseISO8601Date(
+                    (revRaw["revised_at"] as? String) ?? (revRaw["created_at"] as? String)
+                )
             }
 
             var sanitizedRow = rawRow.filter { !Self.strippedRowKeys.contains($0.key) }
@@ -191,6 +208,7 @@ final class OSSLibraryClient: @unchecked Sendable {
                 declaredArtwork: artworkDeclaration,
                 declaredRevisionFiles: revisionFiles,
                 declaredRevisionSHA256: revisionSHA256,
+                declaredRevisionTimestamp: revisionTimestamp,
                 declaresPendingTranscript: declaresPending
             ))
         }
@@ -246,9 +264,9 @@ final class OSSLibraryClient: @unchecked Sendable {
               let signedURL = URL(string: rawSignedURL),
               let signedComponents = URLComponents(url: signedURL, resolvingAgainstBaseURL: false),
               let scheme = signedComponents.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
-              let host = signedComponents.host,
-              !host.isEmpty,
+              scheme == "https",
+              let host = signedComponents.host?.lowercased(),
+              Self.allowedPresignedHosts.contains(host),
               signedComponents.user == nil,
               signedComponents.password == nil else {
             throw OSSClientError.invalidPresignPayload
@@ -314,6 +332,21 @@ final class OSSLibraryClient: @unchecked Sendable {
         } catch {
             throw OSSClientError.transportFailure(code: (error as NSError).code)
         }
+    }
+
+    static func parseISO8601Date(_ raw: String?) -> Date? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = fractional.date(from: trimmed) {
+            return date
+        }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        return standard.date(from: trimmed)
     }
 
     private static func sanitizedErrorCode(from data: Data) -> String? {

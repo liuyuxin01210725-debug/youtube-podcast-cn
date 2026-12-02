@@ -1083,6 +1083,12 @@ final class LibraryStore: ObservableObject {
         return candidate
     }
 
+    func resetExternalLibraryFolderForTests() {
+        release()
+        defaults.removeObject(forKey: bookmarkKey)
+        reload()
+    }
+
     private func hold(_ url: URL) {
         release()
         folderURL = url
@@ -1340,6 +1346,7 @@ extension JSONDecoder {
 
 extension LibraryStore {
     func refreshLocalLibraryOnActivation() {
+        consumeOSSBridgeBootstrapIfPresent()
         do {
             try consumePushStaging()
         } catch {
@@ -1353,6 +1360,49 @@ extension LibraryStore {
         triggerOSSPullIfConfigured()
     }
 
+    private func consumeOSSBridgeBootstrapIfPresent() {
+        guard let documentsDirectory else { return }
+        var bootstrapURL = documentsDirectory.appendingPathComponent(".oss-bridge-bootstrap.json")
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: bootstrapURL.path) else { return }
+
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? bootstrapURL.setResourceValues(resourceValues)
+
+        let rawData: Data
+        do {
+            rawData = try Data(contentsOf: bootstrapURL)
+        } catch {
+            try? fm.removeItem(at: bootstrapURL)
+            return
+        }
+
+        guard let object = try? JSONSerialization.jsonObject(with: rawData) as? [String: Any],
+              let rawBaseURL = object["base_url"] as? String,
+              let normalizedURL = OSSConfig.normalizedBaseURL(from: rawBaseURL),
+              let rawToken = object["token"] as? String else {
+            try? fm.removeItem(at: bootstrapURL)
+            return
+        }
+
+        let token = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty,
+              !token.uppercased().hasPrefix("LTAI") else {
+            try? fm.removeItem(at: bootstrapURL)
+            return
+        }
+
+        switch ossConfig.writeBridgeTokenWithStatus(token) {
+        case .success:
+            ossConfig.setBridgeBaseURL(normalizedURL.absoluteString)
+            try? fm.removeItem(at: bootstrapURL)
+        case .interactionNotAllowed, .failure:
+            // Keep the bootstrap file intact and do not enable OSS pull this activation.
+            return
+        }
+    }
+
     func waitForOSSPull() async {
         while let task = ossPullTask {
             await task.value
@@ -1361,25 +1411,36 @@ extension LibraryStore {
 
     private func triggerOSSPullIfConfigured() {
         guard ossConfig.isConfigured else { return }
-        guard folderURL == nil else { return }
-        guard documentsDirectory != nil else { return }
+        guard let documentsDirectory else { return }
+        if folderURL != nil {
+            recordOSSPullSkipped(reason: "external_folder_active", in: documentsDirectory)
+            return
+        }
         guard ossPullTask == nil else { return }
         let fingerprint = ossConfig.fingerprint
         guard ossPuller.shouldAttemptNow(configFingerprint: fingerprint) else { return }
         guard let baseURL = ossConfig.bridgeBaseURL, let token = ossConfig.bridgeToken else { return }
 
         var skipIDs = Set<String>()
+        var localLegacyPlayableIDs = Set<String>()
+        var localRevisions: [String: (sha256: String, timestamp: Date?)] = [:]
         var repairableAudioDigests: [String: String] = [:]
         if let root = documentsLibraryURL(),
            let listing = try? LibrarySnapshot.path("library.json", in: root),
            let data = try? Data(contentsOf: listing),
            let snapshot = try? LibrarySnapshot(data, allowInvalidRevisions: true) {
-            for record in snapshot.records {
+            for (record, row) in zip(snapshot.records, snapshot.rows) {
                 guard let id = record.catalogID else { continue }
+                if let localRev = record.mediaRevision {
+                    localRevisions[id] = (sha256: localRev.sha256, timestamp: Self.revisionTimestamp(from: row))
+                }
                 let folder = try? LibrarySnapshot.path(record.mediaRevision?.path ?? "episodes/\(id)", in: root, directory: true)
                 let audioURL = folder.flatMap { try? LibrarySnapshot.path("output.mp3", in: $0) }
                 if let audioURL, LocalAudio.isPlayable(audioURL) {
-                    skipIDs.insert(id)
+                    if record.mediaRevision == nil {
+                        skipIDs.insert(id)
+                        localLegacyPlayableIDs.insert(id)
+                    }
                 } else if let rev = record.mediaRevision, let audioHash = rev.files["output.mp3"] {
                     repairableAudioDigests[id] = audioHash
                 } else {
@@ -1404,13 +1465,44 @@ extension LibraryStore {
 
             puller.recordSuccess()
             let candidates = catalog
-                .filter { !$0.declaresPendingTranscript && !skipIDs.contains($0.id) }
+                .filter { item in
+                    guard !item.declaresPendingTranscript else { return false }
+                    if skipIDs.contains(item.id) {
+                        if localLegacyPlayableIDs.contains(item.id), item.declaredRevisionSHA256 != nil {
+                            self?.recordOSSPullUpdateSkipped(id: item.id, reason: "unmanaged_local_episode")
+                        }
+                        return false
+                    }
+                    if let local = localRevisions[item.id] {
+                        guard let remoteSHA = item.declaredRevisionSHA256,
+                              !remoteSHA.isEmpty,
+                              remoteSHA != local.sha256 else {
+                            return false
+                        }
+                        if let localTS = local.timestamp,
+                           let remoteTS = item.declaredRevisionTimestamp,
+                           remoteTS < localTS {
+                            self?.recordOSSPullUpdateSkipped(id: item.id, reason: "stale_remote_revision")
+                            return false
+                        }
+                    }
+                    return true
+                }
                 .prefix(puller.maxEpisodesPerActivation)
 
             for item in candidates {
                 if Task.isCancelled { break }
                 do {
-                    let expectedAudio = repairableAudioDigests[item.id]
+                    let expectedAudio: String?
+                    if let local = localRevisions[item.id],
+                       item.declaredRevisionSHA256 == nil || item.declaredRevisionSHA256 == local.sha256 {
+                        expectedAudio = repairableAudioDigests[item.id]
+                    } else if localRevisions[item.id] == nil {
+                        expectedAudio = repairableAudioDigests[item.id]
+                    } else {
+                        // New remote revision: do not constrain the download to the old audio hash.
+                        expectedAudio = nil
+                    }
                     let package = try await puller.pullEpisode(
                         item: item,
                         baseURL: baseURL,
@@ -1445,14 +1537,17 @@ extension LibraryStore {
             if before == nil {
                 for subdir in ["episodes", "objects"] {
                     let dir = libraryRoot.appendingPathComponent(subdir, isDirectory: true)
-                    if let contents = try? fm.contentsOfDirectory(atPath: dir.path), !contents.isEmpty {
+                    if let contents = try? fm.contentsOfDirectory(atPath: dir.path).filter({ !$0.hasPrefix(".") }),
+                       !contents.isEmpty {
                         throw LibrarySnapshotError.invalidCatalog
                     }
                 }
             }
             let current = try before.map { try LibrarySnapshot($0) }
-            if let current,
-               let existingIndex = current.records.firstIndex(where: { $0.catalogID == package.id }) {
+            let existingIndex = current?.records.firstIndex(where: { $0.catalogID == package.id })
+            var previousPath = ""
+
+            if let current, let existingIndex {
                 let existingRecord = current.records[existingIndex]
                 let existingFolder = try? LibrarySnapshot.path(
                     existingRecord.mediaRevision?.path ?? "episodes/\(package.id)",
@@ -1460,10 +1555,10 @@ extension LibraryStore {
                     directory: true
                 )
                 let existingAudio = existingFolder.flatMap { try? LibrarySnapshot.path("output.mp3", in: $0) }
-                if let existingAudio, LocalAudio.isPlayable(existingAudio) {
-                    return false
-                }
-                if let localRevision = existingRecord.mediaRevision,
+                let localAudioPlayable = existingAudio.map { LocalAudio.isPlayable($0) } ?? false
+
+                if !localAudioPlayable,
+                   let localRevision = existingRecord.mediaRevision,
                    let localAudioHash = localRevision.files["output.mp3"],
                    localAudioHash == package.fileHashes["output.mp3"],
                    let targetFolder = existingFolder {
@@ -1475,7 +1570,23 @@ extension LibraryStore {
                     reload()
                     return true
                 }
-                return false
+
+                guard let localRevision = existingRecord.mediaRevision else {
+                    recordOSSPullUpdateSkipped(id: package.id, reason: "unmanaged_local_episode")
+                    return false
+                }
+                guard package.hasDeclaredMediaRevision,
+                      !package.revision.isEmpty,
+                      package.revision != localRevision.sha256 else {
+                    return false
+                }
+                if let localTS = Self.revisionTimestamp(from: current.rows[existingIndex]),
+                   let remoteTS = package.declaredRevisionTimestamp,
+                   remoteTS < localTS {
+                    recordOSSPullUpdateSkipped(id: package.id, reason: "stale_remote_revision")
+                    return false
+                }
+                previousPath = localRevision.path
             }
 
             guard var incomingRow = try JSONSerialization.jsonObject(with: package.sanitizedRowData) as? [String: Any] else {
@@ -1498,13 +1609,33 @@ extension LibraryStore {
             incomingRow["media_revision"] = [
                 "sha256": package.revision,
                 "path": "objects/\(package.revision)",
-                "previous_path": "",
+                "previous_path": previousPath,
                 "resume_policy": "reset_unmapped",
                 "files": package.fileHashes,
             ]
 
             var proposedRows = current?.rows ?? []
-            proposedRows.append(incomingRow)
+            if let current, let existingIndex {
+                let existingRow = current.rows[existingIndex]
+                let preservedStateKeys = [
+                    "resume_seconds",
+                    "resume_sec",
+                    "position_seconds",
+                    "playback_progress",
+                    "starred",
+                    "is_starred",
+                    "favorite",
+                    "is_favorite",
+                ]
+                for key in preservedStateKeys {
+                    if let value = existingRow[key] {
+                        incomingRow[key] = value
+                    }
+                }
+                proposedRows[existingIndex] = incomingRow
+            } else {
+                proposedRows.append(incomingRow)
+            }
             var object: [String: Any] = current?.object ?? [:]
             object["episodes"] = proposedRows
 
@@ -1523,6 +1654,36 @@ extension LibraryStore {
             let _ = try Self.commitSnapshot(stamped, expecting: parent, in: libraryRoot)
             reload()
             return true
+        }
+    }
+
+    private static func revisionTimestamp(from row: [String: Any]) -> Date? {
+        let rev = row["media_revision"] as? [String: Any]
+        let raw = (rev?["revised_at"] as? String) ?? (rev?["created_at"] as? String)
+        return OSSLibraryClient.parseISO8601Date(raw)
+    }
+
+    private func recordOSSPullSkipped(reason: String, in documentsDirectory: URL) {
+        let entry: [String: Any] = [
+            "reason": reason,
+            "occurred_at": ISO8601DateFormatter().string(from: Date()),
+        ]
+        let url = documentsDirectory.appendingPathComponent(".library-activation-oss-pull-skipped.json")
+        if let data = try? LibrarySnapshot.json(entry) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private func recordOSSPullUpdateSkipped(id: String, reason: String) {
+        guard let documentsDirectory else { return }
+        let entry: [String: Any] = [
+            "episode_id": id,
+            "reason": reason,
+            "occurred_at": ISO8601DateFormatter().string(from: Date()),
+        ]
+        let url = documentsDirectory.appendingPathComponent(".library-activation-oss-pull-update-skipped.json")
+        if let data = try? LibrarySnapshot.json(entry) {
+            try? data.write(to: url, options: .atomic)
         }
     }
 

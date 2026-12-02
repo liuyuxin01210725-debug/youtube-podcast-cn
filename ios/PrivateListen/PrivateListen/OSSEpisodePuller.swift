@@ -7,6 +7,8 @@ struct OSSPulledEpisodePackage: Sendable {
     let fileHashes: [String: String]
     let sanitizedRowData: Data
     let cleanupRoot: URL
+    let hasDeclaredMediaRevision: Bool
+    let declaredRevisionTimestamp: Date?
 }
 
 final class OSSEpisodePuller: @unchecked Sendable {
@@ -169,7 +171,7 @@ final class OSSEpisodePuller: @unchecked Sendable {
                 try Task.checkCancellation()
                 let dest = workDir.appendingPathComponent(artwork.name)
                 if await tryBestEffortDownload(baseURL: baseURL, token: token, workId: item.id, name: artwork.name, to: dest),
-                   LocalAudio.isPlayable(dest) {
+                   ArtworkImageValidator.isValidImage(at: dest) {
                     fileHashes[artwork.name] = try RevisionAssetVerifier.streamDigestAndSize(of: dest).digest
                 } else {
                     try? fm.removeItem(at: dest)
@@ -199,7 +201,9 @@ final class OSSEpisodePuller: @unchecked Sendable {
             stagingFolder: stagingFolder,
             fileHashes: fileHashes,
             sanitizedRowData: finalRowData,
-            cleanupRoot: cleanupRoot
+            cleanupRoot: cleanupRoot,
+            hasDeclaredMediaRevision: item.declaredRevisionSHA256 != nil,
+            declaredRevisionTimestamp: item.declaredRevisionTimestamp
         )
     }
 
