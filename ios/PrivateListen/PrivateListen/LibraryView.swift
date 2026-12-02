@@ -381,15 +381,6 @@ struct LibraryView: View {
             }
             .accessibilityIdentifier("library.episode.\(episode.id)")
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                if filter == .all && !library.isFinished(episode.id) {
-                    Button {
-                        library.markFinished(episode.id)
-                        player.resetPodcastProgress(for: episode)
-                    } label: {
-                        Label("已听完", systemImage: "checkmark.circle")
-                    }
-                    .tint(.green)
-                }
                 if episode.pendingTranscript == nil {
                     Button {
                         extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)

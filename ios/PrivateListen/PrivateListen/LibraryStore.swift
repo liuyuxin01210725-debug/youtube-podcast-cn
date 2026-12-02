@@ -127,6 +127,8 @@ final class LibraryStore: ObservableObject {
     #endif
 
     private let defaults: UserDefaults
+    private let progressDataWriter: (Data, String) -> Bool
+    private let progressDataReader: (String) -> Data?
     private let documentsDirectory: URL?
     private let allowHostCloudDiscovery: Bool
     private let ossConfig: OSSConfig
@@ -138,8 +140,17 @@ final class LibraryStore: ObservableObject {
     init(defaults: UserDefaults = .standard, loadLibraryOnInit: Bool = true,
          documentsDirectory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
          ossConfig: OSSConfig? = nil,
-         ossPuller: OSSEpisodePuller? = nil) {
+         ossPuller: OSSEpisodePuller? = nil,
+         progressDataWriter: ((Data, String) -> Bool)? = nil,
+         progressDataReader: ((String) -> Data?)? = nil) {
         self.defaults = defaults
+        self.progressDataWriter = progressDataWriter ?? { data, key in
+            defaults.set(data, forKey: key)
+            return true
+        }
+        self.progressDataReader = progressDataReader ?? { key in
+            defaults.data(forKey: key)
+        }
         self.documentsDirectory = documentsDirectory
         self.ossConfig = ossConfig ?? OSSConfig(defaults: defaults)
         self.ossPuller = ossPuller ?? OSSEpisodePuller()
@@ -368,16 +379,44 @@ final class LibraryStore: ObservableObject {
     }
 
     /// Manual archive uses the same finished fact as playback, without inventing progress.
-    func markFinished(_ id: String) {
-        guard !id.isEmpty else { return }
+    /// Persists first and verifies decoded semantic fields before committing memory.
+    @discardableResult
+    func markFinished(_ id: String) -> Bool {
+        guard !id.isEmpty else { return false }
         let key = mediaKey(for: id)
-        progress[key] = ListenMark(
-            seconds: listenMark(for: id)?.seconds ?? 0,
+        return commitManualFinished(key: key, existing: listenMark(for: id))
+    }
+
+    @discardableResult
+    func markFinished(_ episode: Episode) -> Bool {
+        let key = episode.mediaKey
+        guard !key.isEmpty else { return false }
+        return commitManualFinished(key: key, existing: listenMark(for: episode))
+    }
+
+    private func commitManualFinished(key: String, existing: ListenMark?) -> Bool {
+        guard !key.isEmpty else { return false }
+        let rawSeconds = existing?.seconds ?? 0
+        let cleanSeconds = (rawSeconds.isFinite && rawSeconds >= 0) ? rawSeconds : 0
+        var candidate = progress
+        candidate[key] = ListenMark(
+            seconds: cleanSeconds,
             finished: true,
             finishedSource: .manual,
             replaySeconds: nil
         )
-        saveProgressMap()
+        guard let encoded = try? JSONEncoder().encode(candidate),
+              progressDataWriter(encoded, progressKey),
+              let readBack = progressDataReader(progressKey),
+              let decoded = try? JSONDecoder().decode([String: ListenMark].self, from: readBack),
+              let verified = decoded[key],
+              verified.finished == true,
+              verified.finishedSource == .manual,
+              verified.replaySeconds == nil else {
+            return false
+        }
+        progress = candidate
+        return true
     }
 
     /// Storage-only undo of a finished mark. There is no library row control for this.

@@ -12,7 +12,12 @@ struct EpisodePlayerChromeView: View {
     @Binding var selectedTab: EpisodeContentTab
     let isExpanded: Bool
     let canManuallyCollapse: Bool
+    let isFinished: Bool
+    let isKeyboardVisible: Bool
+    let isMarkingFinished: Bool
+    let markFinishedError: String?
     let onToggleManualExpand: () -> Void
+    let onRequestMarkFinished: () -> Void
     let onJumpNode: (ListenViewpoint, PlayerReading) -> Void
     let onOpenNodeSheet: (ListenViewpoint, PlayerReading) -> Void
     let onRetry: () -> Void
@@ -44,11 +49,9 @@ struct EpisodePlayerChromeView: View {
             .padding(.top, 8)
             .padding(.bottom, 10)
 
-            Divider()
-
             EpisodeTabBar(visibleTabs: visibleTabs, selectedTab: $selectedTab)
                 .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                .padding(.vertical, 6)
 
             Divider()
         }
@@ -68,7 +71,17 @@ struct EpisodePlayerChromeView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         contentStatusRow
+                        if EpisodeMarkFinishedPolicy.showsExpandedDoneLabel(
+                            isFinished: isFinished,
+                            isChromeExpanded: isExpanded
+                        ) {
+                            Text(EpisodeMarkFinishedPolicy.doneBadgeText)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("player.markFinished.done")
+                        }
                     }
+                    .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -77,7 +90,8 @@ struct EpisodePlayerChromeView: View {
                         Image(systemName: "chevron.up.circle.fill")
                             .font(.title3)
                             .foregroundStyle(.secondary)
-                            .frame(width: 32, height: 32)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("收起播放器")
@@ -106,7 +120,7 @@ struct EpisodePlayerChromeView: View {
     }
 
     private var collapsedBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Image(uiImage: ArtworkImage.uiImage(for: episode))
                 .resizable()
                 .scaledToFill()
@@ -139,7 +153,8 @@ struct EpisodePlayerChromeView: View {
             } label: {
                 Image(systemName: "gobackward.15")
                     .font(.body.weight(.medium))
-                    .frame(width: 34, height: 34)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(transportDisabled)
@@ -151,7 +166,8 @@ struct EpisodePlayerChromeView: View {
             } label: {
                 Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                     .font(.system(size: 32))
-                    .frame(width: 36, height: 36)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(transportDisabled)
@@ -162,7 +178,8 @@ struct EpisodePlayerChromeView: View {
                 Image(systemName: "chevron.down")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 30, height: 34)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("展开播放器")
@@ -219,7 +236,8 @@ struct EpisodePlayerChromeView: View {
                 Button { player.skip(-15) } label: {
                     Image(systemName: "gobackward.15")
                         .font(.title2)
-                        .frame(width: 40, height: 40)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("player.skip.back")
                 .accessibilityLabel("后退 15 秒")
@@ -235,7 +253,8 @@ struct EpisodePlayerChromeView: View {
                 Button { player.skip(15) } label: {
                     Image(systemName: "goforward.15")
                         .font(.title2)
-                        .frame(width: 40, height: 40)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("player.skip.forward")
                 .accessibilityLabel("前进 15 秒")
@@ -264,6 +283,40 @@ struct EpisodePlayerChromeView: View {
                     Button("重新检查", action: onRetry)
                         .font(.footnote.weight(.medium))
                 }
+            }
+
+            if EpisodeMarkFinishedPolicy.showsActionCapsule(
+                isFinished: isFinished,
+                isChromeExpanded: isExpanded,
+                isKeyboardVisible: isKeyboardVisible
+            ) {
+                VStack(spacing: 6) {
+                    Button(action: onRequestMarkFinished) {
+                        Text(EpisodeMarkFinishedPolicy.buttonTitle(isMarking: isMarkingFinished))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .padding(.horizontal, 20)
+                            .frame(minWidth: 160, minHeight: 44)
+                            .background(Color.primary.opacity(0.07), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isMarkingFinished)
+                    .padding(.horizontal, 8)
+                    .accessibilityIdentifier("player.markFinished")
+
+                    if let markFinishedError {
+                        Text(markFinishedError)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .accessibilityIdentifier("player.markFinished.error")
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 2)
             }
         }
         .accessibilityElement(children: .contain)
@@ -352,12 +405,12 @@ struct EpisodeTabBar: View {
                     Text(tab.title)
                         .font(.subheadline.weight(isSelected ? .semibold : .regular))
                         .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(
                             isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                         )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier(tab.accessibilityIdentifier)

@@ -34,6 +34,9 @@ struct PlayerView: View {
     @State private var scrollToParagraphIndex: Int?
     @State private var openVerifyTask: Task<Void, Never>?
     @State private var viewActive = false
+    @State private var showMarkFinishedConfirm = false
+    @State private var isMarkingFinished = false
+    @State private var markFinishedError: String?
 
     init(episode: Episode, player: PlayerModel, opensPaused: Bool = false,
          onPlayedEpisodeExit: @escaping () -> Void = {}) {
@@ -85,6 +88,10 @@ struct PlayerView: View {
                 selectedTab: $selectedTab,
                 isExpanded: isChromeExpanded,
                 canManuallyCollapse: selectedTab != .captions && manualChromeExpanded && !isKeyboardVisible,
+                isFinished: library.isFinished(episode),
+                isKeyboardVisible: isKeyboardVisible,
+                isMarkingFinished: isMarkingFinished,
+                markFinishedError: markFinishedError,
                 onToggleManualExpand: {
                     if isKeyboardVisible {
                         dismissKeyboard()
@@ -92,6 +99,11 @@ struct PlayerView: View {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         manualChromeExpanded.toggle()
                     }
+                },
+                onRequestMarkFinished: {
+                    guard !isMarkingFinished, !library.isFinished(episode) else { return }
+                    markFinishedError = nil
+                    showMarkFinishedConfirm = true
                 },
                 onJumpNode: { node, reading in
                     jumpNode(node, in: reading, ignoreScrollLock: true)
@@ -180,6 +192,9 @@ struct PlayerView: View {
             followState.resetForNewEpisode()
             manualChromeExpanded = false
             selectedTab = EpisodeTabPolicy.defaultTab(visibleTabs: visibleTabs)
+            showMarkFinishedConfirm = false
+            isMarkingFinished = false
+            markFinishedError = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             isKeyboardVisible = true
@@ -261,6 +276,41 @@ struct PlayerView: View {
                 }
             )
         }
+        .confirmationDialog(
+            EpisodeMarkFinishedPolicy.dialogTitle,
+            isPresented: $showMarkFinishedConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(EpisodeMarkFinishedPolicy.actionTitle) {
+                confirmMarkFinished()
+            }
+            Button(EpisodeMarkFinishedPolicy.cancelTitle, role: .cancel) {}
+        } message: {
+            Text(EpisodeMarkFinishedPolicy.confirmationMessage(episodeTitle: episode.title))
+        }
+    }
+
+    @MainActor
+    private func confirmMarkFinished() {
+        guard !isMarkingFinished else { return }
+        isMarkingFinished = true
+        markFinishedError = nil
+        let saved = library.markFinished(episode)
+        guard saved else {
+            markFinishedError = EpisodeMarkFinishedPolicy.saveFailedMessage
+            isMarkingFinished = false
+            return
+        }
+        if player.isCurrent(episode) {
+            // 先作废当前播客进度门禁，再同步 pause()，避免 pause() 内的 checkpoint()
+            // 在已标完的记录上写入 replaySeconds。
+            player.resetPodcastProgress(for: episode)
+            if player.isPlaying {
+                player.pause()
+            }
+        }
+        markFinishedError = nil
+        isMarkingFinished = false
     }
 
     // MARK: - 跳转与防出声执行（全部委托 EpisodeSeekPolicy）
