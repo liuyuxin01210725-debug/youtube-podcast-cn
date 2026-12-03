@@ -1347,6 +1347,7 @@ extension JSONDecoder {
 extension LibraryStore {
     func refreshLocalLibraryOnActivation() {
         consumeOSSBridgeBootstrapIfPresent()
+        ossConfig.applyPackagedBridgeBaseURLIfNeeded()
         do {
             try consumePushStaging()
         } catch {

@@ -912,6 +912,37 @@ final class OSSPullTests: XCTestCase {
         XCTAssertEqual(valid2?.absoluteString, "https://api.shengjian.example:8443/prefix")
     }
 
+    func testPackagedBridgeBaseURLIsHTTPSOnlyAndFillsEmptyDefaults() throws {
+        let packaged = OSSConfig.packagedBridgeBaseURLString
+        XCTAssertTrue(packaged.hasPrefix("https://"))
+        XCTAssertFalse(packaged.lowercased().hasPrefix("http://"))
+        let normalized = OSSConfig.normalizedBaseURL(from: packaged)
+        XCTAssertEqual(normalized?.absoluteString, "https://101-132-70-116.sslip.io")
+        XCTAssertEqual(normalized?.scheme, "https")
+        XCTAssertNil(OSSConfig.normalizedBaseURL(from: packaged.replacingOccurrences(of: "https://", with: "http://")))
+
+        let fx = try makeFixture()
+        defer { fx.cleanup() }
+
+        fx.defaults.removeObject(forKey: OSSConfig.baseURLDefaultsKey)
+        let config = OSSConfig(defaults: fx.defaults, secretStore: fx.secretStore)
+        XCTAssertNil(config.bridgeBaseURL)
+        config.applyPackagedBridgeBaseURLIfNeeded(force: false)
+        XCTAssertNil(config.bridgeBaseURL, "unit tests must not auto-apply the packaged host")
+        config.applyPackagedBridgeBaseURLIfNeeded(force: true)
+        XCTAssertEqual(config.bridgeBaseURL?.absoluteString, "https://101-132-70-116.sslip.io")
+        XCTAssertFalse(config.isConfigured)
+
+        config.setBridgeBaseURL("https://bridge.example.com")
+        config.applyPackagedBridgeBaseURLIfNeeded(force: true)
+        XCTAssertEqual(config.bridgeBaseURL?.absoluteString, "https://bridge.example.com")
+
+        fx.defaults.set("http://101-132-70-116.sslip.io", forKey: OSSConfig.baseURLDefaultsKey)
+        XCTAssertNil(config.bridgeBaseURL)
+        config.applyPackagedBridgeBaseURLIfNeeded(force: true)
+        XCTAssertEqual(config.bridgeBaseURL?.absoluteString, "https://101-132-70-116.sslip.io")
+    }
+
     // 12. fetchSignedURL 主机白名单与拒绝 HTTP / 内网 / 泛域名
     func testFetchSignedURLHostWhitelistAndNoTokenForwarding() async throws {
         let fx = try makeFixture()

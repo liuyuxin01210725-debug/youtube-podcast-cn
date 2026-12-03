@@ -82,6 +82,16 @@ struct OSSConfig: @unchecked Sendable {
     static let legacyTokenDefaultsKey = "PrivateListen.ossBridgeToken"
     static let keychainService = "com.liuyuxin.privatelisten.oss-bridge"
     static let keychainAccount = "bridge-token"
+    /// Packaged HTTPS control-plane host (publicly trusted cert). Never an http URL.
+    static let packagedBridgeBaseURLString = "https://101-132-70-116.sslip.io"
+    static var shouldApplyPackagedBridgeBaseURL: Bool {
+        // App-hosted unit tests share the production bundle id; never auto-apply there.
+        let env = ProcessInfo.processInfo.environment
+        if env["XCTestConfigurationFilePath"] != nil || NSClassFromString("XCTestCase") != nil {
+            return false
+        }
+        return Bundle.main.bundleIdentifier == "com.liuyuxin.privatelisten"
+    }
 
     static let shared = OSSConfig()
 
@@ -122,6 +132,14 @@ struct OSSConfig: @unchecked Sendable {
 
     var isConfigured: Bool {
         bridgeBaseURL != nil && bridgeToken != nil
+    }
+
+    /// If no valid https URL is stored, write the packaged host. Existing valid URLs are left alone.
+    /// Invalid stored values (including http) are replaced. Token is never written here.
+    func applyPackagedBridgeBaseURLIfNeeded(force: Bool = false) {
+        guard force || Self.shouldApplyPackagedBridgeBaseURL else { return }
+        guard Self.normalizedBaseURL(from: defaults.string(forKey: Self.baseURLDefaultsKey)) == nil else { return }
+        setBridgeBaseURL(Self.packagedBridgeBaseURLString)
     }
 
     func setBridgeBaseURL(_ raw: String?) {
