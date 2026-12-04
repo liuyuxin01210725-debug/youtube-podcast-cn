@@ -1,136 +1,200 @@
 import SwiftUI
 
-/// One primary list: actual statements/questions. Legacy extraction slots remain internal inputs.
+/// 导读页「点段跳听」竖向时间线（去卡片墙，直落暖纸面）。
 struct ExtractDetailSection: View {
     let episode: Episode
     @ObservedObject var extracts: ExtractStore
+    var hasSummaryLine: Bool = false
     var onJumpViewpoint: ((ListenViewpoint) -> Void)? = nil
-    @State private var showSchemaPicker = false
+
+    @EnvironmentObject private var pointStars: PointStarStore
+    @State private var filterStarredOnly = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            if let packet = extracts.packet(for: episode.mediaKey) {
-                Text(ExtractDisplay.detailStatusLabel(packet))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if extracts.refreshing.contains(episode.mediaKey) {
-                    Text("正在更新提炼…").font(.caption).foregroundStyle(.secondary)
-                }
-                if ExtractDisplay.isShowable(packet) {
-                    PointListenRows(episode: episode, packet: packet, onJumpViewpoint: onJumpViewpoint)
-                } else {
-                    Text(packet.failureReason == ExtractDisplay.mockNotOfficialReason
-                         ? ExtractDisplay.missingLiveKeySummary
-                         : packet.summaryLine ?? "观点索引尚未就绪")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                Text(extracts.isStarred(episode.id) ? "已收藏，提炼结果同步中" : "点星开始提炼")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+        if let packet = extracts.packet(for: episode.mediaKey), ExtractDisplay.isShowable(packet) {
+            PointListenTimeline(
+                episode: episode,
+                packet: packet,
+                filterStarredOnly: $filterStarredOnly,
+                onJumpViewpoint: onJumpViewpoint
+            )
+        } else if !hasSummaryLine {
+            VStack(spacing: 8) {
+                Text("这期暂未整理导读与点段")
+                    .font(.system(size: 15.5, weight: .medium))
+                    .foregroundStyle(WarmPaperColor.inkPrimary)
+                    .multilineTextAlignment(.center)
+                Text("可以先切回「字幕」或直接听音频")
+                    .font(.system(size: 13))
+                    .foregroundStyle(WarmPaperColor.inkTertiary)
+                    .multilineTextAlignment(.center)
             }
-        }
-        .padding(.top, 8)
-        .confirmationDialog("本集改主题重抽", isPresented: $showSchemaPicker, titleVisibility: .visible) {
-            ForEach(ExtractSchemaID.allCases, id: \.self) { schema in
-                Button(schema.labelZH) { extracts.reextract(episode: episode, schema: schema) }
-            }
-            Button("取消", role: .cancel) {}
-        }
-    }
-
-    private var header: some View {
-        HStack {
-            Text("点段跳听").font(.headline)
-            Spacer()
-            Button { extracts.toggleStar(episode: episode) } label: {
-                Image(systemName: extracts.isStarred(episode.id) ? "star.fill" : "star")
-            }
-            .accessibilityLabel(extracts.isStarred(episode.id) ? "取消星标" : "星标并深抽")
-            Menu {
-                Button("本集改主题重抽") { showSchemaPicker = true }
-                if let md = extracts.exportMarkdown(for: episode) {
-                    ShareLink(item: md, subject: Text(episode.title), message: Text("抽取导出")) {
-                        Label("导出 Markdown", systemImage: "square.and.arrow.up")
-                    }
-                }
-            } label: { Image(systemName: "ellipsis.circle") }
-            .accessibilityLabel("提炼菜单")
+            .frame(maxWidth: .infinity)
+            .padding(.top, 44)
+            .padding(.bottom, 24)
+            .accessibilityIdentifier("player.guide.empty")
         }
     }
 }
 
-private struct PointListenRows: View {
+private struct PointListenTimeline: View {
     let episode: Episode
     let packet: ExtractionPacket
+    @Binding var filterStarredOnly: Bool
     var onJumpViewpoint: ((ListenViewpoint) -> Void)? = nil
+
     @EnvironmentObject private var player: PlayerModel
     @EnvironmentObject private var pointStars: PointStarStore
     @State private var index: PointListenIndex?
     @State private var audio: PointListenAudio?
-    @State private var verificationText = "正在核对本集成片…"
+    @State private var verificationError: String?
 
     var body: some View {
-        let rows = PointListening.rows(packet: packet, index: index)
-        VStack(alignment: .leading, spacing: 10) {
-            Text("点一句，跳到对应位置（暂停时仅定位不出声）")
-                .font(.caption).foregroundStyle(.secondary)
-            if rows.isEmpty {
-                Text("本集暂无一句话观点或问题索引；仍可完整收听。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            if audio == nil {
-                Text(verificationText).font(.caption).foregroundStyle(.secondary)
-            }
-            ForEach(rows) { row in
-                let reason = refusal(row)
-                HStack(alignment: .top, spacing: 8) {
+        let allRows = PointListening.rows(packet: packet, index: index)
+        let displayedRows = filterStarredOnly
+            ? allRows.filter { pointStars.isStarred(workId: episode.id, pointId: $0.sourcePointId ?? $0.id) }
+            : allRows
+
+        VStack(alignment: .leading, spacing: 18) {
+            if !allRows.isEmpty {
+                HStack(alignment: .center, spacing: 8) {
+                    Circle()
+                        .fill(WarmPaperColor.accentPrimary)
+                        .frame(width: 6, height: 6)
+
+                    Text("点段跳听")
+                        .font(WarmPaperFont.guideSectionTitle())
+                        .foregroundStyle(WarmPaperColor.inkPrimary)
+
+                    Text("\(allRows.count)")
+                        .font(.system(size: 13).monospacedDigit())
+                        .foregroundStyle(WarmPaperColor.inkTertiary)
+
+                    Spacer(minLength: 0)
+
                     Button {
-                        guard let audio, let index else { return }
-                        if let onJumpViewpoint,
-                           PointListening.refusal(
-                               row: row, index: index, packet: packet,
-                               episodeID: episode.id, audioHash: audio.sha256, duration: audio.duration
-                           ) == nil,
-                           audio.isCurrent {
-                            onJumpViewpoint(row)
-                        } else if !player.jumpContinue(episode: episode, row: row, index: index, packet: packet, audio: audio) {
-                            self.audio = nil
-                            verificationText = "成片已变化或无法定位，请重新打开本集核对。"
-                        }
+                        filterStarredOnly.toggle()
                     } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(row.viewpointText).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                            if let reason {
-                                Text(reason).font(.caption2).foregroundStyle(.secondary)
-                            } else if let start = row.tStart {
-                                Label("\(listenClock(start)) 起继续听", systemImage: "play.fill")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                        Image(systemName: filterStarredOnly ? "star.fill" : "star")
+                            .font(.system(size: 15))
+                            .foregroundStyle(filterStarredOnly ? WarmPaperColor.accentPrimary : WarmPaperColor.starInactive)
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(reason != nil)
-                    .accessibilityIdentifier("point-listen-\(row.id)")
-                    .accessibilityHint(reason ?? "跳到这一句对应处，连续往后播放")
+                    .accessibilityLabel(filterStarredOnly ? "显示全部要点" : "仅看星标要点")
+                }
+
+                if let verificationError {
+                    Text(verificationError)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
+                }
+
+                if displayedRows.isEmpty && filterStarredOnly {
+                    Text("还没有星标要点，轻点条目右侧星标可收藏。")
+                        .font(.system(size: 14))
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
+                        .padding(.vertical, 12)
+                } else {
+                    ZStack(alignment: .topLeading) {
+                        Rectangle()
+                            .fill(WarmPaperColor.timelineLine)
+                            .frame(width: 1)
+                            .padding(.leading, 3.5)
+                            .padding(.top, 8)
+                            .padding(.bottom, 8)
+
+                        VStack(alignment: .leading, spacing: 22) {
+                            ForEach(displayedRows) { row in
+                                timelineItem(row)
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text("这期暂未整理导读与点段")
+                    .font(.system(size: 15.5, weight: .medium))
+                    .foregroundStyle(WarmPaperColor.inkPrimary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 36)
+            }
+        }
+        .task(id: Source(packet: packet, url: episode.audioURL, indexURL: indexURL)) { await verify() }
+    }
+
+    private func timelineItem(_ row: ListenViewpoint) -> some View {
+        let reason = refusal(row)
+        let pointID = row.sourcePointId ?? row.id
+        let isStarred = pointStars.isStarred(workId: episode.id, pointId: pointID)
+
+        return HStack(alignment: .top, spacing: 14) {
+            Circle()
+                .stroke(WarmPaperColor.accentPrimary, lineWidth: 1.5)
+                .background(Circle().fill(WarmPaperColor.bgPaper))
+                .frame(width: 8, height: 8)
+                .padding(.top, 6)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
+                    if let start = row.tStart, reason == nil {
+                        Text("▶ \(listenClock(start))")
+                            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(WarmPaperColor.accentPrimary)
+                    } else if let reason {
+                        Text(reason)
+                            .font(.system(size: 12))
+                            .foregroundStyle(WarmPaperColor.inkTertiary)
+                    }
+
+                    Spacer(minLength: 0)
+
                     Button {
-                        pointStars.toggle(workId: episode.id, pointId: row.sourcePointId ?? row.id, kind: row.sourceKind ?? "viewpoint")
+                        pointStars.toggle(
+                            workId: episode.id,
+                            pointId: pointID,
+                            kind: row.sourceKind ?? "viewpoint"
+                        )
                     } label: {
-                        Image(systemName: pointStars.isStarred(workId: episode.id, pointId: row.sourcePointId ?? row.id) ? "star.fill" : "star")
-                            .font(.caption).frame(width: 28, height: 28)
+                        Image(systemName: isStarred ? "star.fill" : "star")
+                            .font(.system(size: 14))
+                            .foregroundStyle(isStarred ? WarmPaperColor.accentPrimary : WarmPaperColor.starInactive)
+                            .frame(width: 28, height: 24)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("收藏要点")
                 }
-                .padding(12)
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+
+                Button {
+                    guard let audio, let index else { return }
+                    if let onJumpViewpoint,
+                       PointListening.refusal(
+                           row: row, index: index, packet: packet,
+                           episodeID: episode.id, audioHash: audio.sha256, duration: audio.duration
+                       ) == nil,
+                       audio.isCurrent {
+                        onJumpViewpoint(row)
+                    } else if !player.jumpContinue(episode: episode, row: row, index: index, packet: packet, audio: audio) {
+                        self.audio = nil
+                        verificationError = "成片已变化或无法定位，请重新打开本集核对。"
+                    }
+                } label: {
+                    Text(row.viewpointText)
+                        .font(.system(size: 15.5, weight: .regular))
+                        .foregroundStyle(WarmPaperColor.inkPrimary)
+                        .lineSpacing(6)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(reason != nil)
+                .accessibilityIdentifier("point-listen-\(row.id)")
+                .accessibilityHint(reason ?? "跳到这一句对应处，暂停时仅定位不出声")
             }
         }
-        .task(id: Source(packet: packet, url: episode.audioURL, indexURL: indexURL)) { await verify() }
     }
 
     private struct Source: Hashable {
@@ -156,22 +220,22 @@ private struct PointListenRows: View {
     private func verify() async {
         index = nil
         audio = nil
+        verificationError = nil
         guard let url = indexURL,
               FileManager.default.fileExists(atPath: url.path) else {
-            verificationText = "尚无成片绑定索引，以下仅供阅读。"
+            verificationError = "尚无成片绑定索引，以下仅供阅读。"
             return
         }
         do {
             let loaded = try JSONDecoder().decode(PointListenIndex.self, from: Data(contentsOf: url))
             index = loaded
-            verificationText = "正在核对本集成片…"
             guard LocalAudio.isPlayable(episode.audioURL) else { throw CocoaError(.fileReadNoSuchFile) }
             let verified = try await PointListenAudio.load(episode.audioURL)
             guard !Task.isCancelled else { return }
             audio = verified
         } catch {
             guard !Task.isCancelled else { return }
-            verificationText = "本集索引或成片尚无法核实，跳转已停用。"
+            verificationError = "本集索引或成片尚无法核实，跳转已停用。"
         }
     }
 }

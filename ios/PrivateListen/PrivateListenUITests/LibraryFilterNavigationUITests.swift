@@ -17,7 +17,7 @@ final class LibraryFilterNavigationUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = []
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
+        waitForLibraryRoot(in: app, timeout: 10)
         XCTAssertTrue(app.buttons["未听完"].waitForExistence(timeout: 5))
         // 56 fixtures, one finished: the default chip should settle at 未听完 · 55.
         XCTAssertTrue(app.staticTexts["未听完 · 55"].waitForExistence(timeout: 5))
@@ -35,7 +35,7 @@ final class LibraryFilterNavigationUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = []
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
+        waitForLibraryRoot(in: app, timeout: 10)
         captureAcceptanceScreenshot("unfinished-filter-before-open")
         openLibraryEpisodeForReadOnlyObservation(unfinishedID, in: app)
         XCTAssertTrue(app.staticTexts["Layout fixture episode 55"].waitForExistence(timeout: 10))

@@ -18,9 +18,9 @@ struct ListenNoteEditor: UIViewRepresentable {
         let view = ScrollFriendlyTextView()
         view.delegate = context.coordinator
         view.backgroundColor = .clear
-        view.textColor = .label
-        view.tintColor = .label
-        view.font = UIFont.preferredFont(forTextStyle: .body)
+        view.textColor = WarmPaperColor.uiInkPrimary
+        view.tintColor = WarmPaperColor.uiAccentPrimary
+        view.font = UIFont.systemFont(ofSize: 16)
         view.adjustsFontForContentSizeCategory = true
         view.isScrollEnabled = true
         view.alwaysBounceVertical = true
@@ -30,7 +30,6 @@ struct ListenNoteEditor: UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 4
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.accessibilityLabel = "听后感"
-        view.accessibilityHint = "先点输入框，再用系统键盘的麦克风听写；语音处理遵循你的系统与键盘设置。"
         view.accessibilityIdentifier = "player.listenNote.editor"
         view.isEditable = isEditable
         view.text = text

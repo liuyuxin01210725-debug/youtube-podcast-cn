@@ -12,10 +12,13 @@ struct PendingTranscriptSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("待核稿")
-                .font(.headline)
+                .font(WarmPaperFont.sectionHeader())
+                .foregroundStyle(WarmPaperColor.inkPrimary)
             switch result {
             case nil:
-                ProgressView("正在校验稿件与音频")
+                Text("正在校验稿件与音频…")
+                    .font(.system(size: 14))
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
             case .failure(let reason):
                 Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "稿件与本集音频的绑定校验失败。")
                     .font(.footnote)
@@ -31,9 +34,12 @@ struct PendingTranscriptSection: View {
                         ForEach(transcript.segments) { segment in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(range(segment.start, segment.end))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                    .font(WarmPaperFont.timecode())
+                                    .foregroundStyle(WarmPaperColor.inkSecondary)
                                 Text(segment.text)
+                                    .font(WarmPaperFont.readingBody())
+                                    .foregroundStyle(WarmPaperColor.inkPrimary)
+                                    .lineSpacing(6)
                             }
                         }
                     }

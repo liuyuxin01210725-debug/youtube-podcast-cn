@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// 资料库「继续播放」. At most one row: the latest unfinished episode.
-/// Trailing swipe removes it from this rail only; the episode stays in the library
-/// and keeps its ListenMark. The next unfinished episode can then take the slot.
+/// 资料库「继续播放」：书签式暖纸轻卡片（#FDFCF9 + 细描边 + 微影）。
+/// 最多展示一条最近未听完节目；不堆倍速、快进退、要点标签或「标为已听完」。
 struct ContinueListeningSection: View {
     struct Row: Identifiable {
         let episode: Episode
@@ -17,60 +16,96 @@ struct ContinueListeningSection: View {
     let onDismiss: (Episode) -> Void
 
     var body: some View {
-        Section("继续播放") {
-            ForEach(rows) { row in
-                let remaining = ContinueListening.remainingLabel(seconds: row.item.seconds, duration: row.episode.durationSec)
-                HStack(spacing: 12) {
-                    NavigationLink(value: row.episode) {
-                        HStack(spacing: 12) {
-                            Image(uiImage: ArtworkImage.uiImage(for: row.episode))
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 56, height: 56)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(row.episode.title)
-                                    .font(.body)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                Text(remaining)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                                if let fraction = row.item.fraction {
-                                    ProgressView(value: fraction)
-                                        .progressViewStyle(.linear)
-                                        .tint(Color.primary.opacity(0.55))
-                                }
-                            }
-                        }
+        ForEach(rows) { row in
+            let parts = EpisodeDisplayFormatter.clean(title: row.episode.title, explicitShow: row.episode.show)
+            let remaining = EpisodeDisplayFormatter.formattedRemaining(
+                seconds: row.item.seconds,
+                duration: row.episode.durationSec
+            ) ?? ContinueListening.remainingLabel(seconds: row.item.seconds, duration: row.episode.durationSec)
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 6) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(WarmPaperColor.accentPrimary)
+                    Text("继续播放")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(WarmPaperColor.accentPrimary)
+                    Spacer(minLength: 0)
+                }
+
+                NavigationLink(value: row.episode) {
+                    HStack(alignment: .top, spacing: 14) {
+                        Text(parts.title)
+                            .font(WarmPaperFont.continueTitle())
+                            .foregroundStyle(WarmPaperColor.inkPrimary)
+                            .lineSpacing(5)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        WarmPaperArtwork(episode: row.episode, size: 68, cornerRadius: 12)
                     }
-                    .accessibilityIdentifier("library.continue.open.\(row.id)")
-                    .accessibilityLabel("继续播放 \(row.episode.title)")
-                    .accessibilityValue(remaining)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("library.continue.open.\(row.id)")
+                .accessibilityLabel("继续播放 \(parts.title)")
+                .accessibilityValue(remaining)
+
+                HStack(alignment: .center, spacing: 14) {
                     Button {
                         onPlay(row.episode)
                     } label: {
                         Image(systemName: row.playing ? "pause.fill" : "play.fill")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(Color(.systemBackground))
-                            .frame(width: 36, height: 36)
-                            .background(Color.primary, in: Capsule())
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(WarmPaperColor.bgSurface)
+                            .frame(width: 44, height: 44)
+                            .background(WarmPaperColor.inkPrimary, in: Circle())
                     }
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("library.continue.transport.\(row.id)")
-                    .buttonStyle(.borderless)
                     .accessibilityLabel(row.playing ? "暂停" : "继续播放")
-                }
-                .padding(.vertical, 4)
-                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    Button(role: .destructive) {
-                        onDismiss(row.episode)
-                    } label: {
-                        Label("删除", systemImage: "trash")
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        GeometryReader { geo in
+                            let fraction = min(1, max(0, row.item.fraction ?? 0))
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(WarmPaperColor.trackInactive)
+                                    .frame(height: 3)
+                                Capsule()
+                                    .fill(WarmPaperColor.accentPrimary)
+                                    .frame(width: max(fraction > 0 ? 4 : 0, geo.size.width * fraction), height: 3)
+                            }
+                        }
+                        .frame(height: 3)
+
+                        Text(remaining)
+                            .font(WarmPaperFont.listMeta().monospacedDigit())
+                            .foregroundStyle(WarmPaperColor.inkSecondary)
+                            .lineLimit(1)
                     }
                 }
-                .accessibilityElement(children: .contain)
             }
+            .padding(18)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(WarmPaperColor.bgSurface)
+                    .shadow(color: WarmPaperColor.cardShadow, radius: 10, x: 0, y: 2)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(WarmPaperColor.cardBorder, lineWidth: 1)
+            )
+            .contextMenu {
+                Button(role: .destructive) {
+                    onDismiss(row.episode)
+                } label: {
+                    Label("从继续播放移除", systemImage: "xmark.circle")
+                }
+            }
+            .accessibilityElement(children: .contain)
         }
     }
 }

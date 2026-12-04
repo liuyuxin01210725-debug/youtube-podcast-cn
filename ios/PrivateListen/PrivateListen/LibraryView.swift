@@ -1,12 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Option A: one chronological library list. No Discover mall, no extra tab.
-/// 「继续播放」is at most the latest unfinished episode, including a short play
-/// under 5 seconds. The card stays when the mini player is that same episode,
-/// so leaving the player does not keep an older one in the slot. 「未听完」hides
-/// finished; 「星」and「已听」stay on the chip bar. 在听／未听／主题 sit in「更多」.
-/// Extract badges and the extract design entry stay as they are.
+/// 资料库首页：单一浅色暖纸平面流。
+/// 隐藏未授权「书籍」区块与中段 iCloud 引导横幅；合并双搜索入口，撤掉顶栏播放胶囊。
 struct LibraryView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var books: BookStore
@@ -16,89 +12,48 @@ struct LibraryView: View {
     @State private var path = NavigationPath()
     @State private var continueToReveal: String?
     private static let shelfTop = "library.shelf.top"
-    @State private var picking = false
-    @State private var pickingBook = false
-    @State private var showExtractDesign = false
     @State private var showAbout = false
+    @State private var showLocalLibraryInfo = false
     @State private var filter: LibraryShelf.Chip = LibraryShelf.defaultChip
     @State private var searchText = ""
     @State private var searchPresented = false
+    @FocusState private var searchFieldFocused: Bool
     @State private var didInitialLoad = false
     @State private var wasInactiveOrBackground = false
     @State private var pendingPlayTask: Task<Void, Never>?
+    @State private var showDelayedLoading = false
+    @State private var continueCardVisible = true
     #if DEBUG
     @State private var handledSyntheticEpisodeLaunch = false
     #endif
 
     var body: some View {
         NavigationStack(path: $path) {
-            Group {
-                if !library.hasCloudFolder && library.episodes.isEmpty && books.editions.isEmpty {
-                    prompt(
-                        title: "选择资料库",
-                        systemImage: "folder",
-                        detail: "在 iCloud 云盘里选中「中文播客私人库」。只需选一次。分享进来的链接和完整生成的节目都在这个文件夹里。"
-                    )
-                } else if library.episodes.isEmpty && library.inbox.isEmpty && books.editions.isEmpty {
-                    prompt(
-                        title: "还没有节目",
-                        systemImage: "music.note.list",
-                        detail: "从 Safari、YouTube 或播客 App 分享链接到「声间」。Mac 转换完成后，下拉即可看到。试听不会出现在这里。"
-                    )
-                } else {
-                    ScrollViewReader { scroll in
-                        list.task(id: continueToReveal) {
-                            guard let id = continueToReveal else { return }
-                            continueToReveal = nil
-                            guard showsContinueSection, winningBookContinueMark == nil,
-                                  continueSectionRows.first?.id == id else { return }
-                            scroll.scrollTo(Self.shelfTop, anchor: .top)
-                        }
+            ZStack(alignment: .bottom) {
+                WarmPaperColor.bgPaper
+                    .ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    topHeader
+                    if searchPresented {
+                        inlineSearchBar
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                     }
+                    contentBody
+                }
+
+                if shouldShowFloatingMiniBar, let episode = miniEpisode {
+                    MiniPlayerBar(
+                        episode: episode,
+                        isPlaying: player.isCurrent(episode) && player.isPlaying,
+                        onToggle: { toggleMini(episode) }
+                    )
+                    .padding(.horizontal, WarmPaperLayout.pageMargin)
+                    .padding(.bottom, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .navigationTitle("资料库")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        searchPresented = true
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                    }
-                    .accessibilityLabel("搜索")
-                    .accessibilityIdentifier("library.search")
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !searchPresented, !player.fullPlayerOpen, let episode = miniEpisode {
-                        MiniPlayerBar(episode: episode, isPlaying: player.isPlaying,
-                                      onToggle: { toggleMini(episode) })
-                    }
-                    Menu {
-                        Button("导入书包（离线目录）") { pickingBook = true; picking = true }
-                            .disabled(books.importing)
-                        Button {
-                            Task { @MainActor in
-                                showExtractDesign = true
-                            }
-                        } label: {
-                            Label("收藏≠拥有 · 设计", systemImage: "doc.plaintext")
-                        }
-                        Button(library.hasCloudFolder ? "重新选择资料库" : "选择资料库") {
-                            picking = true
-                        }
-                        Button("关于") { showAbout = true }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .accessibilityLabel("更多")
-                }
-            }
-            .searchable(
-                text: $searchText,
-                isPresented: $searchPresented,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "标题、节目、嘉宾"
-            )
+            .toolbar(.hidden, for: .navigationBar)
             .onAppear {
                 guard !didInitialLoad else { return }
                 didInitialLoad = true
@@ -119,6 +74,16 @@ struct LibraryView: View {
                 }
                 extracts.reloadAll(episodes: library.episodes)
                 sanitizeFilter()
+            }
+            .task(id: library.hasLoadedOnce) {
+                if library.hasLoadedOnce {
+                    showDelayedLoading = false
+                } else {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    if !Task.isCancelled && !library.hasLoadedOnce {
+                        showDelayedLoading = true
+                    }
+                }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
@@ -149,20 +114,6 @@ struct LibraryView: View {
                     extracts.reloadAll(episodes: library.episodes)
                 }
             }
-            .fileImporter(isPresented: $picking, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first {
-                        if pickingBook { Task { await books.importPackage(url) } }
-                        else { library.adopt(url) }
-                    }
-                    pickingBook = false
-                case .failure(let error):
-                    if (error as? CocoaError)?.code == .userCancelled { return }
-                    library.message = "没有选中资料库文件夹。"
-                }
-            }
-            .navigationDestination(for: BookRoute.self) { route in BookDetailView(route: route) }
             .navigationDestination(for: Episode.self) { episode in
                 PlayerView(episode: episode, player: player) {
                     continueToReveal = episode.id
@@ -193,8 +144,10 @@ struct LibraryView: View {
                 }
             }
             #endif
-            .navigationDestination(isPresented: $showExtractDesign) {
-                ExtractDesignView()
+            .alert("本机库说明", isPresented: $showLocalLibraryInfo) {
+                Button("知道了", role: .cancel) {}
+            } message: {
+                Text("当前仅展示已拷入本机的节目副本，暂不支持在手机端直接拉取云端新集。")
             }
             .sheet(isPresented: $showAbout) {
                 NavigationStack {
@@ -205,97 +158,217 @@ struct LibraryView: View {
                             }
                         }
                 }
+                .preferredColorScheme(.light)
             }
         }
     }
 
-    private var list: some View {
-        let winningBookMark = showsContinueSection ? winningBookContinueMark : nil
-        return List {
-            Section {
-                chipBar
-                    .id(Self.shelfTop)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-                    .listRowBackground(Color.clear)
-            }
-            if showsContinueSection, let mark = winningBookMark {
-                Section("继续播放") {
-                    NavigationLink(value: BookRoute(bookID: mark.reference.bookID, revision: mark.reference.packageRevision, chapterID: mark.reference.chapterID, play: true)) {
-                        VStack(alignment: .leading) { Text(mark.bookTitle); Text("\(mark.chapterTitle) · 上次 \(Int(mark.seconds)) 秒").font(.caption).foregroundStyle(.secondary) }
-                    }
-                    .swipeActions { Button("隐藏") { books.dismissContinue(mark) } }
+    // MARK: - 顶栏与搜索
+
+    private var topHeader: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text("资料库")
+                .font(WarmPaperFont.libraryTitle())
+                .foregroundStyle(WarmPaperColor.inkPrimary)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("library.title")
+
+            Spacer(minLength: 0)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    searchPresented = true
                 }
-            } else if showsContinueSection && !continueSectionRows.isEmpty {
+                searchFieldFocused = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 18, weight: .regular))
+                    .foregroundStyle(WarmPaperColor.inkPrimary)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("搜索")
+            .accessibilityIdentifier("library.search")
+
+            Menu {
+                Button("本机库说明") { showLocalLibraryInfo = true }
+                Button("关于") { showAbout = true }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(WarmPaperColor.inkPrimary)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("更多")
+        }
+        .padding(.horizontal, WarmPaperLayout.pageMargin)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+    }
+
+    private var inlineSearchBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15))
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                TextField("标题、节目、嘉宾", text: $searchText)
+                    .font(.system(size: 15))
+                    .foregroundStyle(WarmPaperColor.inkPrimary)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .submitLabel(.search)
+                    .focused($searchFieldFocused)
+                    .accessibilityIdentifier("library.search.field")
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(WarmPaperColor.inkTertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除搜索")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            Button("取消") {
+                searchText = ""
+                searchFieldFocused = false
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    searchPresented = false
+                }
+            }
+            .font(.system(size: 15))
+            .foregroundStyle(WarmPaperColor.inkSecondary)
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, WarmPaperLayout.pageMargin)
+        .padding(.bottom, 10)
+    }
+
+    // MARK: - 主内容区
+
+    @ViewBuilder
+    private var contentBody: some View {
+        if !library.hasLoadedOnce && library.episodes.isEmpty {
+            if showDelayedLoading {
+                loadingPlaceholder
+            } else {
+                Spacer(minLength: 0)
+            }
+        } else {
+            ScrollViewReader { scroll in
+                scrollContent
+                    .task(id: continueToReveal) {
+                        guard let id = continueToReveal else { return }
+                        continueToReveal = nil
+                        guard showsContinueSection,
+                              continueSectionRows.first?.id == id else { return }
+                        scroll.scrollTo(Self.shelfTop, anchor: .top)
+                    }
+            }
+        }
+    }
+
+    private var loadingPlaceholder: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("正在整理本机库…")
+                    .font(.system(size: 14))
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 28)
+
+                ForEach(0..<3, id: \.self) { _ in
+                    HStack(spacing: 14) {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(WarmPaperColor.bgPlaceholder)
+                            .frame(width: 56, height: 56)
+                        VStack(alignment: .leading, spacing: 8) {
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(WarmPaperColor.bgPlaceholder)
+                                .frame(width: 90, height: 12)
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(WarmPaperColor.bgPlaceholder)
+                                .frame(maxWidth: .infinity, minHeight: 16, maxHeight: 16)
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(WarmPaperColor.bgPlaceholder)
+                                .frame(width: 140, height: 12)
+                        }
+                    }
+                    .padding(.horizontal, WarmPaperLayout.pageMargin)
+                }
+            }
+        }
+    }
+
+    private var scrollContent: some View {
+        // List (not ScrollView+LazyVStack) so trailing swipeActions still work
+        // for 星标, while the destacked paper look is kept via plain style.
+        List {
+            filterBar
+                .id(Self.shelfTop)
+                .padding(.top, 4)
+                .modifier(WarmPaperListRow())
+
+            if showsContinueSection && !continueSectionRows.isEmpty {
                 ContinueListeningSection(
                     rows: continueSectionRows,
                     onPlay: playFromLibrary,
                     onDismiss: { library.dismissContinue($0.id) }
                 )
+                .padding(.horizontal, WarmPaperLayout.pageMargin)
+                .padding(.top, 18)
+                .onAppear { continueCardVisible = true }
+                .onDisappear { continueCardVisible = false }
+                .modifier(WarmPaperListRow())
             }
-            if library.readingLocalCopyOnly {
-                Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("现在只显示连 Mac 时拷进来的本机副本。Mac 发布到 iCloud 的新节目要选好资料库才会自动出现。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Button("在 iCloud 云盘里选择「中文播客私人库」") { picking = true }
-                            .font(.footnote)
-                    }
-                    .padding(.vertical, 2)
-                }
-            }
+
             if let message = library.message, !message.isEmpty {
-                Section {
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+                Text(message)
+                    .font(.system(size: 13))
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .padding(.horizontal, WarmPaperLayout.pageMargin)
+                    .padding(.top, 14)
+                    .modifier(WarmPaperListRow())
             }
-            if let banner = extracts.banner, !banner.isEmpty {
-                Section {
-                    Text(banner)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            if let error = books.errorText { Section { Text(error).font(.footnote).foregroundStyle(.secondary) } }
+
             if !library.inbox.isEmpty && filter == LibraryShelf.defaultChip && searchText.isEmpty {
-                Section("收件箱") {
-                    ForEach(library.inbox) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.label)
-                                .font(.body)
-                            Text(item.line)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
+                inboxSection
+                    .padding(.top, 22)
+                    .modifier(WarmPaperListRow())
             }
-            if !visibleBooks.isEmpty {
-                Section("书籍") {
-                    ForEach(visibleBooks) { edition in
-                        NavigationLink(value: BookRoute(bookID: edition.manifest.bookId, revision: edition.manifest.packageRevision)) {
-                            VStack(alignment: .leading) {
-                                Text(edition.manifest.title)
-                                Text(books.heard(edition) ? "当前章轨已听 · 非整本完整性认证" : "\(edition.manifest.chapters.count) 章 · 独立译本与朗读稿")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            Section {
-                if visibleEpisodes.isEmpty {
-                    emptyFilterRow
-                } else {
-                    episodeRows
-                }
-            } header: {
+
+            if visibleEpisodes.isEmpty {
+                emptyFilterView
+                    .modifier(WarmPaperListRow())
+            } else {
                 Text(sectionHeader)
+                    .font(WarmPaperFont.sectionHeader())
+                    .foregroundStyle(WarmPaperColor.inkPrimary)
+                    .padding(.horizontal, WarmPaperLayout.pageMargin)
+                    .padding(.top, 26)
+                    .padding(.bottom, 10)
+                    .modifier(WarmPaperListRow())
+
+                episodeList
             }
+
+            localCopyFooter
+                .padding(.bottom, shouldShowFloatingMiniBar ? 84 : 28)
+                .modifier(WarmPaperListRow())
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(WarmPaperColor.bgPaper)
+        .environment(\.defaultMinListRowHeight, 0)
         .refreshable {
             library.reload()
             extracts.reloadAll(episodes: library.episodes)
@@ -303,97 +376,281 @@ struct LibraryView: View {
         }
     }
 
-    private var chipBar: some View {
+    // MARK: - 筛选条（字 + 下划线）
+
+    private var filterBar: some View {
         let rail = shelfRail
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+        return VStack(spacing: 0) {
+            HStack(spacing: 24) {
                 ForEach(rail.resident) { chip in
-                    chipButton(chip)
+                    let isSelected = filter == chip
+                    Button {
+                        filter = chip
+                    } label: {
+                        VStack(spacing: 8) {
+                            Text(chip.label)
+                                .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
+                            Rectangle()
+                                .fill(isSelected ? WarmPaperColor.inkPrimary : Color.clear)
+                                .frame(width: 20, height: 2)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
-                moreMenu(rail.more)
+                Spacer(minLength: 0)
             }
-            .padding(.vertical, 2)
+            .padding(.horizontal, WarmPaperLayout.pageMargin)
+
+            Rectangle()
+                .fill(WarmPaperColor.lineHairline)
+                .frame(height: 0.5)
         }
     }
 
-    private func chipButton(_ chip: LibraryShelf.Chip) -> some View {
-        Button {
-            filter = chip
-        } label: {
-            chipLabel(chip.label, on: filter == chip)
-        }
-        .buttonStyle(.plain)
-    }
+    // MARK: - 节目列表（去盒化直落暖纸）
 
-    /// Existing filter popover. Not a tab, not Discover.
-    private func moreMenu(_ chips: [LibraryShelf.Chip]) -> some View {
-        let on = chips.contains(filter)
-        let lead = chips.filter { !isShowChip($0) }
-        let shows = chips.filter { isShowChip($0) }
-        return Menu {
-            ForEach(lead) { chip in
-                moreItem(chip)
-            }
-            if !shows.isEmpty {
-                Divider()
-                ForEach(shows) { chip in
-                    moreItem(chip)
-                }
-            }
-        } label: {
-            chipLabel(LibraryShelf.moreLabel, on: on)
-        }
-        .accessibilityLabel("更多筛选")
-    }
-
-    private func moreItem(_ chip: LibraryShelf.Chip) -> some View {
-        Button {
-            filter = chip
-        } label: {
-            if filter == chip {
-                Label(chip.label, systemImage: "checkmark")
-            } else {
-                Text(chip.label)
-            }
-        }
-    }
-
-    private func chipLabel(_ title: String, on: Bool) -> some View {
-        Text(title)
-            .font(.subheadline.weight(on ? .semibold : .regular))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(on ? Color.primary.opacity(0.9) : Color.secondary.opacity(0.12), in: Capsule())
-            .foregroundStyle(on ? Color(.systemBackground) : Color.primary)
-    }
-
-    private func isShowChip(_ chip: LibraryShelf.Chip) -> Bool {
-        if case .show = chip { return true }
-        return false
-    }
-
-    private var episodeRows: some View {
+    private var episodeList: some View {
         var density = 0
         return ForEach(visibleEpisodes) { episode in
             let badge = episode.pendingTranscript == nil ? extracts.badge(for: episode.mediaKey, densityUsed: &density) : nil
-            NavigationLink(value: episode) {
-                episodeRow(episode, badge: badge)
-            }
-            .accessibilityIdentifier("library.episode.\(episode.id)")
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                if episode.pendingTranscript == nil {
-                    Button {
-                        extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
-                    } label: {
-                        Label(
-                            extracts.isStarred(episode.id) ? "取消星标" : "星标",
-                            systemImage: extracts.isStarred(episode.id) ? "star.slash" : "star.fill"
-                        )
+            episodeRow(episode, badge: badge)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(WarmPaperColor.bgPaper)
+                .listRowSeparatorTint(WarmPaperColor.lineHairline)
+                .listRowSeparator(.visible, edges: .bottom)
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    if episode.pendingTranscript == nil {
+                        Button {
+                            extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
+                        } label: {
+                            Label(
+                                extracts.isStarred(episode.id) ? "取消星标" : "星标",
+                                systemImage: extracts.isStarred(episode.id) ? "star.slash" : "star.fill"
+                            )
+                        }
+                        .tint(.orange)
                     }
-                    .tint(.orange)
+                }
+        }
+    }
+
+    private func episodeRow(_ episode: Episode, badge: String?) -> some View {
+        let parts = EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show)
+        let isPlaying = player.isCurrent(episode) && player.isPlaying
+        let meta = rowMetaParts(episode, badge: badge)
+
+        return HStack(alignment: .center, spacing: 14) {
+            NavigationLink(value: episode) {
+                HStack(alignment: .top, spacing: 14) {
+                    WarmPaperArtwork(episode: episode, size: 56, cornerRadius: 10)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let show = parts.show {
+                            Text(show)
+                                .font(WarmPaperFont.listMeta())
+                                .foregroundStyle(WarmPaperColor.inkSecondary)
+                                .lineLimit(1)
+                        }
+
+                        Text(parts.title)
+                            .font(WarmPaperFont.listTitle())
+                            .foregroundStyle(WarmPaperColor.inkPrimary)
+                            .lineSpacing(3)
+                            .lineLimit(LibraryShelf.titleLineLimit)
+                            .multilineTextAlignment(.leading)
+
+                        if !meta.segments.isEmpty {
+                            metaLineView(meta)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("library.episode.\(episode.id)")
+
+            Button {
+                playFromLibrary(episode)
+            } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isPlaying ? WarmPaperColor.accentPrimary : WarmPaperColor.inkSecondary)
+                    .frame(width: 30, height: 30)
+                    .overlay(
+                        Circle()
+                            .stroke(isPlaying ? WarmPaperColor.accentPrimary.opacity(0.45) : WarmPaperColor.lineHairline, lineWidth: 1)
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPlaying ? "暂停 \(parts.title)" : "播放 \(parts.title)")
+        }
+        .padding(.horizontal, WarmPaperLayout.pageMargin)
+        .padding(.vertical, 14)
+        .contextMenu {
+            if episode.pendingTranscript == nil {
+                Button {
+                    extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
+                } label: {
+                    Label(
+                        extracts.isStarred(episode.id) ? "取消星标" : "星标",
+                        systemImage: extracts.isStarred(episode.id) ? "star.slash" : "star"
+                    )
                 }
             }
         }
+    }
+
+    private struct RowMeta {
+        let primaryEmphasized: String?
+        let segments: [String]
+    }
+
+    private func rowMetaParts(_ episode: Episode, badge: String?) -> RowMeta {
+        if let unavailable = episode.unavailableReason {
+            return RowMeta(primaryEmphasized: nil, segments: [unavailable.rawValue])
+        }
+        if episode.downloading {
+            return RowMeta(primaryEmphasized: nil, segments: ["正在从 iCloud 下载"])
+        }
+
+        var emphasized: String?
+        var segments: [String] = []
+
+        if library.isInProgress(episode.id), let duration = episode.durationSec, duration > 1 {
+            let rem = EpisodeDisplayFormatter.formattedRemaining(
+                seconds: library.resumeSeconds(for: episode),
+                duration: duration
+            ) ?? ContinueListening.remainingLabel(seconds: library.resumeSeconds(for: episode), duration: duration)
+            emphasized = "在听 · \(rem)"
+        } else if let dur = EpisodeDisplayFormatter.formattedDuration(episode.durationSec) {
+            segments.append(dur)
+        } else if !episode.durationLabel.isEmpty && episode.durationLabel != "时长未知" {
+            segments.append(episode.durationLabel)
+        }
+
+        if let badge, !badge.isEmpty {
+            let formattedBadge = badge.replacingOccurrences(of: "要点", with: " 要点")
+                .replacingOccurrences(of: "  ", with: " ")
+            segments.append(formattedBadge)
+        }
+
+        if episode.pendingTranscript != nil {
+            let contentStatus = EpisodeContentStatus.resolve(episode: episode)
+            if let statusLabel = contentStatus.listBadgeLabel {
+                segments.append(statusLabel)
+            }
+        }
+
+        var allSegments: [String] = []
+        if let emphasized { allSegments.append(emphasized) }
+        allSegments.append(contentsOf: segments)
+        return RowMeta(primaryEmphasized: emphasized, segments: allSegments)
+    }
+
+    private func metaLineView(_ meta: RowMeta) -> some View {
+        HStack(spacing: 4) {
+            if let emphasized = meta.primaryEmphasized {
+                Text(emphasized)
+                    .foregroundStyle(WarmPaperColor.accentPrimary)
+                let tail = Array(meta.segments.dropFirst())
+                if !tail.isEmpty {
+                    Text("· \(tail.joined(separator: " · "))")
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
+                }
+            } else {
+                Text(meta.segments.joined(separator: " · "))
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+            }
+        }
+        .font(WarmPaperFont.listMeta().monospacedDigit())
+        .lineLimit(1)
+    }
+
+    // MARK: - 收件箱 & 页脚 & 空状态
+
+    private var inboxSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("收件箱")
+                .font(WarmPaperFont.sectionHeader())
+                .foregroundStyle(WarmPaperColor.inkPrimary)
+            ForEach(library.inbox) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.label)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(WarmPaperColor.inkPrimary)
+                    Text(item.line)
+                        .font(.system(size: 13))
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .padding(.horizontal, WarmPaperLayout.pageMargin)
+    }
+
+    private var localCopyFooter: some View {
+        Text("当前浏览本机副本 · 新节目随下次同步更新")
+            .font(.system(size: 12))
+            .foregroundStyle(WarmPaperColor.inkTertiary)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.horizontal, WarmPaperLayout.pageMargin)
+            .padding(.top, 28)
+            .padding(.bottom, 12)
+    }
+
+    private var emptyFilterView: some View {
+        let state = emptyFilterState
+        let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(spacing: 8) {
+            Text(state.message)
+                .font(.system(size: 15.5, weight: .medium))
+                .foregroundStyle(WarmPaperColor.inkPrimary)
+                .multilineTextAlignment(.center)
+
+            if let detail = state.detail {
+                Text(detail)
+                    .font(.system(size: 13))
+                    .foregroundStyle(WarmPaperColor.inkTertiary)
+                    .multilineTextAlignment(.center)
+            }
+
+            if isSearching {
+                Button("清除搜索") {
+                    searchText = ""
+                }
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(WarmPaperColor.accentPrimary)
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+            } else if let action = state.action, let label = state.actionLabel {
+                Button(label) {
+                    applyEmptyAction(action)
+                }
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(WarmPaperColor.accentPrimary)
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, WarmPaperLayout.pageMargin)
+        .padding(.top, isSearching ? 56 : 72)
+        .padding(.bottom, 24)
+    }
+
+    // MARK: - 逻辑与状态
+
+    private var shouldShowFloatingMiniBar: Bool {
+        guard !searchPresented, !player.fullPlayerOpen, miniEpisode != nil else { return false }
+        if !showsContinueSection || continueSectionRows.isEmpty {
+            return true
+        }
+        return !continueCardVisible
     }
 
     private var shelfRail: LibraryShelf.ChipRail {
@@ -441,23 +698,6 @@ struct LibraryView: View {
         )
     }
 
-    private var emptyFilterRow: some View {
-        let state = emptyFilterState
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(state.message)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-            if let action = state.action, let label = state.actionLabel {
-                Button(label) {
-                    applyEmptyAction(action)
-                }
-                .font(.footnote.weight(.semibold))
-                .buttonStyle(.borderless)
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
     private func applyEmptyAction(_ action: LibraryShelf.EmptyAction) {
         switch action {
         case .showArchive:
@@ -477,18 +717,6 @@ struct LibraryView: View {
                 filter = LibraryShelf.defaultChip
             }
         }
-    }
-
-    private var visibleBooks: [BookEdition] {
-        guard filter == LibraryShelf.defaultChip || filter == .all || filter == .finished else { return [] }
-        return books.selectedEditions.filter { e in
-            (searchText.isEmpty || e.manifest.title.localizedCaseInsensitiveContains(searchText)) && (filter == .all || (filter == .finished ? books.heard(e) : !books.heard(e)))
-        }
-    }
-    private var winningBookContinueMark: BookMark? {
-        guard let mark = books.continueMark else { return nil }
-        let podcastTouch = library.continueEntries(in: library.episodes).first?.touchedAt
-        return BookProgressPolicy.bookWins(bookTouch: mark.lastActuallyListenedAt, podcastTouch: podcastTouch) ? mark : nil
     }
 
     private var showsContinueSection: Bool {
@@ -517,9 +745,6 @@ struct LibraryView: View {
         }
     }
 
-    /// Mini-player transport can play or pause this episode. A download or open
-    /// error still shows the bar, but that bar is not usable control, so the
-    /// Continue card stays. This does not create a player.
     private var miniTransportUsable: Bool {
         guard let id = player.currentID, !id.isEmpty else { return false }
         if let error = player.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {
@@ -533,7 +758,6 @@ struct LibraryView: View {
         return current
     }
 
-    /// Continue pill uses ListenMark. If 「听这段」 left the playhead elsewhere, seek back.
     private func playFromLibrary(_ episode: Episode) {
         guard episode.unavailableReason == nil else { return }
         library.acknowledgeContinue(episode)
@@ -599,125 +823,13 @@ struct LibraryView: View {
             }
         }
     }
+}
 
-    /// Title is the identity. One secondary line. Listen-note gray（上次听到）stays
-    /// off the row; the player detail is one tap away and the list keeps its place.
-    /// Chips sit under the title so large Dynamic Type cannot crush it sideways.
-    private func episodeRow(_ episode: Episode, badge: String?) -> some View {
-        let marks = LibraryShelf.rowMarks(
-            listen: LibraryShelf.rowListenChip(
-                chip: filter,
-                finished: library.isFinished(episode.id),
-                inProgress: library.isInProgress(episode.id),
-                unplayed: library.isUnplayed(episode.id)
-            ),
-            starred: extracts.isStarred(episode.id),
-            extra: badge
-        )
-        let contentStatus = EpisodeContentStatus.resolve(episode: episode)
-        let appendedStatus = LibraryShelf.appendedStatusChip(
-            existingCount: marks.count,
-            statusLabel: contentStatus.listBadgeLabel
-        )
-        let secondary = rowSecondary(episode)
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(episode.title)
-                .font(.body)
-                .foregroundStyle(.primary)
-                .lineLimit(LibraryShelf.titleLineLimit)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if !secondary.isEmpty {
-                Text(secondary)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            if !marks.isEmpty || appendedStatus != nil {
-                HStack(spacing: 6) {
-                    ForEach(0..<marks.count, id: \.self) { index in
-                        rowMark(marks[index])
-                    }
-                    if let appendedStatus {
-                        listenBadge(appendedStatus, emphasized: false)
-                            .accessibilityIdentifier("library.episode.status.\(episode.id)")
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    private func rowSecondary(_ episode: Episode) -> String {
-        if let unavailable = episode.unavailableReason { return unavailable.rawValue }
-        let remaining: String?
-        if library.isInProgress(episode.id), let duration = episode.durationSec, duration > 1 {
-            remaining = ContinueListening.remainingLabel(
-                seconds: library.resumeSeconds(for: episode),
-                duration: duration
-            )
-        } else {
-            remaining = nil
-        }
-        return LibraryShelf.rowSecondary(
-            showName: episode.showName,
-            durationLabel: episode.durationLabel,
-            remainingLabel: remaining,
-            downloading: episode.downloading
-        )
-    }
-
-    @ViewBuilder
-    private func rowMark(_ mark: LibraryShelf.RowMark) -> some View {
-        switch mark {
-        case .star:
-            Image(systemName: "star.fill")
-                .font(.caption2)
-                .foregroundStyle(.yellow)
-        case .text(let title, let emphasized):
-            listenBadge(title, emphasized: emphasized)
-        }
-    }
-
-    private func listenBadge(_ title: String, emphasized: Bool) -> some View {
-        Text(title)
-            .font(.caption2)
-            .foregroundStyle(emphasized ? Color.accentColor : Color.secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-                (emphasized ? Color.accentColor : Color.primary).opacity(emphasized ? 0.15 : 0.08),
-                in: Capsule()
-            )
-    }
-
-    private func prompt(title: String, systemImage: String, detail: String) -> some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 40))
-                    .foregroundStyle(.secondary)
-                Text(title)
-                    .font(.title2)
-                Text(detail)
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                if let message = library.message {
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
-                Button("选择资料库") { picking = true }
-                    .buttonStyle(.borderedProminent)
-            }
-            .padding(24)
-            .frame(maxWidth: .infinity, minHeight: 360)
-        }
-        .refreshable {
-            library.reload()
-            extracts.reloadAll(episodes: library.episodes)
-        }
+private struct WarmPaperListRow: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .listRowInsets(EdgeInsets())
+            .listRowSeparator(.hidden)
+            .listRowBackground(WarmPaperColor.bgPaper)
     }
 }

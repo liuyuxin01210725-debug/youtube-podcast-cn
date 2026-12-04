@@ -52,40 +52,42 @@ enum ArtworkImage {
     static func generated(from title: String) -> UIImage {
         let size = CGSize(width: 600, height: 600)
         let renderer = UIGraphicsImageRenderer(size: size)
-        let parts = title.components(separatedBy: " · ")
-        let topic = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let show = parts.count > 1 ? parts.dropFirst().joined(separator: " · ") : "声间"
+        let parts = EpisodeDisplayFormatter.clean(title: title, explicitShow: nil)
+        let labelSource = (parts.show ?? parts.title).trimmingCharacters(in: .whitespacesAndNewlines)
+        let initial = labelSource.first.map { String($0).uppercased() } ?? "声"
+        let subLabel = parts.show ?? "声间"
         return renderer.image { _ in
-            color(for: title).setFill()
+            UIColor(red: 0xF2 / 255, green: 0xED / 255, blue: 0xE4 / 255, alpha: 1).setFill()
             UIBezierPath(rect: CGRect(origin: .zero, size: size)).fill()
-            let topicStyle = NSMutableParagraphStyle()
-            topicStyle.alignment = .center
-            let topicText = (topic?.isEmpty == false ? topic! : "声间") as NSString
-            let topicRect = CGRect(x: 48, y: 180, width: 504, height: 220)
-            topicText.draw(in: topicRect, withAttributes: [
-                .font: UIFont.systemFont(ofSize: 44, weight: .semibold),
-                .foregroundColor: UIColor.white,
-                .paragraphStyle: topicStyle,
+
+            let inkPrimary = UIColor(red: 0x1F / 255, green: 0x1D / 255, blue: 0x1A / 255, alpha: 0.78)
+            let inkSecondary = UIColor(red: 0x6E / 255, green: 0x68 / 255, blue: 0x60 / 255, alpha: 0.85)
+            let hairline = UIColor(red: 0xEA / 255, green: 0xE4 / 255, blue: 0xDA / 255, alpha: 1)
+
+            hairline.setStroke()
+            let insetRect = CGRect(x: 28, y: 28, width: 544, height: 544)
+            let borderPath = UIBezierPath(roundedRect: insetRect, cornerRadius: 24)
+            borderPath.lineWidth = 2
+            borderPath.stroke()
+
+            let initialStyle = NSMutableParagraphStyle()
+            initialStyle.alignment = .center
+            let serifDescriptor = UIFontDescriptor.preferredFontDescriptor(withTextStyle: .largeTitle).withDesign(.serif)
+            let initialFont = serifDescriptor.map { UIFont(descriptor: $0, size: 176) } ?? UIFont.systemFont(ofSize: 176, weight: .semibold)
+            (initial as NSString).draw(in: CGRect(x: 48, y: 155, width: 504, height: 220), withAttributes: [
+                .font: initialFont,
+                .foregroundColor: inkPrimary,
+                .paragraphStyle: initialStyle,
             ])
+
             let showStyle = NSMutableParagraphStyle()
             showStyle.alignment = .center
-            (show as NSString).draw(in: CGRect(x: 48, y: 420, width: 504, height: 80), withAttributes: [
-                .font: UIFont.systemFont(ofSize: 24, weight: .regular),
-                .foregroundColor: UIColor.white.withAlphaComponent(0.85),
+            showStyle.lineBreakMode = .byTruncatingTail
+            (subLabel as NSString).draw(in: CGRect(x: 56, y: 430, width: 488, height: 64), withAttributes: [
+                .font: UIFont.systemFont(ofSize: 30, weight: .medium),
+                .foregroundColor: inkSecondary,
                 .paragraphStyle: showStyle,
             ])
         }
-    }
-
-    private static func color(for title: String) -> UIColor {
-        var hash: UInt32 = 2166136261
-        for byte in title.utf8 {
-            hash ^= UInt32(byte)
-            hash &*= 16777619
-        }
-        let red = CGFloat(24 + (hash & 0x1F)) / 255
-        let green = CGFloat(36 + ((hash >> 5) & 0x2F)) / 255
-        let blue = CGFloat(48 + ((hash >> 10) & 0x37)) / 255
-        return UIColor(red: red, green: green, blue: blue, alpha: 1)
     }
 }

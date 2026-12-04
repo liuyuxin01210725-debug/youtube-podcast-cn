@@ -24,23 +24,25 @@ struct ListenAlongSection: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center) {
                 Text("听中笔记")
-                    .font(.headline)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(WarmPaperColor.inkPrimary)
                 Spacer(minLength: 0)
                 if listenAlongNotes.isReadOnly {
                     Text("只读")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
                 } else {
-                    Button("在此记下") {
-                        capturedPosition = player.current.isFinite ? max(0, player.current) : 0
+                    let currentSec = player.current.isFinite ? max(0, player.current) : 0
+                    Button("+ 记下此刻（\(listenClock(currentSec))）") {
+                        capturedPosition = currentSec
                         draftText = ""
                         saveFailed = false
                         isCapturing = true
                         captureFocused = true
                     }
-                    .font(.subheadline.weight(.medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(WarmPaperColor.accentPrimary)
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("player.listenAlong.capture")
                 }
             }
@@ -55,14 +57,8 @@ struct ListenAlongSection: View {
                 captureBox
             }
 
-            if episodeNotes.isEmpty {
-                if !isCapturing && !listenAlongNotes.isReadOnly {
-                    Text("点「在此记下」标记此刻位置。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
+            if !episodeNotes.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
                     ForEach(episodeNotes) { note in
                         noteRow(note)
                     }
@@ -101,20 +97,23 @@ struct ListenAlongSection: View {
             }
             // 复用标准 TextField，仅通过 iOS 系统键盘听写输入；不申请麦克风权限，不自建录音或云端 STT。
             TextField("记下此刻想法", text: $draftText)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
+                .font(.system(size: 15))
+                .foregroundStyle(WarmPaperColor.inkPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(WarmPaperColor.bgSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(WarmPaperColor.cardBorder, lineWidth: 0.75)
+                )
                 .submitLabel(.done)
                 .focused($captureFocused)
                 .onSubmit { saveCapture() }
-                .accessibilityHint("先点输入框，再用系统键盘的麦克风听写；语音处理遵循你的系统与键盘设置。")
                 .accessibilityIdentifier("player.listenAlong.editor")
-            Text("先点输入框，再用系统键盘的麦克风听写；语音处理遵循你的系统与键盘设置。")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("player.listenAlong.dictationHint")
         }
-        .padding(10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(12)
+        .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     @ViewBuilder
@@ -131,11 +130,11 @@ struct ListenAlongSection: View {
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(listenClock(note.positionSec))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .font(WarmPaperFont.timecode())
+                            .foregroundStyle(WarmPaperColor.accentPrimary)
                         Text(note.text)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
+                            .font(.system(size: 15))
+                            .foregroundStyle(WarmPaperColor.inkPrimary)
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -168,8 +167,7 @@ struct ListenAlongSection: View {
                 .padding(.leading, 12)
             }
         }
-        .padding(10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(.vertical, 6)
     }
 
     @ViewBuilder

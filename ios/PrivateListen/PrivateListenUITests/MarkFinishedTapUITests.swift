@@ -11,10 +11,12 @@ final class MarkFinishedTapUITests: XCTestCase {
         ProcessInfo.processInfo.environment["MARK_DONE_TEST_TITLE"] ?? "Anthropic 如何安全发布全球第一的大语言模型：将大脑与双手分离"
     }
     private var otherID: String {
-        ProcessInfo.processInfo.environment["MARK_DONE_OTHER_EPISODE_ID"] ?? "a0be0071c62146d287996da9318de10c"
+        // Prefer a list-row unfinished episode, not the continue-card one
+        // (Karol / a0be0071… sits on the bookmark and can stay off-screen in the LazyVStack).
+        ProcessInfo.processInfo.environment["MARK_DONE_OTHER_EPISODE_ID"] ?? "d1416ade981f443da65ef560ac8fb968"
     }
     private var otherNeedle: String {
-        ProcessInfo.processInfo.environment["MARK_DONE_OTHER_NEEDLE"] ?? "Karol Hausman"
+        ProcessInfo.processInfo.environment["MARK_DONE_OTHER_NEEDLE"] ?? "Sholto"
     }
 
     override func setUp() {
@@ -25,7 +27,7 @@ final class MarkFinishedTapUITests: XCTestCase {
     func testCancelConfirmLibrarySearchAndColdStart() {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 15), "隔离模拟器应打开资料库")
+        waitForLibraryRoot(in: app, timeout: 15, "隔离模拟器应打开资料库")
 
         revealFilterChips(in: app)
         tapChip("未听完", in: app)
@@ -57,7 +59,7 @@ final class MarkFinishedTapUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["player.markFinished.done"].exists)
 
         app.navigationBars["正在播放"].buttons.firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 8))
+        waitForLibraryRoot(in: app, timeout: 8)
         revealFilterChips(in: app)
         tapChip("未听完", in: app)
         XCTAssertTrue(visibleRow(testID, in: app).waitForExistence(timeout: 5), "取消后应仍在未听完")
@@ -90,13 +92,13 @@ final class MarkFinishedTapUITests: XCTestCase {
         if app.navigationBars["正在播放"].buttons.firstMatch.exists {
             app.navigationBars["正在播放"].buttons.firstMatch.tap()
         }
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 8))
+        waitForLibraryRoot(in: app, timeout: 8)
         revealFilterChips(in: app)
         tapChip("未听完", in: app)
         XCTAssertFalse(rowVisible(testID, in: app, scrolls: 8), "确认后应离开未听完")
         XCTAssertTrue(openFilterAndFind("已听", episodeID: testID, needle: needleForTestTitle(), in: app), "确认后应出现在已听")
 
-        let heardRow = app.buttons["library.episode.\(testID)"]
+        let heardRow = episodeRow(testID, in: app)
         XCTAssertTrue(heardRow.waitForExistence(timeout: 8))
         heardRow.tap()
         XCTAssertTrue(app.navigationBars["正在播放"].waitForExistence(timeout: 8))
@@ -114,14 +116,14 @@ final class MarkFinishedTapUITests: XCTestCase {
         if app.navigationBars["正在播放"].buttons.firstMatch.exists {
             app.navigationBars["正在播放"].buttons.firstMatch.tap()
         }
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 8))
+        waitForLibraryRoot(in: app, timeout: 8)
 
         // 搜索结果同样不得露出左滑「已听完」（放在确认之后，结果行本身在键盘上方可滑）
         closeSearch(in: app)
         revealFilterChips(in: app)
         tapChip("未听完", in: app)
         XCTAssertTrue(searchFor(otherNeedle, in: app))
-        let searchRow = app.buttons["library.episode.\(otherID)"]
+        let searchRow = episodeRow(otherID, in: app)
         XCTAssertTrue(searchRow.waitForExistence(timeout: 8), "搜索结果应出现对照集")
         assertTrailingDrawerHasStarWithoutMarkFinished(on: searchRow, in: app)
 
@@ -131,12 +133,12 @@ final class MarkFinishedTapUITests: XCTestCase {
     func testColdStartStillFinished() {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 15))
+        waitForLibraryRoot(in: app, timeout: 15)
         revealFilterChips(in: app)
         tapChip("未听完", in: app)
         XCTAssertFalse(rowVisible(testID, in: app, scrolls: 8), "冷启动后测试集不得回到未听完")
         XCTAssertTrue(openFilterAndFind("已听", episodeID: testID, needle: needleForTestTitle(), in: app), "冷启动后应仍在已听")
-        let heardRow = app.buttons["library.episode.\(testID)"]
+        let heardRow = episodeRow(testID, in: app)
         XCTAssertTrue(heardRow.waitForExistence(timeout: 8))
         heardRow.tap()
         XCTAssertTrue(app.navigationBars["正在播放"].waitForExistence(timeout: 8))
@@ -182,7 +184,7 @@ final class MarkFinishedTapUITests: XCTestCase {
     }
 
     private func assertTrailingDrawerHasStarWithoutMarkFinished(on row: XCUIElement, in app: XCUIApplication) {
-        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5))
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.5))
         let end = row.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
         var starExists = false
         for attempt in 0..<3 {
@@ -210,7 +212,7 @@ final class MarkFinishedTapUITests: XCTestCase {
             }
         }
         if keyboard.exists {
-            // 搜索框常驻在「资料库」导航栏里，点导航栏会再次聚焦；空查询时「搜索」键是 Disabled。
+            // 搜索框不再常驻导航栏；空查询时「搜索」键可能 Disabled，改用下拉收起键盘。
             keyboard.swipeDown()
         }
         _ = keyboard.waitForExistence(timeout: 0.3)
@@ -254,22 +256,22 @@ final class MarkFinishedTapUITests: XCTestCase {
 
     private func visibleRow(_ episodeID: String, in app: XCUIApplication) -> XCUIElement {
         dismissKeyboardIfNeeded(in: app)
-        let row = app.buttons["library.episode.\(episodeID)"]
-        if isRowClearOfKeyboard(row, in: app) { return row }
+        let row = episodeRow(episodeID, in: app)
+        if isRowClearOfKeyboard(row, in: app) || row.exists { return row }
         for _ in 0..<8 {
             app.swipeUp()
-            if isRowClearOfKeyboard(row, in: app) { return row }
+            if isRowClearOfKeyboard(row, in: app) || row.exists { return row }
         }
         for _ in 0..<10 {
             app.swipeDown()
-            if isRowClearOfKeyboard(row, in: app) { return row }
+            if isRowClearOfKeyboard(row, in: app) || row.exists { return row }
         }
         return row
     }
 
     private func rowVisible(_ episodeID: String, in app: XCUIApplication, scrolls: Int) -> Bool {
         dismissKeyboardIfNeeded(in: app)
-        let row = app.buttons["library.episode.\(episodeID)"]
+        let row = episodeRow(episodeID, in: app)
         if isRowClearOfKeyboard(row, in: app) { return true }
         for _ in 0..<scrolls {
             app.swipeUp()
@@ -285,21 +287,15 @@ final class MarkFinishedTapUITests: XCTestCase {
     private func openFilterAndFind(_ filter: String, episodeID: String, needle: String, in app: XCUIApplication) -> Bool {
         revealFilterChips(in: app)
         tapChip(filter, in: app)
-        return searchFor(needle, in: app) && app.buttons["library.episode.\(episodeID)"].waitForExistence(timeout: 6)
+        return searchFor(needle, in: app) && episodeRow(episodeID, in: app).waitForExistence(timeout: 6)
     }
 
     private func searchFor(_ needle: String, in app: XCUIApplication) -> Bool {
-        let field = app.searchFields.firstMatch
-        if !field.exists {
-            let searchButton = app.buttons["library.search"]
-            guard searchButton.waitForExistence(timeout: 5), searchButton.isHittable else { return false }
-            searchButton.tap()
-        }
-        let focused = app.searchFields.firstMatch
-        guard focused.waitForExistence(timeout: 5) else { return false }
-        focused.tap()
-        clearSearchField(focused)
-        focused.typeText(needle)
+        let field = revealLibrarySearchField(in: app)
+        guard field.waitForExistence(timeout: 5) else { return false }
+        field.tap()
+        clearSearchField(field)
+        field.typeText(needle)
         // 有查询时键盘「搜索」键可点，用来收起键盘，避免挡住结果行的星标抽屉。
         for label in ["搜索", "Search"] {
             let key = app.keyboards.buttons[label]
@@ -326,7 +322,7 @@ final class MarkFinishedTapUITests: XCTestCase {
     }
 
     private func searchFieldIsIdle(in app: XCUIApplication) -> Bool {
-        let field = app.searchFields.firstMatch
+        let field = librarySearchField(in: app)
         guard field.exists else { return true }
         let value = (field.value as? String) ?? ""
         let placeholder = field.placeholderValue ?? "标题、节目、嘉宾"
@@ -334,7 +330,7 @@ final class MarkFinishedTapUITests: XCTestCase {
     }
 
     private func closeSearch(in app: XCUIApplication) {
-        let field = app.searchFields.firstMatch
+        let field = librarySearchField(in: app)
         if field.exists {
             let value = (field.value as? String) ?? ""
             let placeholder = field.placeholderValue ?? ""

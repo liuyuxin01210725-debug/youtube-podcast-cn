@@ -34,6 +34,8 @@ struct PrivateListenApp: App {
                 .environmentObject(pointStars)
                 .environmentObject(listenNotes)
                 .environmentObject(listenAlongNotes)
+                .preferredColorScheme(.light)
+                .tint(WarmPaperColor.accentPrimary)
                 .task {
                     #if DEBUG
                     guard !DebugSyntheticEpisodeRoute.requested(), !DebugBilingualFixtureRoute.requested(), !DebugListenPicksFixtureRoute.requested() else { return }

@@ -1,6 +1,56 @@
 import XCTest
 
 extension XCTestCase {
+    /// The warm-paper library keeps a custom in-content title and hides the
+    /// system navigation bar, so tests must accept either the old bar or the
+    /// visible 资料库 heading.
+    @MainActor
+    @discardableResult
+    func waitForLibraryRoot(
+        in app: XCUIApplication,
+        timeout: TimeInterval = 15,
+        _ message: String = "资料库首页应出现",
+        file: StaticString = #file,
+        line: UInt = #line
+    ) -> Bool {
+        let nav = app.navigationBars["资料库"]
+        let title = app.descendants(matching: .any)["library.title"]
+        let heading = app.staticTexts["资料库"]
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if nav.exists || title.exists || heading.exists {
+                return true
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertTrue(nav.exists || title.exists || heading.exists, message, file: file, line: line)
+        return nav.exists || title.exists || heading.exists
+    }
+
+    @MainActor
+    func librarySearchField(in app: XCUIApplication) -> XCUIElement {
+        let identified = app.textFields["library.search.field"]
+        if identified.exists { return identified }
+        let searchFields = app.searchFields.firstMatch
+        if searchFields.exists { return searchFields }
+        return identified
+    }
+
+    @MainActor
+    @discardableResult
+    func revealLibrarySearchField(in app: XCUIApplication, timeout: TimeInterval = 5) -> XCUIElement {
+        var field = librarySearchField(in: app)
+        if !field.exists {
+            let searchButton = app.buttons["library.search"]
+            if searchButton.waitForExistence(timeout: timeout), searchButton.isHittable {
+                searchButton.tap()
+            }
+            field = librarySearchField(in: app)
+        }
+        return field
+    }
+
+
     /// Open one library episode for read-only observation.
     ///
     /// Covers the four real combinations used in production: the episode may be

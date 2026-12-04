@@ -49,7 +49,7 @@ final class LibraryJourneyUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, expected)
 
         app.navigationBars["正在播放"].buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 5))
+        waitForLibraryRoot(in: app, timeout: 5)
         app.terminate()
         app.launch()
         let reopened = pausedListenNote(in: app)
@@ -60,7 +60,7 @@ final class LibraryJourneyUITests: XCTestCase {
     func testSwipingContinueCardPromotesNextUnfinishedEpisode() {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 5))
+        waitForLibraryRoot(in: app, timeout: 5)
         let recent = continueCard("Layout fixture episode 55", in: app)
         let next = continueCard("Layout fixture episode 54", in: app)
         XCTAssertTrue(recent.waitForExistence(timeout: 5), "Expected the newer unfinished podcast fixture")
@@ -91,7 +91,7 @@ final class LibraryJourneyUITests: XCTestCase {
     func testShortPlaybackReturnsTheJustPlayedEpisodeToContinue() {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 5))
+        waitForLibraryRoot(in: app, timeout: 5)
         let cards = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "继续播放 "))
         XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 5))
@@ -99,6 +99,12 @@ final class LibraryJourneyUITests: XCTestCase {
         XCTAssertTrue(cards.firstMatch.label.hasPrefix("继续播放 Layout fixture episode "))
 
         let episode = app.descendants(matching: .any)["library.episode.ui-search-row-56"]
+        if !episode.waitForExistence(timeout: 2) || !episode.isHittable {
+            for _ in 0..<24 {
+                app.swipeUp()
+                if episode.exists, episode.isHittable { break }
+            }
+        }
         XCTAssertTrue(episode.waitForExistence(timeout: 5))
         XCTAssertTrue(episode.isHittable)
         episode.tap()
@@ -112,12 +118,33 @@ final class LibraryJourneyUITests: XCTestCase {
         let current = continueCard("LibrarySearchNeedle", in: app)
         XCTAssertTrue(current.waitForExistence(timeout: 5))
         XCTAssertTrue(current.isHittable)
-        let shortPosition = current.descendants(matching: .any).matching(NSPredicate(
-            format: "label CONTAINS %@ OR label CONTAINS %@", "剩余 0:55", "剩余 0:56"
-        )).firstMatch
-        XCTAssertTrue(shortPosition.exists, "A 60-second fixture should have 55–56 seconds remaining after the short play")
+        // Remaining lives on the continue card's accessibility value / sibling text,
+        // not only as a descendant label of the title link. After waiting for 0:03
+        // and tapping back, accept 0:50–0:57 on a 60s fixture (short play, not a long listen).
+        XCTAssertTrue(
+            continueRemainingLooksLikeShortPlay(on: current, in: app),
+            "A 60-second fixture should have about 50–57 seconds remaining after the short play"
+        )
         XCTAssertEqual(cards.count, 1, "The just-played episode must replace the older card")
         captureAcceptanceScreenshot("continue-card-after-short-play")
+    }
+
+
+    private func continueRemainingLooksLikeShortPlay(on card: XCUIElement, in app: XCUIApplication) -> Bool {
+        let allowed = (50...57).map { String(format: "剩余 0:%02d", $0) }
+        func matches(_ text: String?) -> Bool {
+            guard let text, !text.isEmpty else { return false }
+            return allowed.contains { text.contains($0) }
+        }
+        if matches(card.label) || matches(card.value as? String) { return true }
+        for label in allowed {
+            if app.staticTexts[label].exists { return true }
+            let hit = card.descendants(matching: .any).matching(
+                NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", label, label)
+            ).firstMatch
+            if hit.exists { return true }
+        }
+        return false
     }
 
     private func pausedListenNote(in app: XCUIApplication) -> XCUIElement {

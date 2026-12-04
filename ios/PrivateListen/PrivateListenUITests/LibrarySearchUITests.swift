@@ -76,7 +76,7 @@ final class LibrarySearchUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-OpenSyntheticEpisode", "ui-search-row-56"]
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 5))
+        waitForLibraryRoot(in: app, timeout: 5)
         XCTAssertTrue(app.descendants(matching: .any)[needleID].waitForExistence(timeout: 5))
         let navigated = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == true"), object: app.navigationBars["正在播放"]
@@ -86,7 +86,7 @@ final class LibrarySearchUITests: XCTestCase {
     }
 
     private func searchField(in app: XCUIApplication) -> XCUIElement {
-        let field = app.searchFields.firstMatch
+        let field = revealLibrarySearchField(in: app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertTrue(field.isHittable)
         return field

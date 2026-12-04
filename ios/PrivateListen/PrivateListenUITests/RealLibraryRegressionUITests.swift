@@ -13,7 +13,7 @@ final class RealLibraryRegressionUITests: XCTestCase {
     func testSearchFieldFocusOnRealLibrary() {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
+        waitForLibraryRoot(in: app, timeout: 10)
         captureAcceptanceScreenshot("real-lib-before-search")
         let field = searchField(in: app)
         assertDisjoint(field, fromEpisodeRowsIn: app)
@@ -22,7 +22,7 @@ final class RealLibraryRegressionUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
+        waitForLibraryRoot(in: app, timeout: 10)
         let searchButton = app.buttons["library.search"]
         XCTAssertTrue(searchButton.waitForExistence(timeout: 5))
         XCTAssertTrue(searchButton.isHittable)
@@ -34,7 +34,7 @@ final class RealLibraryRegressionUITests: XCTestCase {
     func testLongListenNoteAppendsScrollsAndPersists() throws {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
+        waitForLibraryRoot(in: app, timeout: 10)
         openLibraryEpisodeForReadOnlyObservation(RealLibraryIDs.longNoteEpisodeID, in: app)
         let editor = revealAndRequireListenNoteEditor(in: app)
         captureAcceptanceScreenshot("real-lib-listen-note-opened")
@@ -65,10 +65,10 @@ final class RealLibraryRegressionUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, expected, "Inner scroll must not change the note")
 
         app.navigationBars["正在播放"].buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 5))
+        waitForLibraryRoot(in: app, timeout: 5)
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
+        waitForLibraryRoot(in: app, timeout: 10)
         openLibraryEpisodeForReadOnlyObservation(RealLibraryIDs.longNoteEpisodeID, in: app)
         let reopened = revealAndRequireListenNoteEditor(in: app)
         captureAcceptanceScreenshot("real-lib-listen-note-reopened")
@@ -78,7 +78,7 @@ final class RealLibraryRegressionUITests: XCTestCase {
     func testShortPlaybackReturnsJustPlayedToContinue() {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
+        waitForLibraryRoot(in: app, timeout: 10)
         XCTAssertFalse(RealLibraryIDs.unfinishedEpisodeID.isEmpty, "Need an unfinished real-library episode")
         openUnfinishedEpisodeFromContinueOrShelf(in: app)
         let player = app.navigationBars["正在播放"]
@@ -89,7 +89,7 @@ final class RealLibraryRegressionUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(4))
         XCTAssertTrue(app.buttons["暂停"].exists, "Short play must keep playing for a few seconds")
         player.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 5))
+        waitForLibraryRoot(in: app, timeout: 5)
         let current = continueCard(RealLibraryIDs.unfinishedTitle, in: app)
         XCTAssertTrue(current.waitForExistence(timeout: 8), "Continue must show the just-played episode")
         XCTAssertTrue(current.isHittable)
@@ -97,7 +97,7 @@ final class RealLibraryRegressionUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
+        waitForLibraryRoot(in: app, timeout: 10)
         let restored = continueCard(RealLibraryIDs.unfinishedTitle, in: app)
         XCTAssertTrue(restored.waitForExistence(timeout: 8), "Continue must still show the just-played episode after relaunch")
         XCTAssertTrue(restored.isHittable)
@@ -107,7 +107,7 @@ final class RealLibraryRegressionUITests: XCTestCase {
     func testSwipingContinueCardKeepsUnfinishedProgress() {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
+        waitForLibraryRoot(in: app, timeout: 10)
         var card = continueCard(RealLibraryIDs.unfinishedTitle, in: app)
         if !card.waitForExistence(timeout: 5) {
             // Establish the card only if this test runs alone. Do not open the episode again after the swipe.
@@ -118,7 +118,7 @@ final class RealLibraryRegressionUITests: XCTestCase {
             _ = app.buttons["暂停"].waitForExistence(timeout: 8)
             RunLoop.current.run(until: Date().addingTimeInterval(4))
             player.buttons.element(boundBy: 0).tap()
-            XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 5))
+            waitForLibraryRoot(in: app, timeout: 5)
             card = continueCard(RealLibraryIDs.unfinishedTitle, in: app)
         }
         XCTAssertTrue(card.waitForExistence(timeout: 8), "Continue card should show the unfinished episode")
@@ -141,7 +141,7 @@ final class RealLibraryRegressionUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 10))
+        waitForLibraryRoot(in: app, timeout: 10)
         XCTAssertFalse(continueCard(RealLibraryIDs.unfinishedTitle, in: app).waitForExistence(timeout: 3), "The dismissed card must stay off Continue after relaunch")
         XCTAssertTrue(unfinishedRowVisible(in: app), "Unfinished progress must survive relaunch without reopening the episode")
         XCTAssertEqual(episodeRow(RealLibraryIDs.unfinishedEpisodeID, in: app).images["star.fill"].exists, starredBefore, "Star must survive relaunch")

@@ -20,7 +20,7 @@ enum LibraryShelf {
     /// Cold start. Same set as the old「全部」chip: unfinished ∪ in progress.
     static let defaultChip = Chip.all
     static let unfinishedLabel = "未听完"
-    static let starLabel = "星"
+    static let starLabel = "星标"
     static let archiveLabel = "已听"
     static let moreLabel = "更多"
     /// Default-row title wraps, but never collapses to a forced single line.
@@ -93,12 +93,13 @@ enum LibraryShelf {
 
     struct EmptyState: Equatable {
         var message: String
+        var detail: String? = nil
         var action: EmptyAction?
 
         var actionLabel: String? {
             switch action {
-            case .showArchive: return LibraryShelf.archiveLabel
-            case .showUnfinished: return LibraryShelf.unfinishedLabel
+            case .showArchive: return "去看看已听"
+            case .showUnfinished: return "去看看未听完"
             case nil: return nil
             }
         }
@@ -182,18 +183,45 @@ enum LibraryShelf {
     }
 
     static func emptyState(chip: Chip, query: String, hasFinished: Bool) -> EmptyState {
-        if !trimmed(query).isEmpty {
-            return EmptyState(message: "没有匹配的节目。", action: nil)
+        let q = trimmed(query)
+        if !q.isEmpty {
+            return EmptyState(
+                message: "没有找到与「\(q)」相关的节目",
+                detail: "可以换个节目名、嘉宾名或更短的词试试",
+                action: nil
+            )
         }
         switch chip {
         case .all where hasFinished:
-            return EmptyState(message: "都听完了。", action: .showArchive)
-        case .finished:
-            return EmptyState(message: "还没有已听完的节目。", action: .showUnfinished)
+            return EmptyState(
+                message: "当前没有未听完的节目",
+                detail: "已听完的节目都收在「已听」里",
+                action: .showArchive
+            )
         case .all:
-            return EmptyState(message: "这个筛选下暂时没有节目。", action: nil)
+            return EmptyState(
+                message: "当前没有未听完的节目",
+                detail: "下次同步或导入节目后，会出现在这里",
+                action: nil
+            )
+        case .finished:
+            return EmptyState(
+                message: "还没有已听完的节目",
+                detail: "听完的节目会自动收进这里",
+                action: .showUnfinished
+            )
+        case .starred:
+            return EmptyState(
+                message: "暂无星标节目",
+                detail: "在播放页点亮星标后，会收在这里",
+                action: .showUnfinished
+            )
         default:
-            return EmptyState(message: "这个筛选下暂时没有节目。", action: .showUnfinished)
+            return EmptyState(
+                message: "这个筛选下暂时没有节目",
+                detail: nil,
+                action: .showUnfinished
+            )
         }
     }
 

@@ -97,7 +97,7 @@ final class ListenPicksAndFollowUITests: XCTestCase {
 
         // 退回列表验证未误标已听完
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 8))
+        waitForLibraryRoot(in: app, timeout: 8)
     }
 
     func testReadingPaneFollowsDoesNotHijackUserScrollAndBackToCurrentWorks() throws {

@@ -18,7 +18,7 @@ final class ProductionShortSampleObserveUITests: XCTestCase {
         app.launchArguments = []
         app.launch()
 
-        XCTAssertTrue(app.navigationBars["资料库"].waitForExistence(timeout: 15), "Library should be visible after launch")
+        waitForLibraryRoot(in: app, timeout: 15, "Library should be visible after launch")
         captureAcceptanceScreenshot("t573-library-before-open")
 
         openLibraryEpisodeForReadOnlyObservation(episodeID, in: app)

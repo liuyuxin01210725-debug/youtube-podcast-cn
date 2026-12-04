@@ -51,20 +51,21 @@ struct ListenNoteSection: View {
 
             HStack(alignment: .firstTextBaseline) {
                 Text("听后感")
-                    .font(.headline)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(WarmPaperColor.inkPrimary)
                 Spacer(minLength: 0)
                 if listenNotes.isReadOnly {
                     Text("只读")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
                 } else if saveFailed {
                     Text("听后感保存失败")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 12))
+                        .foregroundStyle(WarmPaperColor.accentPrimary)
                 } else if savedFlash {
-                    Text("已记下")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    Text("已保存至本机")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(WarmPaperColor.inkTertiary)
                         .transition(.opacity.combined(with: .move(edge: .trailing)))
                         .accessibilityLabel("听后感已保存")
                 }
@@ -80,52 +81,43 @@ struct ListenNoteSection: View {
                 sentenceDraftCard(quote)
             }
 
-            // 单一多行输入：placeholder 即引导；无芯片/长说明/双层展开，仅附一句系统键盘听写提示
-            VStack(alignment: .leading, spacing: 6) {
-                ZStack(alignment: .topLeading) {
-                    if ListenNote.trimmed(draftText).isEmpty {
-                        Text("这期对你真正想记住的是什么？")
-                            .font(.body)
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 16)
-                            .accessibilityIdentifier("player.listenNote.placeholder")
-                            .allowsHitTesting(false)
-                    }
-                    // Fixed height + UITextView: scrolls the full body inside the player ScrollView,
-                    // and reopens / first-focuses at the end so append is safe.
-                    ListenNoteEditor(
-                        text: Binding(get: { draftText }, set: {
-                            editedDraft = true
-                            draftText = $0
-                        }),
-                        revealEndToken: revealEndToken,
-                        isEditable: !listenNotes.isReadOnly
-                    ) { editing in
-                        if isEditing, !editing {
-                            commitNow(flash: true)
-                        }
-                        isEditing = editing
-                    }
-                    .frame(height: 160)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 4)
-                    .accessibilityLabel("听后感")
+            // 单一多行白纸轻输入卡：placeholder 即引导；移除系统键盘听写说明书
+            ZStack(alignment: .topLeading) {
+                if ListenNote.trimmed(draftText).isEmpty {
+                    Text("这期对你真正想记住的是什么？")
+                        .font(.system(size: 16))
+                        .lineSpacing(6)
+                        .foregroundStyle(WarmPaperColor.inkTertiary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 16)
+                        .accessibilityIdentifier("player.listenNote.placeholder")
+                        .allowsHitTesting(false)
                 }
-                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                )
-
-                if !listenNotes.isReadOnly {
-                    Text("先点输入框，再用系统键盘的麦克风听写；语音处理遵循你的系统与键盘设置。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("player.listenNote.dictationHint")
+                // Fixed height + UITextView: scrolls the full body inside the player ScrollView,
+                // and reopens / first-focuses at the end so append is safe.
+                ListenNoteEditor(
+                    text: Binding(get: { draftText }, set: {
+                        editedDraft = true
+                        draftText = $0
+                    }),
+                    revealEndToken: revealEndToken,
+                    isEditable: !listenNotes.isReadOnly
+                ) { editing in
+                    if isEditing, !editing {
+                        commitNow(flash: true)
+                    }
+                    isEditing = editing
                 }
+                .frame(minHeight: 132, maxHeight: 180)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .accessibilityLabel("听后感")
             }
+            .background(WarmPaperColor.bgSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(WarmPaperColor.cardBorder, lineWidth: 1)
+            )
 
             if hasDraftContent && !listenNotes.isReadOnly {
                 HStack {
@@ -248,8 +240,8 @@ struct ListenNoteSection: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(10)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(12)
+        .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("player.listenNote.sentenceDraft")
     }
@@ -321,7 +313,7 @@ struct ListenNoteSection: View {
             }
         }
         .padding(12)
-        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onAppear { refreshDownstream(writeInsightIfNeeded: recordsOnOpen) }
         .onChange(of: draftText) { _, _ in
             // 文案变了：重新匹配；insights 在 commit 时写
@@ -475,7 +467,7 @@ struct ListenNoteSection: View {
             .font(.caption.weight(.semibold))
         }
         .padding(12)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("听完轻提示：留下听后感，或点以后关闭")
     }

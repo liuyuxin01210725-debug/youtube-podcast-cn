@@ -38,8 +38,9 @@ struct EpisodeSentenceSheetView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(18)
+                .padding(WarmPaperLayout.pageMargin)
             }
+            .background(WarmPaperColor.bgPaper)
             .navigationTitle(target.timeLabel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -64,8 +65,8 @@ struct EpisodeSentenceSheetView: View {
                 .accessibilityIdentifier("player.sentence.sheet.quote")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(14)
+        .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     @ViewBuilder
@@ -82,6 +83,7 @@ struct EpisodeSentenceSheetView: View {
                     .padding(.vertical, 4)
             }
             .buttonStyle(.borderedProminent)
+            .tint(WarmPaperColor.accentPrimary)
             .accessibilityIdentifier("player.sentence.action.note")
 
         case .playFromHere:
@@ -100,7 +102,8 @@ struct EpisodeSentenceSheetView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
-                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(WarmPaperColor.bgSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(WarmPaperColor.cardBorder, lineWidth: 0.75))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("player.sentence.action.playFromHere")
@@ -118,7 +121,8 @@ struct EpisodeSentenceSheetView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(WarmPaperColor.bgSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(WarmPaperColor.cardBorder, lineWidth: 0.75))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("player.sentence.action.copy")
@@ -139,7 +143,8 @@ struct EpisodeSentenceSheetView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(WarmPaperColor.bgSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(WarmPaperColor.cardBorder, lineWidth: 0.75))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("player.sentence.action.original")

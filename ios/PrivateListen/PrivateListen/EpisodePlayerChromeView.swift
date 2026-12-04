@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// 单集页顶部的播放器与页签区：
-/// - 字幕页展开播放器；导读等其它页收成一条折叠条（支持快退 15s 与手动展开）。
-/// - 软键盘弹起时临时收窄为折叠条，不打断播放，不重置进度和倍速。
+/// 单集页顶部的播放器与页签区（浅色暖纸极简版）：
+/// - 字幕页展开播放器；导读或键盘弹起时收成单行折叠条（支持快退 15s 与手动展开）。
+/// - 展开态控制区压成「细进度条 + 单行 5 槽位控制栏」，去掉菱形时间芯片、四档倍速条与暂停态跳动行。
 struct EpisodePlayerChromeView: View {
     let episode: Episode
     @ObservedObject var player: PlayerModel
@@ -25,9 +25,13 @@ struct EpisodePlayerChromeView: View {
     @State private var dragging = false
     @State private var scrub = 0.0
 
+    private var displayParts: EpisodeDisplayFormatter.DisplayParts {
+        EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 8) {
+            VStack(spacing: 12) {
                 if isExpanded {
                     expandedHeader
                     expandedControls
@@ -37,123 +41,95 @@ struct EpisodePlayerChromeView: View {
 
                 if episode.pendingTranscript != nil {
                     Text("中文原音／自动识别／未人审")
-                        .font(.caption.weight(.semibold))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
                         .frame(maxWidth: .infinity)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .accessibilityIdentifier("player.pendingTranscript.label")
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
+            .padding(.horizontal, WarmPaperLayout.pageMargin)
+            .padding(.top, 6)
             .padding(.bottom, 10)
 
             EpisodeTabBar(visibleTabs: visibleTabs, selectedTab: $selectedTab)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-
-            Divider()
         }
-        .background(.regularMaterial)
+        .background(WarmPaperColor.bgPaper)
     }
+
+    // MARK: - 展开态抬头（封面 + 宋体 2-3 行完整标题 + 零状态跳动）
 
     private var expandedHeader: some View {
-        VStack(spacing: 4) {
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(episode.title)
-                        .font(.headline)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    HStack(spacing: 6) {
-                        Text(episode.dateLabel)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        contentStatusRow
-                        if EpisodeMarkFinishedPolicy.showsExpandedDoneLabel(
-                            isFinished: isFinished,
-                            isChromeExpanded: isExpanded
-                        ) {
-                            Text(EpisodeMarkFinishedPolicy.doneBadgeText)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .accessibilityIdentifier("player.markFinished.done")
-                        }
-                    }
-                    .lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(alignment: .top, spacing: 14) {
+            WarmPaperArtwork(episode: episode, size: 64, cornerRadius: 10)
 
-                if canManuallyCollapse {
-                    Button(action: onToggleManualExpand) {
-                        Image(systemName: "chevron.up.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("收起播放器")
-                    .accessibilityIdentifier("player.chrome.collapse")
-                }
-            }
-        }
-    }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(displayParts.title)
+                    .font(WarmPaperFont.playerExpandedTitle())
+                    .foregroundStyle(WarmPaperColor.inkPrimary)
+                    .lineSpacing(4)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
 
-    private var contentStatusRow: some View {
-        let status = EpisodeContentStatus.resolve(episode: episode)
-        return HStack(spacing: 4) {
-            Text(status.primaryLabel)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.primary)
-                .accessibilityIdentifier("player.contentStatus")
-            Text("·")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(status.detailLabel)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("player.contentStatus.review")
-        }
-        .lineLimit(1)
-    }
-
-    private var collapsedBar: some View {
-        HStack(spacing: 8) {
-            Image(uiImage: ArtworkImage.uiImage(for: episode))
-                .resizable()
-                .scaledToFill()
-                .frame(width: 38, height: 38)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(episode.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(listenClock(player.current))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("player.elapsed")
-                    Text("·")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(player.speed.label)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("player.collapsed.speed")
+                if !subtitleLine.isEmpty {
+                    Text(subtitleLine)
+                        .font(WarmPaperFont.meta())
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
+                        .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            if canManuallyCollapse {
+                Button(action: onToggleManualExpand) {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("收起播放器")
+                .accessibilityIdentifier("player.chrome.collapse")
+            }
+        }
+    }
+
+    private var subtitleLine: String {
+        var parts: [String] = []
+        if let show = displayParts.show {
+            parts.append(show)
+        }
+        if let shortDate = EpisodeDisplayFormatter.shortDateLabel(episode.createdAt) {
+            parts.append(shortDate)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - 折叠态播放条
+
+    private var collapsedBar: some View {
+        HStack(spacing: 10) {
+            WarmPaperArtwork(episode: episode, size: 42, cornerRadius: 8)
+                .accessibilityHidden(true)
+
+            Text(displayParts.title)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(WarmPaperColor.inkPrimary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
                 player.skip(-15)
             } label: {
                 Image(systemName: "gobackward.15")
-                    .font(.body.weight(.medium))
-                    .frame(minWidth: 44, minHeight: 44)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(WarmPaperColor.inkPrimary)
+                    .frame(width: 36, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -164,10 +140,11 @@ struct EpisodePlayerChromeView: View {
             Button {
                 player.toggle()
             } label: {
-                Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.system(size: 32))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(WarmPaperColor.bgSurface)
+                    .frame(width: 34, height: 34)
+                    .background(WarmPaperColor.accentPrimary, in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(transportDisabled)
@@ -176,9 +153,9 @@ struct EpisodePlayerChromeView: View {
 
             Button(action: onToggleManualExpand) {
                 Image(systemName: "chevron.down")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .frame(width: 32, height: 36)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -189,15 +166,18 @@ struct EpisodePlayerChromeView: View {
         .accessibilityIdentifier("player.chrome.collapsed")
     }
 
+    // MARK: - 展开态控制区（2 层：细进度条 + 单行 5 槽位极简控制栏）
+
     private var expandedControls: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             VStack(spacing: 4) {
-                Slider(
+                WarmPaperScrubber(
                     value: Binding(
                         get: { min(max(0, dragging ? scrub : player.current), sliderUpper) },
                         set: { scrub = $0 }
                     ),
-                    in: 0...sliderUpper,
+                    upperBound: sliderUpper,
+                    disabled: episode.unavailableReason != nil,
                     onEditingChanged: { editing in
                         if editing {
                             scrub = player.current
@@ -210,7 +190,6 @@ struct EpisodePlayerChromeView: View {
                 )
                 .accessibilityLabel("播放进度")
                 .accessibilityIdentifier("player.timeline.slider")
-                .disabled(episode.unavailableReason != nil)
 
                 HStack {
                     Text(listenClock(dragging ? scrub : player.current))
@@ -218,156 +197,148 @@ struct EpisodePlayerChromeView: View {
                     Spacer()
                     Text(player.duration > 0 ? listenClock(player.duration) : episode.durationLabel)
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(WarmPaperFont.timecode())
+                .foregroundStyle(WarmPaperColor.inkSecondary)
             }
 
-            if let reading, !reading.nodes.isEmpty {
-                timelineNodes(reading)
-            }
+            HStack(spacing: 0) {
+                // 槽位 1：轻量「标为已听完」/「已听完」
+                markFinishedSlot
+                    .frame(minWidth: 44, idealWidth: 96, maxWidth: 110, alignment: .leading)
 
-            if let continueCaption {
-                Text(continueCaption)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+                Spacer(minLength: 0)
 
-            HStack(spacing: 32) {
+                // 槽位 2：后退 15 秒
                 Button { player.skip(-15) } label: {
                     Image(systemName: "gobackward.15")
-                        .font(.title2)
-                        .frame(minWidth: 44, minHeight: 44)
+                        .font(.system(size: 20, weight: .regular))
+                        .foregroundStyle(WarmPaperColor.inkPrimary)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .disabled(transportDisabled)
                 .accessibilityIdentifier("player.skip.back")
                 .accessibilityLabel("后退 15 秒")
 
+                Spacer(minLength: 0)
+
+                // 槽位 3：52×52pt 砖红实心大圆主播放/暂停钮
                 Button { player.toggle() } label: {
-                    Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 50))
-                        .contentShape(Rectangle())
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(WarmPaperColor.bgSurface)
+                        .frame(width: 52, height: 52)
+                        .background(WarmPaperColor.accentPrimary, in: Circle())
                 }
+                .buttonStyle(.plain)
+                .disabled(transportDisabled)
                 .accessibilityIdentifier("player.transport")
                 .accessibilityLabel(transportAccessibilityLabel)
 
+                Spacer(minLength: 0)
+
+                // 槽位 4：前进 15 秒
                 Button { player.skip(15) } label: {
                     Image(systemName: "goforward.15")
-                        .font(.title2)
-                        .frame(minWidth: 44, minHeight: 44)
+                        .font(.system(size: 20, weight: .regular))
+                        .foregroundStyle(WarmPaperColor.inkPrimary)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .disabled(transportDisabled)
                 .accessibilityIdentifier("player.skip.forward")
                 .accessibilityLabel("前进 15 秒")
-            }
-            .buttonStyle(.plain)
-            .disabled(transportDisabled)
 
-            Picker("倍速", selection: Binding(
-                get: { player.speed },
-                set: { player.setSpeed($0) }
-            )) {
-                ForEach(ListenSpeed.allCases) { speed in
-                    Text(speed.label).tag(speed)
+                Spacer(minLength: 0)
+
+                // 槽位 5：单一倍速文字入口
+                Button {
+                    let all = ListenSpeed.allCases
+                    if let idx = all.firstIndex(of: player.speed) {
+                        let next = all[(idx + 1) % all.count]
+                        player.setSpeed(next)
+                    } else {
+                        player.setSpeed(.one)
+                    }
+                } label: {
+                    Text(player.speed.label)
+                        .font(.system(size: 15, weight: .medium).monospacedDigit())
+                        .foregroundStyle(WarmPaperColor.accentPrimary)
+                        .frame(width: 68, height: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("倍速 \(player.speed.label)")
+                .accessibilityIdentifier("player.speed")
             }
-            .pickerStyle(.segmented)
-            .accessibilityLabel("倍速")
-            .accessibilityIdentifier("player.speed")
 
             if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {
                 VStack(spacing: 6) {
                     Text(errorText)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 13))
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
                         .multilineTextAlignment(.center)
                     Button("重新检查", action: onRetry)
-                        .font(.footnote.weight(.medium))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(WarmPaperColor.accentPrimary)
                 }
             }
 
-            if EpisodeMarkFinishedPolicy.showsActionCapsule(
-                isFinished: isFinished,
-                isChromeExpanded: isExpanded,
-                isKeyboardVisible: isKeyboardVisible
-            ) {
-                VStack(spacing: 6) {
-                    Button(action: onRequestMarkFinished) {
-                        Text(EpisodeMarkFinishedPolicy.buttonTitle(isMarking: isMarkingFinished))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .padding(.horizontal, 20)
-                            .frame(minWidth: 160, minHeight: 44)
-                            .background(Color.primary.opacity(0.07), in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isMarkingFinished)
-                    .padding(.horizontal, 8)
-                    .accessibilityIdentifier("player.markFinished")
-
-                    if let markFinishedError {
-                        Text(markFinishedError)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .accessibilityIdentifier("player.markFinished.error")
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.top, 2)
+            if let markFinishedError {
+                Text(markFinishedError)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(WarmPaperColor.accentPrimary)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("player.markFinished.error")
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("player.chrome.expanded")
     }
 
-    private func timelineNodes(_ reading: PlayerReading) -> some View {
-        let activeID = activeNodeID(in: reading)
-        return ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                ForEach(reading.nodes) { node in
-                    let isActive = node.id == activeID
-                    Button {
-                        onJumpNode(node, reading)
-                    } label: {
-                        Label(listenClock(node.tStart ?? 0), systemImage: "diamond.fill")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(isActive ? Color.accentColor : Color.primary)
-                            .padding(.horizontal, 8)
-                            .frame(minHeight: 32)
-                            .background(
-                                (isActive ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12)),
-                                in: Capsule()
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .simultaneousGesture(
-                        LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                            onOpenNodeSheet(node, reading)
-                        }
-                    )
-                    .accessibilityLabel("\(listenClock(node.tStart ?? 0))，\(node.viewpointText)")
-                    .accessibilityValue(isActive ? "当前段" : "")
-                    .accessibilityIdentifier("player.timeline.node.\(node.id)")
-                }
+    @ViewBuilder
+    private var markFinishedSlot: some View {
+        if EpisodeMarkFinishedPolicy.showsExpandedDoneLabel(
+            isFinished: isFinished,
+            isChromeExpanded: isExpanded
+        ) {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 14))
+                Text("已听完")
+                    .font(.system(size: 12, weight: .medium))
             }
+            .foregroundStyle(WarmPaperColor.accentPrimary)
+            .accessibilityIdentifier("player.markFinished.done")
+        } else if EpisodeMarkFinishedPolicy.showsActionCapsule(
+            isFinished: isFinished,
+            isChromeExpanded: isExpanded,
+            isKeyboardVisible: isKeyboardVisible
+        ) {
+            Button(action: onRequestMarkFinished) {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 14))
+                    Text(isMarkingFinished ? "标记中…" : "标为已听完")
+                        .font(.system(size: 12, weight: .regular))
+                        .multilineTextAlignment(.leading)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.9)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(WarmPaperColor.inkSecondary)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isMarkingFinished)
+            .accessibilityLabel(EpisodeMarkFinishedPolicy.buttonTitle(isMarking: isMarkingFinished))
+            .accessibilityIdentifier("player.markFinished")
+        } else {
+            Color.clear.frame(width: 68, height: 44)
         }
-        .scrollIndicators(.hidden)
-    }
-
-    private func activeNodeID(in reading: PlayerReading) -> String? {
-        guard let audio = reading.audio else { return nil }
-        return SegmentPlaybackTracker.activeNodeID(
-            at: player.current,
-            in: reading.nodes,
-            duration: audio.duration,
-            isCurrentEpisode: player.isCurrent(episode),
-            isAudioCurrent: audio.isCurrent,
-            isPendingTranscript: episode.pendingTranscript != nil,
-            isUnavailable: episode.unavailableReason != nil
-        )
     }
 
     private var sliderUpper: Double {
@@ -379,15 +350,63 @@ struct EpisodePlayerChromeView: View {
     }
 
     private var transportAccessibilityLabel: String {
-        player.isPlaying ? "暂停" : (continueCaption == nil ? "播放" : "继续听")
+        player.isPlaying ? "暂停" : "播放"
     }
+}
 
-    private var continueCaption: String? {
-        guard player.errorText == nil, !player.isPlaying else { return nil }
-        let position = player.current
-        guard position > 5 else { return nil }
-        if player.duration > 1, position >= player.duration - 15 { return nil }
-        return "继续听 · \(listenClock(position))"
+/// 3pt 暖灰细轨道 + 砖红已播段 + 14pt 轻影白圆滑块
+private struct WarmPaperScrubber: View {
+    @Binding var value: Double
+    let upperBound: Double
+    let disabled: Bool
+    let onEditingChanged: (Bool) -> Void
+
+    @State private var isDragging = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let fraction = upperBound > 0 ? min(1, max(0, value / upperBound)) : 0
+            let thumbX = width * fraction
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(WarmPaperColor.trackInactive)
+                    .frame(height: 3)
+
+                Capsule()
+                    .fill(WarmPaperColor.accentPrimary)
+                    .frame(width: max(0, thumbX), height: 3)
+
+                Circle()
+                    .fill(WarmPaperColor.bgSurface)
+                    .frame(width: 14, height: 14)
+                    .shadow(color: WarmPaperColor.inkPrimary.opacity(0.18), radius: 2, x: 0, y: 1)
+                    .offset(x: min(max(0, thumbX - 7), width - 14))
+            }
+            .frame(height: 24)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        guard !disabled else { return }
+                        if !isDragging {
+                            isDragging = true
+                            onEditingChanged(true)
+                        }
+                        let ratio = min(1, max(0, gesture.location.x / width))
+                        value = upperBound * ratio
+                    }
+                    .onEnded { gesture in
+                        guard !disabled else { return }
+                        let ratio = min(1, max(0, gesture.location.x / width))
+                        value = upperBound * ratio
+                        isDragging = false
+                        onEditingChanged(false)
+                    }
+            )
+        }
+        .frame(height: 24)
     }
 }
 
@@ -396,28 +415,38 @@ struct EpisodeTabBar: View {
     @Binding var selectedTab: EpisodeContentTab
 
     var body: some View {
-        HStack(spacing: 8) {
-            ForEach(visibleTabs) { tab in
-                let isSelected = selectedTab == tab
-                Button {
-                    selectedTab = tab
-                } label: {
-                    Text(tab.title)
-                        .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(
-                            isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(visibleTabs) { tab in
+                    let isSelected = selectedTab == tab
+                    Button {
+                        selectedTab = tab
+                    } label: {
+                        VStack(spacing: 8) {
+                            Text(tab.title)
+                                .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
+                            Rectangle()
+                                .fill(isSelected ? WarmPaperColor.inkPrimary : Color.clear)
+                                .frame(width: 28, height: 2)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 40)
                         .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier(tab.accessibilityIdentifier)
+                    .accessibilityValue(isSelected ? "已选中" : "")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier(tab.accessibilityIdentifier)
-                .accessibilityValue(isSelected ? "已选中" : "")
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
+            .padding(.horizontal, WarmPaperLayout.pageMargin)
+
+            Rectangle()
+                .fill(WarmPaperColor.lineHairline)
+                .frame(height: 0.5)
         }
+        .background(WarmPaperColor.bgPaper)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("player.tabs")
     }
