@@ -335,11 +335,7 @@ struct ListenNoteSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                 NavigationLink(value: ep) {
                     HStack(spacing: 10) {
-                        Image(uiImage: ArtworkImage.uiImage(for: ep))
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 36, height: 36)
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        WarmPaperArtwork(episode: ep, size: 36, cornerRadius: 7, showsInnerBorder: false)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(ep.title)
                                 .font(.subheadline.weight(.semibold))

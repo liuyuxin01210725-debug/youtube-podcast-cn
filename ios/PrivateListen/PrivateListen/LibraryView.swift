@@ -9,6 +9,7 @@ struct LibraryView: View {
     @EnvironmentObject private var player: PlayerModel
     @EnvironmentObject private var extracts: ExtractStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.displayScale) private var displayScale
     @State private var path = NavigationPath()
     @State private var continueToReveal: String?
     private static let shelfTop = "library.shelf.top"
@@ -99,6 +100,13 @@ struct LibraryView: View {
             }
             .onChange(of: library.episodes.map(\.id)) { _, _ in
                 sanitizeFilter()
+            }
+            .task(id: library.episodes.map(\.mediaKey)) {
+                ArtworkImage.prewarmThumbnails(
+                    for: Array(visibleEpisodes.prefix(10)),
+                    pointSize: 56,
+                    displayScale: displayScale
+                )
             }
             .onReceive(library.$episodes) { episodes in
                 guard let current = player.currentEpisode, current.unavailableReason == nil,
@@ -310,17 +318,19 @@ struct LibraryView: View {
     }
 
     private var scrollContent: some View {
+        let episodes = visibleEpisodes
+        let continueRows = showsContinueSection ? continueSectionRows : []
         // List (not ScrollView+LazyVStack) so trailing swipeActions still work
         // for 星标, while the destacked paper look is kept via plain style.
-        List {
+        return List {
             filterBar
                 .id(Self.shelfTop)
                 .padding(.top, 4)
                 .modifier(WarmPaperListRow())
 
-            if showsContinueSection && !continueSectionRows.isEmpty {
+            if !continueRows.isEmpty {
                 ContinueListeningSection(
-                    rows: continueSectionRows,
+                    rows: continueRows,
                     onPlay: playFromLibrary,
                     onDismiss: { library.dismissContinue($0.id) }
                 )
@@ -346,11 +356,11 @@ struct LibraryView: View {
                     .modifier(WarmPaperListRow())
             }
 
-            if visibleEpisodes.isEmpty {
+            if episodes.isEmpty {
                 emptyFilterView
                     .modifier(WarmPaperListRow())
             } else {
-                Text(sectionHeader)
+                Text(LibraryShelf.sectionTitle(chip: filter, query: searchText, count: episodes.count))
                     .font(WarmPaperFont.sectionHeader())
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .padding(.horizontal, WarmPaperLayout.pageMargin)
@@ -358,7 +368,13 @@ struct LibraryView: View {
                     .padding(.bottom, 10)
                     .modifier(WarmPaperListRow())
 
-                episodeList
+                LibraryEpisodeList(
+                    episodes: episodes,
+                    activePlayingMediaKey: player.isPlaying ? player.currentEpisode?.mediaKey : nil,
+                    library: library,
+                    extracts: extracts,
+                    onPlay: playFromLibrary
+                )
             }
 
             localCopyFooter
@@ -379,10 +395,9 @@ struct LibraryView: View {
     // MARK: - 筛选条（字 + 下划线）
 
     private var filterBar: some View {
-        let rail = shelfRail
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             HStack(spacing: 24) {
-                ForEach(rail.resident) { chip in
+                ForEach([LibraryShelf.Chip.all, .starred, .finished]) { chip in
                     let isSelected = filter == chip
                     Button {
                         filter = chip
@@ -411,165 +426,7 @@ struct LibraryView: View {
     }
 
     // MARK: - 节目列表（去盒化直落暖纸）
-
-    private var episodeList: some View {
-        var density = 0
-        return ForEach(visibleEpisodes) { episode in
-            let badge = episode.pendingTranscript == nil ? extracts.badge(for: episode.mediaKey, densityUsed: &density) : nil
-            episodeRow(episode, badge: badge)
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(WarmPaperColor.bgPaper)
-                .listRowSeparatorTint(WarmPaperColor.lineHairline)
-                .listRowSeparator(.visible, edges: .bottom)
-                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    if episode.pendingTranscript == nil {
-                        Button {
-                            extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
-                        } label: {
-                            Label(
-                                extracts.isStarred(episode.id) ? "取消星标" : "星标",
-                                systemImage: extracts.isStarred(episode.id) ? "star.slash" : "star.fill"
-                            )
-                        }
-                        .tint(.orange)
-                    }
-                }
-        }
-    }
-
-    private func episodeRow(_ episode: Episode, badge: String?) -> some View {
-        let parts = EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show)
-        let isPlaying = player.isCurrent(episode) && player.isPlaying
-        let meta = rowMetaParts(episode, badge: badge)
-
-        return HStack(alignment: .center, spacing: 14) {
-            NavigationLink(value: episode) {
-                HStack(alignment: .top, spacing: 14) {
-                    WarmPaperArtwork(episode: episode, size: 56, cornerRadius: 10)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let show = parts.show {
-                            Text(show)
-                                .font(WarmPaperFont.listMeta())
-                                .foregroundStyle(WarmPaperColor.inkSecondary)
-                                .lineLimit(1)
-                        }
-
-                        Text(parts.title)
-                            .font(WarmPaperFont.listTitle())
-                            .foregroundStyle(WarmPaperColor.inkPrimary)
-                            .lineSpacing(3)
-                            .lineLimit(LibraryShelf.titleLineLimit)
-                            .multilineTextAlignment(.leading)
-
-                        if !meta.segments.isEmpty {
-                            metaLineView(meta)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("library.episode.\(episode.id)")
-
-            Button {
-                playFromLibrary(episode)
-            } label: {
-                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isPlaying ? WarmPaperColor.accentPrimary : WarmPaperColor.inkSecondary)
-                    .frame(width: 30, height: 30)
-                    .overlay(
-                        Circle()
-                            .stroke(isPlaying ? WarmPaperColor.accentPrimary.opacity(0.45) : WarmPaperColor.lineHairline, lineWidth: 1)
-                    )
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isPlaying ? "暂停 \(parts.title)" : "播放 \(parts.title)")
-        }
-        .padding(.horizontal, WarmPaperLayout.pageMargin)
-        .padding(.vertical, 14)
-        .contextMenu {
-            if episode.pendingTranscript == nil {
-                Button {
-                    extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
-                } label: {
-                    Label(
-                        extracts.isStarred(episode.id) ? "取消星标" : "星标",
-                        systemImage: extracts.isStarred(episode.id) ? "star.slash" : "star"
-                    )
-                }
-            }
-        }
-    }
-
-    private struct RowMeta {
-        let primaryEmphasized: String?
-        let segments: [String]
-    }
-
-    private func rowMetaParts(_ episode: Episode, badge: String?) -> RowMeta {
-        if let unavailable = episode.unavailableReason {
-            return RowMeta(primaryEmphasized: nil, segments: [unavailable.rawValue])
-        }
-        if episode.downloading {
-            return RowMeta(primaryEmphasized: nil, segments: ["正在从 iCloud 下载"])
-        }
-
-        var emphasized: String?
-        var segments: [String] = []
-
-        if library.isInProgress(episode.id), let duration = episode.durationSec, duration > 1 {
-            let rem = EpisodeDisplayFormatter.formattedRemaining(
-                seconds: library.resumeSeconds(for: episode),
-                duration: duration
-            ) ?? ContinueListening.remainingLabel(seconds: library.resumeSeconds(for: episode), duration: duration)
-            emphasized = "在听 · \(rem)"
-        } else if let dur = EpisodeDisplayFormatter.formattedDuration(episode.durationSec) {
-            segments.append(dur)
-        } else if !episode.durationLabel.isEmpty && episode.durationLabel != "时长未知" {
-            segments.append(episode.durationLabel)
-        }
-
-        if let badge, !badge.isEmpty {
-            let formattedBadge = badge.replacingOccurrences(of: "要点", with: " 要点")
-                .replacingOccurrences(of: "  ", with: " ")
-            segments.append(formattedBadge)
-        }
-
-        if episode.pendingTranscript != nil {
-            let contentStatus = EpisodeContentStatus.resolve(episode: episode)
-            if let statusLabel = contentStatus.listBadgeLabel {
-                segments.append(statusLabel)
-            }
-        }
-
-        var allSegments: [String] = []
-        if let emphasized { allSegments.append(emphasized) }
-        allSegments.append(contentsOf: segments)
-        return RowMeta(primaryEmphasized: emphasized, segments: allSegments)
-    }
-
-    private func metaLineView(_ meta: RowMeta) -> some View {
-        HStack(spacing: 4) {
-            if let emphasized = meta.primaryEmphasized {
-                Text(emphasized)
-                    .foregroundStyle(WarmPaperColor.accentPrimary)
-                let tail = Array(meta.segments.dropFirst())
-                if !tail.isEmpty {
-                    Text("· \(tail.joined(separator: " · "))")
-                        .foregroundStyle(WarmPaperColor.inkSecondary)
-                }
-            } else {
-                Text(meta.segments.joined(separator: " · "))
-                    .foregroundStyle(WarmPaperColor.inkSecondary)
-            }
-        }
-        .font(WarmPaperFont.listMeta().monospacedDigit())
-        .lineLimit(1)
-    }
+    // Extracted into LibraryEpisodeList + Equatable LibraryEpisodeRow in file scope below.
 
     // MARK: - 收件箱 & 页脚 & 空状态
 
@@ -666,7 +523,13 @@ struct LibraryView: View {
     }
 
     private var shelfRows: [LibraryShelf.Row] {
-        library.episodes.map { episode in
+        let includeLenses: Bool
+        if case .lens = filter {
+            includeLenses = true
+        } else {
+            includeLenses = false
+        }
+        return library.episodes.map { episode in
             LibraryShelf.Row(
                 id: episode.id,
                 title: episode.title,
@@ -676,7 +539,7 @@ struct LibraryView: View {
                 inProgress: library.isInProgress(episode.id),
                 unplayed: library.isUnplayed(episode.id),
                 starred: extracts.isStarred(episode.id),
-                lensIDs: episode.effectiveLensIds
+                lensIDs: includeLenses ? episode.effectiveLensIds : []
             )
         }
     }
@@ -684,10 +547,6 @@ struct LibraryView: View {
     private var visibleEpisodes: [Episode] {
         let shown = Set(LibraryShelf.visible(shelfRows, chip: filter, query: searchText).map(\.id))
         return library.episodes.filter { shown.contains($0.id) }
-    }
-
-    private var sectionHeader: String {
-        LibraryShelf.sectionTitle(chip: filter, query: searchText, count: visibleEpisodes.count)
     }
 
     private var emptyFilterState: LibraryShelf.EmptyState {
@@ -831,5 +690,208 @@ private struct WarmPaperListRow: ViewModifier {
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
             .listRowBackground(WarmPaperColor.bgPaper)
+    }
+}
+
+private struct LibraryRowMeta: Equatable {
+    let primaryEmphasized: String?
+    let segments: [String]
+}
+
+private struct LibraryEpisodeList: View {
+    let episodes: [Episode]
+    let activePlayingMediaKey: String?
+    let library: LibraryStore
+    let extracts: ExtractStore
+    let onPlay: (Episode) -> Void
+
+    var body: some View {
+        var density = 0
+        return ForEach(episodes) { episode in
+            let badge = episode.pendingTranscript == nil ? extracts.badge(for: episode.mediaKey, densityUsed: &density) : nil
+            let parts = EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show)
+            let isPlaying = activePlayingMediaKey == episode.mediaKey
+            let isStarred = extracts.isStarred(episode.id)
+            let meta = Self.rowMetaParts(episode, badge: badge, library: library)
+
+            LibraryEpisodeRow(
+                episode: episode,
+                show: parts.show,
+                title: parts.title,
+                meta: meta,
+                isPlaying: isPlaying,
+                isStarred: isStarred,
+                onPlay: { onPlay(episode) },
+                onToggleStar: { extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds) }
+            )
+            .equatable()
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(WarmPaperColor.bgPaper)
+            .listRowSeparatorTint(WarmPaperColor.lineHairline)
+            .listRowSeparator(.visible, edges: .bottom)
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                if episode.pendingTranscript == nil {
+                    Button {
+                        extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
+                    } label: {
+                        Label(
+                            isStarred ? "取消星标" : "星标",
+                            systemImage: isStarred ? "star.slash" : "star.fill"
+                        )
+                    }
+                    .tint(.orange)
+                }
+            }
+        }
+    }
+
+    private static func rowMetaParts(_ episode: Episode, badge: String?, library: LibraryStore) -> LibraryRowMeta {
+        if let unavailable = episode.unavailableReason {
+            return LibraryRowMeta(primaryEmphasized: nil, segments: [unavailable.rawValue])
+        }
+        if episode.downloading {
+            return LibraryRowMeta(primaryEmphasized: nil, segments: ["正在从 iCloud 下载"])
+        }
+
+        var emphasized: String?
+        var segments: [String] = []
+
+        if library.isInProgress(episode.id), let duration = episode.durationSec, duration > 1 {
+            let rem = EpisodeDisplayFormatter.formattedRemaining(
+                seconds: library.resumeSeconds(for: episode),
+                duration: duration
+            ) ?? ContinueListening.remainingLabel(seconds: library.resumeSeconds(for: episode), duration: duration)
+            emphasized = "在听 · \(rem)"
+        } else if let dur = EpisodeDisplayFormatter.formattedDuration(episode.durationSec) {
+            segments.append(dur)
+        } else if !episode.durationLabel.isEmpty && episode.durationLabel != "时长未知" {
+            segments.append(episode.durationLabel)
+        }
+
+        if let badge, !badge.isEmpty {
+            let formattedBadge = badge.replacingOccurrences(of: "要点", with: " 要点")
+                .replacingOccurrences(of: "  ", with: " ")
+            segments.append(formattedBadge)
+        }
+
+        if episode.pendingTranscript != nil {
+            let contentStatus = EpisodeContentStatus.resolve(episode: episode)
+            if let statusLabel = contentStatus.listBadgeLabel {
+                segments.append(statusLabel)
+            }
+        }
+
+        var allSegments: [String] = []
+        if let emphasized { allSegments.append(emphasized) }
+        allSegments.append(contentsOf: segments)
+        return LibraryRowMeta(primaryEmphasized: emphasized, segments: allSegments)
+    }
+}
+
+private struct LibraryEpisodeRow: View, Equatable {
+    let episode: Episode
+    let show: String?
+    let title: String
+    let meta: LibraryRowMeta
+    let isPlaying: Bool
+    let isStarred: Bool
+    let onPlay: () -> Void
+    let onToggleStar: () -> Void
+
+    static func == (lhs: LibraryEpisodeRow, rhs: LibraryEpisodeRow) -> Bool {
+        lhs.episode.mediaKey == rhs.episode.mediaKey &&
+        lhs.episode.audioURL == rhs.episode.audioURL &&
+        lhs.episode.artworkFile == rhs.episode.artworkFile &&
+        lhs.episode.artworkKind == rhs.episode.artworkKind &&
+        lhs.episode.downloading == rhs.episode.downloading &&
+        lhs.episode.unavailableReason == rhs.episode.unavailableReason &&
+        lhs.show == rhs.show &&
+        lhs.title == rhs.title &&
+        lhs.meta == rhs.meta &&
+        lhs.isPlaying == rhs.isPlaying &&
+        lhs.isStarred == rhs.isStarred
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            NavigationLink(value: episode) {
+                HStack(alignment: .top, spacing: 14) {
+                    WarmPaperArtwork(episode: episode, size: 56, cornerRadius: 10)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let show {
+                            Text(show)
+                                .font(WarmPaperFont.listMeta())
+                                .foregroundStyle(WarmPaperColor.inkSecondary)
+                                .lineLimit(1)
+                        }
+
+                        Text(title)
+                            .font(WarmPaperFont.listTitle())
+                            .foregroundStyle(WarmPaperColor.inkPrimary)
+                            .lineSpacing(3)
+                            .lineLimit(LibraryShelf.titleLineLimit)
+                            .multilineTextAlignment(.leading)
+
+                        if !meta.segments.isEmpty {
+                            metaLineView
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("library.episode.\(episode.id)")
+
+            Button {
+                onPlay()
+            } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isPlaying ? WarmPaperColor.accentPrimary : WarmPaperColor.inkSecondary)
+                    .frame(width: 30, height: 30)
+                    .overlay(
+                        Circle()
+                            .stroke(isPlaying ? WarmPaperColor.accentPrimary.opacity(0.45) : WarmPaperColor.lineHairline, lineWidth: 1)
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isPlaying ? "暂停 \(title)" : "播放 \(title)")
+        }
+        .padding(.horizontal, WarmPaperLayout.pageMargin)
+        .padding(.vertical, 14)
+        .contextMenu {
+            if episode.pendingTranscript == nil {
+                Button {
+                    onToggleStar()
+                } label: {
+                    Label(
+                        isStarred ? "取消星标" : "星标",
+                        systemImage: isStarred ? "star.slash" : "star"
+                    )
+                }
+            }
+        }
+    }
+
+    private var metaLineView: some View {
+        HStack(spacing: 4) {
+            if let emphasized = meta.primaryEmphasized {
+                Text(emphasized)
+                    .foregroundStyle(WarmPaperColor.accentPrimary)
+                let tail = Array(meta.segments.dropFirst())
+                if !tail.isEmpty {
+                    Text("· \(tail.joined(separator: " · "))")
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
+                }
+            } else {
+                Text(meta.segments.joined(separator: " · "))
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+            }
+        }
+        .font(WarmPaperFont.listMeta().monospacedDigit())
+        .lineLimit(1)
     }
 }

@@ -78,20 +78,92 @@ enum WarmPaperFont {
 
 /// Cover artwork with 0.5pt warm-ink inner border so both light and dark covers sit cleanly on paper.
 struct WarmPaperArtwork: View {
+    @Environment(\.displayScale) private var displayScale
     let episode: Episode
     var size: CGFloat
     var cornerRadius: CGFloat = 10
+    var showsInnerBorder: Bool = true
+
+    @State private var loaded: (key: ArtworkImage.ThumbnailKey, image: UIImage)?
+    @State private var failedKey: ArtworkImage.ThumbnailKey?
 
     var body: some View {
-        Image(uiImage: ArtworkImage.uiImage(for: episode))
-            .resizable()
-            .scaledToFill()
-            .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
+        let currentKey = ArtworkImage.thumbnailKey(for: episode, pointSize: size, displayScale: displayScale)
+        let isPlaceholderSource = episode.artworkKind == "placeholder" || episode.artworkURL == nil
+        let resolvedImage = (loaded?.key == currentKey ? loaded?.image : nil)
+            ?? ArtworkImage.cachedThumbnail(for: episode, pointSize: size, displayScale: displayScale)
+
+        Group {
+            if let image = resolvedImage {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else if isPlaceholderSource || failedKey == currentKey {
+                WarmPaperPlaceholderArtwork(title: episode.title, size: size)
+            } else {
+                WarmPaperColor.bgPlaceholder
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay {
+            if showsInnerBorder {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .stroke(WarmPaperColor.artworkInnerBorder, lineWidth: 0.5)
-            )
+            }
+        }
+        .task(id: currentKey) {
+            guard !isPlaceholderSource else { return }
+            if let cached = ArtworkImage.cachedThumbnail(for: episode, pointSize: size, displayScale: displayScale) {
+                loaded = (currentKey, cached)
+                failedKey = nil
+                return
+            }
+            let image = await ArtworkImage.loadThumbnail(for: episode, pointSize: size, displayScale: displayScale)
+            guard !Task.isCancelled else { return }
+            if let image {
+                loaded = (currentKey, image)
+                failedKey = nil
+            } else {
+                failedKey = currentKey
+            }
+        }
+    }
+}
+
+private struct WarmPaperPlaceholderArtwork: View {
+    let title: String
+    let size: CGFloat
+
+    var body: some View {
+        let labels = ArtworkImage.placeholderLabels(from: title)
+        let inset = size * (28.0 / 600.0)
+        let innerRadius = max(2, size * (24.0 / 600.0))
+        let initialSize = max(12, size * (176.0 / 600.0))
+        let subSize = max(5.5, size * (30.0 / 600.0))
+
+        ZStack {
+            WarmPaperColor.bgSubtle
+
+            RoundedRectangle(cornerRadius: innerRadius, style: .continuous)
+                .stroke(WarmPaperColor.lineHairline, lineWidth: max(0.5, size * (2.0 / 600.0)))
+                .padding(inset)
+
+            VStack(spacing: size * 0.05) {
+                Spacer(minLength: 0)
+                Text(labels.initial)
+                    .font(.system(size: initialSize, weight: .semibold, design: .serif))
+                    .foregroundStyle(WarmPaperColor.inkPrimary.opacity(0.78))
+                    .lineLimit(1)
+                Text(labels.subLabel)
+                    .font(.system(size: subSize, weight: .medium))
+                    .foregroundStyle(WarmPaperColor.inkSecondary.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, inset * 2)
+                Spacer(minLength: 0)
+            }
+        }
     }
 }
 

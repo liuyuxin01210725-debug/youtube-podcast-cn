@@ -1,13 +1,120 @@
+import ImageIO
 import MediaPlayer
 import UIKit
 
 enum ArtworkImage {
+    struct ThumbnailKey: Hashable, Sendable {
+        let mediaKey: String
+        let artworkFile: String
+        let artworkKind: String
+        let pixelSize: Int
+
+        var cacheKey: NSString {
+            "\(mediaKey)|\(artworkFile)|\(artworkKind)|\(pixelSize)" as NSString
+        }
+    }
+
+    private static let thumbnailCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 200
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
+    private static let decodeCoordinator = ThumbnailDecodeCoordinator()
+
+    static func thumbnailPixelBucket(for pointSize: CGFloat, displayScale: CGFloat) -> Int {
+        let scale = max(displayScale, 1)
+        let needed = Int((pointSize * scale).rounded(.up))
+        if needed <= 168 { return 168 }
+        if needed <= 204 { return 204 }
+        return min(needed, 400)
+    }
+
+    static func thumbnailKey(for episode: Episode, pointSize: CGFloat, displayScale: CGFloat) -> ThumbnailKey {
+        ThumbnailKey(
+            mediaKey: episode.mediaKey,
+            artworkFile: episode.artworkFile ?? "",
+            artworkKind: episode.artworkKind ?? "",
+            pixelSize: thumbnailPixelBucket(for: pointSize, displayScale: displayScale)
+        )
+    }
+
+    static func clearThumbnailCache() {
+        thumbnailCache.removeAllObjects()
+    }
+
+    static func cachedThumbnail(for episode: Episode, pointSize: CGFloat, displayScale: CGFloat) -> UIImage? {
+        guard episode.artworkKind != "placeholder", episode.artworkURL != nil else { return nil }
+        let key = thumbnailKey(for: episode, pointSize: pointSize, displayScale: displayScale)
+        return thumbnailCache.object(forKey: key.cacheKey)
+    }
+
+    static func loadThumbnail(for episode: Episode, pointSize: CGFloat, displayScale: CGFloat) async -> UIImage? {
+        guard episode.artworkKind != "placeholder", let url = episode.artworkURL else { return nil }
+        let key = thumbnailKey(for: episode, pointSize: pointSize, displayScale: displayScale)
+        if let cached = thumbnailCache.object(forKey: key.cacheKey) {
+            return cached
+        }
+        return await decodeCoordinator.load(key: key, url: url, mediaKey: episode.mediaKey)
+    }
+
+    static func prewarmThumbnails(for episodes: [Episode], pointSize: CGFloat, displayScale: CGFloat) {
+        let candidates = episodes.filter { $0.artworkKind != "placeholder" && $0.artworkURL != nil }
+        guard !candidates.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for episode in candidates {
+                if Task.isCancelled { break }
+                if cachedThumbnail(for: episode, pointSize: pointSize, displayScale: displayScale) != nil {
+                    continue
+                }
+                _ = await loadThumbnail(for: episode, pointSize: pointSize, displayScale: displayScale)
+            }
+        }
+    }
+
+    static func decodeThumbnail(at url: URL, maxPixelSize: Int) -> UIImage? {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixelSize),
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage, scale: 1, orientation: .up)
+    }
+
+    fileprivate static func storeThumbnail(_ image: UIImage, for key: ThumbnailKey) {
+        let cost: Int
+        if let cgImage = image.cgImage {
+            cost = cgImage.bytesPerRow * cgImage.height
+        } else {
+            cost = Int(image.size.width * image.size.height * 4)
+        }
+        thumbnailCache.setObject(image, forKey: key.cacheKey, cost: max(1, cost))
+    }
+
+    static func placeholderLabels(from title: String) -> (initial: String, subLabel: String) {
+        let parts = EpisodeDisplayFormatter.clean(title: title, explicitShow: nil)
+        let labelSource = (parts.show ?? parts.title).trimmingCharacters(in: .whitespacesAndNewlines)
+        let initial = labelSource.first.map { String($0).uppercased() } ?? "声"
+        let subLabel = parts.show ?? "声间"
+        return (initial, subLabel)
+    }
+
     static func nowPlayingItem(for episode: Episode) -> MPMediaItemArtwork {
-        let image = uiImage(for: episode)
+        let image = nowPlayingUIImage(for: episode)
         return MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 
+    /// Legacy synchronous path kept for compatibility; UI views must use cachedThumbnail/loadThumbnail.
     static func uiImage(for episode: Episode) -> UIImage {
+        nowPlayingUIImage(for: episode)
+    }
+
+    private static func nowPlayingUIImage(for episode: Episode) -> UIImage {
         if episode.artworkKind != "placeholder",
            let url = episode.artworkURL,
            let image = loadImage(at: url) {
@@ -41,9 +148,12 @@ enum ArtworkImage {
         let height = image.size.height
         guard width > 0, height > 0 else { return image }
         let scale = max(minSide / width, minSide / height, 1)
-        if scale <= 1.01 { return image }
+        if scale <= 1.01 && image.scale == 1 { return image }
         let size = CGSize(width: (width * scale).rounded(), height: (height * scale).rounded())
-        let renderer = UIGraphicsImageRenderer(size: size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
         return renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: size))
         }
@@ -51,11 +161,13 @@ enum ArtworkImage {
 
     static func generated(from title: String) -> UIImage {
         let size = CGSize(width: 600, height: 600)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        let parts = EpisodeDisplayFormatter.clean(title: title, explicitShow: nil)
-        let labelSource = (parts.show ?? parts.title).trimmingCharacters(in: .whitespacesAndNewlines)
-        let initial = labelSource.first.map { String($0).uppercased() } ?? "声"
-        let subLabel = parts.show ?? "声间"
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let labels = placeholderLabels(from: title)
+        let initial = labels.initial
+        let subLabel = labels.subLabel
         return renderer.image { _ in
             UIColor(red: 0xF2 / 255, green: 0xED / 255, blue: 0xE4 / 255, alpha: 1).setFill()
             UIBezierPath(rect: CGRect(origin: .zero, size: size)).fill()
@@ -88,6 +200,61 @@ enum ArtworkImage {
                 .foregroundColor: inkSecondary,
                 .paragraphStyle: showStyle,
             ])
+        }
+    }
+}
+
+private actor ThumbnailDecodeCoordinator {
+    private let maxConcurrent = 4
+    private var activeCount = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var inFlight: [ArtworkImage.ThumbnailKey: Task<UIImage?, Never>] = [:]
+    private var ubiquitousDownloadRequested: Set<String> = []
+
+    func load(key: ArtworkImage.ThumbnailKey, url: URL, mediaKey: String) async -> UIImage? {
+        if let existing = inFlight[key] {
+            return await existing.value
+        }
+
+        let task = Task<UIImage?, Never> {
+            await acquireSlot()
+            let decoded = await Task.detached(priority: .utility) {
+                ArtworkImage.decodeThumbnail(at: url, maxPixelSize: key.pixelSize)
+            }.value
+            releaseSlot()
+            return decoded
+        }
+
+        inFlight[key] = task
+        let image = await task.value
+        inFlight[key] = nil
+
+        if let image {
+            ArtworkImage.storeThumbnail(image, for: key)
+        } else if !ubiquitousDownloadRequested.contains(mediaKey) {
+            ubiquitousDownloadRequested.insert(mediaKey)
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+        }
+
+        return image
+    }
+
+    private func acquireSlot() async {
+        if activeCount < maxConcurrent {
+            activeCount += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    private func releaseSlot() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            activeCount = max(0, activeCount - 1)
         }
     }
 }
