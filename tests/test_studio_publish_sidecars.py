@@ -230,13 +230,14 @@ def test_legacy_episodes_refresh_point_listen_keep_and_strip_r5(tmp_path):
     job = tmp_path / 'jobs' / 'ep-legacy-r5'
     job.mkdir(parents=True)
     _, mp3 = _make_wav_and_mp3(job, freq=440, seconds=4)
+    _write_json(job / 'state.json', {'title': '旧集点段刷新测试'})
     audio_sha = sha256_file(mp3)
     tr_data = {
         'timeline': 'output.mp3.seconds',
         'audio_sha256': audio_sha,
         'segments': [
-            {'id': 's1', 'zh': '第一段中文译稿内容足够长', 't_start': 0.0, 't_end': 2.0},
-            {'id': 's2', 'zh': '第二段中文译稿内容足够长', 't_start': 2.0, 't_end': 4.0},
+            {'id': 's1', 'zh': '第一段中文译稿内容足够长', 't_start': 0.0, 't_end': 1.5},
+            {'id': 's2', 'zh': '第二段中文译稿内容足够长', 't_start': 2.0, 't_end': 3.5},
         ],
     }
     _write_json(job / 'transcript_zh.json', tr_data)
