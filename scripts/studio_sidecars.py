@@ -1091,32 +1091,25 @@ def _find_bound_span_timing(
     item_t_end: object,
     duration_sec: float,
 ) -> tuple[float, float] | None:
-    """Locate real output.mp3.seconds timing from bound transcript segments only."""
+    """Return sentence timing only when span uniquely matches one valid segment; ignore item_t_start/item_t_end."""
+    del item_t_start, item_t_end
     timed_lines = [
         line for line in bound_lines
         if line['t_start'] is not None and line['t_end'] is not None
         and 0 <= line['t_start'] < line['t_end'] <= duration_sec
     ]
-    if not timed_lines:
+    if not timed_lines or not isinstance(span, str):
         return None
-    if isinstance(span, str) and span.strip():
-        needle = ''.join(span.split())
-        if needle:
-            hits = [line for line in timed_lines if needle in ''.join(line['display_text'].split())]
-            if len(hits) == 1:
-                ts, te = float(hits[0]['t_start']), float(hits[0]['t_end'])
-                if te - ts >= _MIN_PICK_DURATION_SEC:
-                    return round(ts, 3), round(te, 3)
-    if _is_finite_number(item_t_start) and _is_finite_number(item_t_end):
-        ts, te = float(item_t_start), float(item_t_end)
-        if 0 <= ts < te <= duration_sec and (te - ts) >= _MIN_PICK_DURATION_SEC:
-            if isinstance(span, str) and _trimmed_len(span) > 0:
-                needle = ''.join(span.split())
-                for line in timed_lines:
-                    if needle in ''.join(line['display_text'].split()):
-                        if abs(ts - line['t_start']) <= 5.0 and abs(te - line['t_end']) <= 5.0:
-                            return round(ts, 3), round(te, 3)
-    return None
+    needle = ''.join(span.split())
+    if not needle:
+        return None
+    hits = [line for line in timed_lines if needle in ''.join(line['display_text'].split())]
+    if len(hits) != 1:
+        return None
+    ts, te = float(hits[0]['t_start']), float(hits[0]['t_end'])
+    if te - ts < _MIN_PICK_DURATION_SEC:
+        return None
+    return round(ts, 3), round(te, 3)
 
 
 def build_point_listen_from_bound_segments(

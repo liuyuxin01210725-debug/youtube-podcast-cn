@@ -11,12 +11,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import studio_publish_icloud as publisher
-from studio_sidecars import _unique_slot_match, compute_transcript_hash
+from studio_sidecars import _find_bound_span_timing, _unique_slot_match, compute_transcript_hash
 from test_studio_publish_sidecars import _deep_packet, _make_render_job, _stub_hooks, _write_json
 
 _BOUND_ERROR = '新转首发点段未绑定成片译稿句子，禁止发布（一次做齐）'
 _FIRST = '第一段中文译稿内容足够长'
 _SECOND = '第二段中文译稿内容足够长'
+_THIRD = '第三段中文译稿内容足够长'
 _UNBOUND = '这段摘录并没有出现在成片译稿'
 _PL = 'point-listen.json'
 _TR = 'transcript_zh.json'
@@ -252,19 +253,143 @@ def test_unique_short_line_cannot_be_stretched_to_make_a_pick(tmp_path, generato
     _assert_rejected(job, library, generator, source=job / _PL)
 
 
-def test_point_listen_built_this_publish_keeps_generation_fallback(tmp_path, generator):
+def _bound_line(text, start, end):
+    return {'display_text': text, 't_start': start, 't_end': end}
+
+
+@pytest.mark.parametrize('item_window', [
+    pytest.param((0.5, 1.5), id='near-offset'),
+    pytest.param((1.0, 2.0), id='matches-second-occurrence'),
+])
+def test_point_listen_built_this_publish_rejects_non_unique_span_fallback(tmp_path, generator, item_window):
     job = tmp_path / 'jobs' / 'ep-auto-pl'
+    library = tmp_path / 'library'
     packet, _ = _prepare_job(job, [
         _line('s1', _FIRST, 0, 1), _line('s2', _FIRST, 1, 2), _line('s3', _SECOND, 1, 2),
     ])
-    packet['claims'][0].update(t_start=0.5, t_end=1.5)
+    packet['claims'][0].update(t_start=item_window[0], t_end=item_window[1])
+    _write_json(job / 'extract.json', packet)
+
+    _assert_rejected(
+        job,
+        library,
+        generator,
+        message='新转首发缺少可用 point-listen.json（先听这几段/点段），禁止发布（一次做齐）',
+    )
+    generator.assert_called_once()
+    assert not (job / _PL).exists()
+
+
+def test_point_listen_built_this_publish_drops_non_unique_slot_when_enough_unique_remain(tmp_path, generator):
+    job = tmp_path / 'jobs' / 'ep-auto-pl-unique-remain'
+    packet, _ = _prepare_job(job, [
+        _line('s1', _FIRST, 0.0, 1.0),
+        _line('s2', _FIRST, 1.0, 2.0),
+        _line('s3', _SECOND, 0.125, 1.25),
+        _line('s4', _THIRD, 0.75, 2.0),
+    ])
+    packet['methods'] = []
+    packet['claims'] = [
+        {
+            'id': '1',
+            'text': '第一条深度提炼观点文本足够长',
+            'span': _FIRST,
+            'status': 'confirmed',
+            'point_type': 'claim_core',
+            't_start': 0.5,
+            't_end': 1.5,
+        },
+        {
+            'id': '2',
+            'text': '第二条深度提炼观点文本足够长',
+            'span': _SECOND,
+            'status': 'confirmed',
+            'point_type': 'claim_core',
+            't_start': 0.2,
+            't_end': 1.8,
+        },
+        {
+            'id': '3',
+            'text': '第三条深度提炼观点文本足够长',
+            'span': _THIRD,
+            'status': 'confirmed',
+            'point_type': 'claim_core',
+            't_start': 0.0,
+            't_end': 1.4,
+        },
+    ]
     _write_json(job / 'extract.json', packet)
 
     published = _assert_published(job, tmp_path / 'library')
     generator.assert_called_once()
     assert not (job / _PL).exists()
-    pick = json.loads(published.read_bytes())['viewpoints'][0]
-    assert (pick['id'], pick['t_start'], pick['t_end']) == ('claim-1', 0.5, 1.5)
+    viewpoints = json.loads(published.read_bytes())['viewpoints']
+    assert [(vp['id'], vp['t_start'], vp['t_end']) for vp in viewpoints] == [
+        ('claim-2', 0.125, 1.25),
+        ('claim-3', 0.75, 2.0),
+    ]
+
+
+@pytest.mark.parametrize(('span', 'bound_lines', 'item_window', 'duration_sec', 'expected'), [
+    pytest.param(
+        _FIRST,
+        [_bound_line(_FIRST, 0.0, 1.0), _bound_line(_FIRST, 1.0, 2.0)],
+        (0.5, 1.5),
+        2.0,
+        None,
+        id='non-unique-near',
+    ),
+    pytest.param(
+        _FIRST,
+        [_bound_line(_FIRST, 0.0, 1.0), _bound_line(_FIRST, 1.0, 2.0)],
+        (1.0, 2.0),
+        2.0,
+        None,
+        id='non-unique-matches-second-line',
+    ),
+    pytest.param(
+        _FIRST,
+        [_bound_line(_FIRST, 0.0, 1.0), _bound_line(_FIRST, 1.0, 2.0)],
+        (10.0, 12.0),
+        20.0,
+        None,
+        id='non-unique-far',
+    ),
+    pytest.param(
+        _FIRST,
+        [_bound_line(_FIRST, 0.0, 1.0)],
+        (0.4, 1.4),
+        2.0,
+        (0.0, 1.0),
+        id='unique-with-drifted-item-window',
+    ),
+    pytest.param(
+        _FIRST,
+        [_bound_line(_FIRST, 0.0, 0.8)],
+        (0.0, 1.5),
+        2.0,
+        None,
+        id='unique-short-with-near-item-window',
+    ),
+    pytest.param(
+        _FIRST,
+        [_bound_line(_FIRST, 0.0, 0.8), _bound_line(_FIRST, 1.0, 2.2)],
+        (1.0, 2.2),
+        3.0,
+        None,
+        id='one-short-one-long-non-unique',
+    ),
+    pytest.param(
+        _FIRST,
+        [_bound_line(_SECOND, 0.0, 1.5)],
+        (0.0, 1.5),
+        2.0,
+        None,
+        id='zero-match-with-valid-item-window',
+    ),
+])
+def test_find_bound_span_timing_unique_sentence_only(span, bound_lines, item_window, duration_sec, expected):
+    assert _find_bound_span_timing(span, bound_lines, item_window[0], item_window[1], duration_sec) == expected
 
 
 @pytest.mark.parametrize(('failure', 'message'), [
