@@ -12,6 +12,7 @@ import json
 import math
 import re
 from datetime import datetime, timezone
+from decimal import Decimal
 from itertools import chain
 
 TRANSCRIPT_FILE = 'transcript_zh.json'
@@ -25,6 +26,7 @@ _MIN_PICK_COUNT = 2
 _MIN_PICK_DURATION_SEC = 1.0
 OUTPUT_TIMELINE = 'output.mp3.seconds'
 SEEK_DURATION_TOLERANCE_SEC = 0.12
+FIRST_PUBLISH_BOUND_TIMING_EPS_SEC = 0.05
 FIRST_PUBLISH_TIMELINE_ERROR = '新转首发译稿缺少成片轴（timeline 须为 output.mp3.seconds），禁止发布（一次做齐）'
 FIRST_PUBLISH_AUDIO_SHA_ERROR = '新转首发译稿 audio_sha256 缺失或与成片不一致，禁止发布（一次做齐）'
 FIRST_PUBLISH_TIMING_ERROR = '新转首发译稿句轴未落在成片时长内或缺起止时间，禁止发布（一次做齐）'
@@ -448,28 +450,7 @@ def _unique_slot_match(row: dict, packet: dict) -> tuple[str, dict | None]:
     return 'matched', matched
 
 
-def validate_point_listen(
-    raw_bytes: bytes,
-    *,
-    episode_id: str,
-    audio_sha256: str,
-    duration_sec: float | None,
-    extract_packets: list[dict],
-) -> dict:
-    """Fail-closed validation mirroring PointListening.refusal + ListenPicks.select."""
-    if not _is_finite_number(duration_sec) or float(duration_sec) <= 0:
-        raise SidecarError('成片时长未核实，拒绝校验或入包精选')
-    dur = float(duration_sec)
-    if not _HEX64.fullmatch(audio_sha256):
-        raise SidecarError('成片 audio_sha256 格式无效')
-
-    index = decode_json_strict(raw_bytes)
-    if index.get('work_id') != episode_id:
-        raise SidecarError('精选索引 work_id 与节目编号不匹配')
-    index_packet_id = index.get('packet_id')
-    if not isinstance(index_packet_id, str) or not index_packet_id:
-        raise SidecarError('精选索引缺少 packet_id')
-
+def _match_point_listen_packet(index_packet_id: str, episode_id: str, extract_packets: list[dict]) -> dict:
     matched_packet: dict | None = None
     for pkt in extract_packets:
         if not isinstance(pkt, dict):
@@ -485,23 +466,16 @@ def validate_point_listen(
             break
     if matched_packet is None:
         raise SidecarError('精选索引缺少对应的已就绪深度提炼包')
+    return matched_packet
 
-    idx_hash = normalize_transcript_hash(index.get('transcript_hash'))
-    pkt_hash = normalize_transcript_hash(matched_packet.get('transcript_hash'))
-    if idx_hash is None or pkt_hash is None or idx_hash != pkt_hash:
-        raise SidecarError('精选索引 transcript_hash 与提炼包不一致或格式无效')
 
-    if index.get('timeline') != 'output.mp3.seconds':
-        raise SidecarError('精选索引 timeline 必须是 output.mp3.seconds')
-    if index.get('audio_sha256') != audio_sha256:
-        raise SidecarError('精选索引 audio_sha256 与当前成片不匹配')
-
+def _collect_qualified_point_listen_rows(index: dict, matched_packet: dict, dur: float) -> list[dict]:
     viewpoints = index.get('viewpoints')
     if not isinstance(viewpoints, list) or not viewpoints:
         raise SidecarError('精选索引缺少 viewpoints')
 
     seen_ids: set[str] = set()
-    qualified_count = 0
+    qualified_rows: list[dict] = []
     for row in viewpoints:
         if not isinstance(row, dict):
             raise SidecarError('精选条目必须是对象')
@@ -527,8 +501,45 @@ def validate_point_listen(
             continue
         if slot_state == 'none' and (_trimmed_len(row.get('span')) < 8 or vp_len < 12):
             continue
-        qualified_count += 1
+        qualified_rows.append(row)
+    return qualified_rows
 
+
+def validate_point_listen(
+    raw_bytes: bytes,
+    *,
+    episode_id: str,
+    audio_sha256: str,
+    duration_sec: float | None,
+    extract_packets: list[dict],
+) -> dict:
+    """Fail-closed validation mirroring PointListening.refusal + ListenPicks.select."""
+    if not _is_finite_number(duration_sec) or float(duration_sec) <= 0:
+        raise SidecarError('成片时长未核实，拒绝校验或入包精选')
+    dur = float(duration_sec)
+    if not _HEX64.fullmatch(audio_sha256):
+        raise SidecarError('成片 audio_sha256 格式无效')
+
+    index = decode_json_strict(raw_bytes)
+    if index.get('work_id') != episode_id:
+        raise SidecarError('精选索引 work_id 与节目编号不匹配')
+    index_packet_id = index.get('packet_id')
+    if not isinstance(index_packet_id, str) or not index_packet_id:
+        raise SidecarError('精选索引缺少 packet_id')
+
+    matched_packet = _match_point_listen_packet(index_packet_id, episode_id, extract_packets)
+
+    idx_hash = normalize_transcript_hash(index.get('transcript_hash'))
+    pkt_hash = normalize_transcript_hash(matched_packet.get('transcript_hash'))
+    if idx_hash is None or pkt_hash is None or idx_hash != pkt_hash:
+        raise SidecarError('精选索引 transcript_hash 与提炼包不一致或格式无效')
+
+    if index.get('timeline') != 'output.mp3.seconds':
+        raise SidecarError('精选索引 timeline 必须是 output.mp3.seconds')
+    if index.get('audio_sha256') != audio_sha256:
+        raise SidecarError('精选索引 audio_sha256 与当前成片不匹配')
+
+    qualified_count = len(_collect_qualified_point_listen_rows(index, matched_packet, dur))
     if qualified_count < _MIN_PICK_COUNT:
         raise SidecarError(f'精选合格候选不足 {_MIN_PICK_COUNT} 条（当前 {qualified_count} 条）')
 
@@ -538,6 +549,40 @@ def validate_point_listen(
         'transcript_hash': idx_hash,
         'qualified_count': qualified_count,
     }
+
+
+def find_unbound_first_publish_point_listen_rows(
+    index: dict,
+    *,
+    episode_id: str,
+    duration_sec: float,
+    extract_packets: list[dict],
+    transcript_summary: dict,
+) -> list[str]:
+    """Check a validated index against the sentence windows in the seekable transcript."""
+    lines = transcript_summary.get('lines')
+    if not isinstance(lines, list) or not lines:
+        return ['missing_transcript_lines']
+
+    matched_packet = _match_point_listen_packet(index['packet_id'], episode_id, extract_packets)
+    qualified_rows = _collect_qualified_point_listen_rows(index, matched_packet, duration_sec)
+    timed_lines = [
+        (''.join(line['display_text'].split()), Decimal(str(line['t_start'])), Decimal(str(line['t_end'])))
+        for line in lines
+        if line['t_start'] is not None and line['t_end'] is not None
+    ]
+    eps = Decimal(str(FIRST_PUBLISH_BOUND_TIMING_EPS_SEC))
+    unbound: list[str] = []
+    for row in qualified_rows:
+        span = row.get('span')
+        needle = ''.join(span.split()) if isinstance(span, str) else ''
+        hand_start, hand_end = Decimal(str(row['t_start'])), Decimal(str(row['t_end']))
+        hits = [(start, end) for display, start, end in timed_lines if needle and needle in display]
+        if any(abs(start - hand_start) <= eps and abs(end - hand_end) <= eps for start, end in hits):
+            continue
+        windows = ', '.join(f'[{start}, {end}]' for start, end in hits)
+        unbound.append(f"{row['id']}: hand=[{hand_start}, {hand_end}], lines={windows or 'no_matching_span'}")
+    return unbound
 
 
 def _find_bound_span_timing(
