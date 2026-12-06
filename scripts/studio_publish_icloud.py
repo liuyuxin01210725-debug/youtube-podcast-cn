@@ -1196,6 +1196,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None):
     has_revision = 'media_revision' in old_record
     current = _current_episode_dir(library, job_id, old_record)
     existing = job_id in records or current.exists()
+    first_publish = job_id not in records
     has_render = any((job / name).exists() or (job / name).is_symlink() for name in RENDER_FILES)
     if receipt_sha and not has_render:
         raise PublishError('预检后逐段收据已变化，拒绝提交')
@@ -1310,10 +1311,14 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None):
                     ext_info = validate_extract_packet(raw_ext, episode_id=job_id)
                 except SidecarError as error:
                     raise PublishError(str(error)) from error
-                original_pending.write_bytes(stage / ext_name, raw_ext)
-                stage_extract_packets.append(ext_info['packet'])
-                if ext_info['is_deep_ready']:
+                is_aligned_deep = ext_info['is_deep_ready'] and (
+                    (not first_publish) or ext_info['normalized_transcript_hash'] == new_transcript_hash
+                )
+                if is_aligned_deep:
                     job_deep_packets.append(ext_info['packet'])
+                if (not first_publish) or is_aligned_deep:
+                    original_pending.write_bytes(stage / ext_name, raw_ext)
+                    stage_extract_packets.append(ext_info['packet'])
             elif existing:
                 if not (stage / ext_name).exists():
                     src_ext = None
@@ -1375,10 +1380,21 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None):
                     episode_id=job_id,
                     audio_sha256=new_audio_sha,
                     duration_sec=record['duration_sec'],
-                    extract_packets=stage_extract_packets,
+                    extract_packets=job_deep_packets if first_publish else stage_extract_packets,
                 )
             except SidecarError as error:
                 raise PublishError(str(error)) from error
+
+        # First-publish one-pass gate: require deep ready extract + validated point-listen.json.
+        if first_publish:
+            if not job_deep_packets:
+                raise PublishError(
+                    '新转首发缺少就绪导读（extract.json / extract.live.json 非 light ready），禁止发布（一次做齐）'
+                )
+            if not (stage / POINT_LISTEN_FILE).exists():
+                raise PublishError(
+                    '新转首发缺少可用 point-listen.json（先听这几段/点段），禁止发布（一次做齐）'
+                )
 
         _stage_cover(job, stage, record)
         atomic_write_json(stage / 'episode.json', record)

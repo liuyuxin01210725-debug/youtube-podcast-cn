@@ -162,6 +162,9 @@ def test_d4_gate_blocks_missing_or_partial_transcript_across_all_paths(tmp_path)
     # 3) Positive: ad segment without chinese is skipped and published
     job_ad = tmp_path / 'jobs' / 'ep-ad-ok'
     _make_render_job(job_ad, include_ad=True)
+    tr_text = '第一段中文译稿内容足够长\n第二段中文译稿内容足够长'
+    th64 = hashlib.sha256(tr_text.encode('utf-8')).hexdigest()
+    _write_json(job_ad / 'extract.json', _deep_packet(job_ad.name, th64))
     res = publisher.publish_job(job_ad, library)
     tr = json.loads((Path(res['episode_dir']) / 'transcript_zh.json').read_text(encoding='utf-8'))
     assert [seg['id'] for seg in tr['segments']] == ['seg-1', 'seg-2']
@@ -354,8 +357,18 @@ def test_v2_snapshot_l1079_and_fail_closed_and_read_translations(tmp_path, monke
     # 6c-1: non-render first publish on v2 catalog passes old_index at L1079
     job = tmp_path / 'jobs' / 'ep-v2-plain'
     job.mkdir(parents=True)
-    (job / 'output.mp3').write_bytes(b'plain-v2')
-    _write_json(job / 'transcript_zh.json', {'segments': [{'id': 's1', 'zh': '译稿一行'}]})
+    _, mp3 = _make_wav_and_mp3(job, freq=440, seconds=4)
+    audio_sha = sha256_file(mp3)
+    tr_text = '第一段中文译稿内容足够长\n第二段中文译稿内容足够长'
+    _write_json(job / 'transcript_zh.json', {
+        'timeline': 'output.mp3.seconds',
+        'audio_sha256': audio_sha,
+        'segments': [
+            {'id': 's1', 'zh': '第一段中文译稿内容足够长', 't_start': 0.0, 't_end': 2.0},
+            {'id': 's2', 'zh': '第二段中文译稿内容足够长', 't_start': 2.0, 't_end': 4.0},
+        ],
+    })
+    _write_json(job / 'extract.json', _deep_packet(job.name, compute_transcript_hash(tr_text)))
     publisher.publish_job(job, library)
     after = json.loads(listing.read_bytes())
     assert after['generation'] == 5
