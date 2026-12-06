@@ -12,6 +12,7 @@ import json
 import math
 import re
 from datetime import datetime, timezone
+from itertools import chain
 
 TRANSCRIPT_FILE = 'transcript_zh.json'
 POINT_LISTEN_FILE = 'point-listen.json'
@@ -22,6 +23,11 @@ _HEX64 = re.compile(r'^[0-9a-f]{64}$')
 _HEX_CHARS = set('0123456789abcdef')
 _MIN_PICK_COUNT = 2
 _MIN_PICK_DURATION_SEC = 1.0
+OUTPUT_TIMELINE = 'output.mp3.seconds'
+SEEK_DURATION_TOLERANCE_SEC = 0.12
+FIRST_PUBLISH_TIMELINE_ERROR = '新转首发译稿缺少成片轴（timeline 须为 output.mp3.seconds），禁止发布（一次做齐）'
+FIRST_PUBLISH_AUDIO_SHA_ERROR = '新转首发译稿 audio_sha256 缺失或与成片不一致，禁止发布（一次做齐）'
+FIRST_PUBLISH_TIMING_ERROR = '新转首发译稿句轴未落在成片时长内或缺起止时间，禁止发布（一次做齐）'
 
 
 class SidecarError(ValueError):
@@ -162,6 +168,46 @@ def validate_transcript_zh(raw_bytes: bytes, *, expected_audio_sha256: str | Non
         'lines': lines,
         'data': data,
     }
+
+
+def require_first_publish_seekable_transcript(
+    transcript_summary: dict,
+    *,
+    expected_audio_sha256: str,
+    duration_sec: float | None,
+) -> None:
+    """Require draft §4's output timeline, audio binding, and bounded sentence times."""
+    if not isinstance(transcript_summary, dict) or transcript_summary.get('timeline') != OUTPUT_TIMELINE:
+        raise SidecarError(FIRST_PUBLISH_TIMELINE_ERROR)
+
+    audio_sha = transcript_summary.get('audio_sha256')
+    if (
+        not isinstance(expected_audio_sha256, str)
+        or not isinstance(audio_sha, str)
+        or not _HEX64.fullmatch(audio_sha)
+        or audio_sha != expected_audio_sha256
+    ):
+        raise SidecarError(FIRST_PUBLISH_AUDIO_SHA_ERROR)
+
+    data = transcript_summary.get('data')
+    segments = data.get('segments') if isinstance(data, dict) else None
+    lines = transcript_summary.get('lines')
+    if not isinstance(segments, list) or not segments or not isinstance(lines, list) or not lines:
+        raise SidecarError(FIRST_PUBLISH_TIMING_ERROR)
+
+    try:
+        if not _is_finite_number(duration_sec) or duration_sec <= 0:
+            raise SidecarError(FIRST_PUBLISH_TIMING_ERROR)
+        max_end = float(duration_sec) + SEEK_DURATION_TOLERANCE_SEC
+        # Draft §4 bounds apply to raw segments and to displayed lines, including text fallback.
+        for row in chain(segments, lines):
+            if not isinstance(row, dict):
+                raise SidecarError(FIRST_PUBLISH_TIMING_ERROR)
+            start, end = row.get('t_start'), row.get('t_end')
+            if not (_is_finite_number(start) and _is_finite_number(end) and 0 <= start < end <= max_end):
+                raise SidecarError(FIRST_PUBLISH_TIMING_ERROR)
+    except OverflowError as error:
+        raise SidecarError(FIRST_PUBLISH_TIMING_ERROR) from error
 
 
 def _check_render_identity_cross(
