@@ -1125,11 +1125,19 @@ private struct EpisodeCaptionsPane: View {
         let nodesSeekable = canSeekNodes
         let linesSeekable = canSeekLines
 
-        if (hasNodes || hasLines), !dismissedCaptionTip {
+        if let hintText = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: hasNodes,
+            canSeekNodes: nodesSeekable,
+            hasLines: hasLines,
+            canSeekLines: linesSeekable,
+            hasSeekableTranscript: reading.hasSeekableTranscript
+        ), !dismissedCaptionTip {
             HStack(spacing: 8) {
-                Text("轻点句子跳到此处，长按可留一句")
+                Text(hintText)
                     .font(.system(size: 12.5))
                     .foregroundStyle(WarmPaperColor.inkTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("player.reading.originalHint")
                 Spacer(minLength: 0)
                 Button {
                     dismissedCaptionTip = true

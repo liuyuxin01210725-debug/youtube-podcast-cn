@@ -679,6 +679,169 @@ final class EpisodePresentationPolicyTests: XCTestCase {
         )
     }
 
+    func testPlayerViewCaptionsBodyWiresEpisodeCaptionsHintPolicy() throws {
+        // 通过 #filePath 定位仓内 PlayerView.swift，不依赖运行目录
+        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        var playerViewURL: URL?
+        for _ in 0..<6 {
+            let candidate = dir.appendingPathComponent("PrivateListen/PlayerView.swift")
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                playerViewURL = candidate
+                break
+            }
+            let altCandidate = dir.appendingPathComponent("ios/PrivateListen/PrivateListen/PlayerView.swift")
+            if FileManager.default.fileExists(atPath: altCandidate.path) {
+                playerViewURL = altCandidate
+                break
+            }
+            dir = dir.deletingLastPathComponent()
+        }
+
+        let resolvedURL = try XCTUnwrap(
+            playerViewURL,
+            "未能从 #filePath 向上定位到 PrivateListen/PlayerView.swift"
+        )
+        let source = try String(contentsOf: resolvedURL, encoding: .utf8)
+
+        // 1) 全文件禁止再出现硬编码说谎文案或其关键片段
+        XCTAssertFalse(
+            source.contains("轻点句子跳到此处，长按可留一句"),
+            "PlayerView.swift 仍包含已废止的硬编码字幕提示"
+        )
+        XCTAssertFalse(
+            source.contains("轻点句子跳到此处"),
+            "PlayerView.swift 不得硬编码点句跳转提示，必须由 EpisodeCaptionsHintPolicy 决策"
+        )
+        XCTAssertFalse(
+            source.contains("长按可留一句"),
+            "PlayerView.swift 不得保留过时的「长按可留一句」提示"
+        )
+
+        // 2) 精确截取 EpisodeCaptionsPane.captionsBody(reading:) 函数体
+        let signature = "private func captionsBody(reading: PlayerReading)"
+        let sigRange = try XCTUnwrap(
+            source.range(of: signature),
+            "PlayerView.swift 中未找到 \(signature)"
+        )
+        let bodyStart = try XCTUnwrap(
+            source[sigRange.upperBound...].firstIndex(of: "{"),
+            "未找到 captionsBody 函数体起始花括号"
+        )
+
+        var depth = 0
+        var bodyEnd: String.Index?
+        var idx = bodyStart
+        while idx < source.endIndex {
+            let ch = source[idx]
+            if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                depth -= 1
+                if depth == 0 {
+                    bodyEnd = source.index(after: idx)
+                    break
+                }
+            }
+            idx = source.index(after: idx)
+        }
+
+        let resolvedEnd = try XCTUnwrap(bodyEnd, "未能匹配 captionsBody 函数体闭合花括号")
+        let captionsBodySlice = String(source[sigRange.lowerBound..<resolvedEnd])
+
+        // 3) 锁定 if-let 判空门控（hintText == nil 不展示）、同一调用收口、5 个入参映射、Text(hintText) 绑定、dismiss 外壳与 UITest 无障碍 id
+        XCTAssertFalse(
+            captionsBodySlice.contains("if (hasNodes || hasLines)"),
+            "captionsBody 不得保留旧的 (hasNodes || hasLines) 恒显条件，必须由 hintText != nil 门控"
+        )
+
+        let callAnchor = "if let hintText = EpisodeCaptionsHintPolicy.hintText("
+        let callRange = try XCTUnwrap(
+            captionsBodySlice.range(of: callAnchor),
+            "captionsBody 必须通过 if let hintText = EpisodeCaptionsHintPolicy.hintText(...) 解包门控"
+        )
+        let afterCall = captionsBodySlice[callRange.lowerBound...]
+        let headerEnd = try XCTUnwrap(
+            afterCall.firstIndex(of: "{"),
+            "未找到 if let hintText = EpisodeCaptionsHintPolicy.hintText(...) 条件块的起始花括号"
+        )
+        let callHeaderRaw = String(afterCall[...headerEnd])
+        let callHeaderCompact = callHeaderRaw
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        XCTAssertFalse(
+            callHeaderCompact.contains("??"),
+            "hintText 门控不得使用 ?? 空壳兜底，必须在 nil 时整块不展示"
+        )
+        XCTAssertTrue(
+            callHeaderCompact.hasSuffix("), !dismissedCaptionTip {"),
+            "同一 EpisodeCaptionsHintPolicy.hintText(...) 调用必须直接以 ), !dismissedCaptionTip { 收口"
+        )
+        XCTAssertTrue(
+            callHeaderCompact.contains("hasNodes: hasNodes"),
+            "captionsBody 必须透传 hasNodes: hasNodes"
+        )
+        XCTAssertTrue(
+            callHeaderCompact.contains("canSeekNodes: nodesSeekable"),
+            "captionsBody 必须透传 canSeekNodes: nodesSeekable"
+        )
+        XCTAssertTrue(
+            callHeaderCompact.contains("hasLines: hasLines"),
+            "captionsBody 必须透传 hasLines: hasLines"
+        )
+        XCTAssertTrue(
+            callHeaderCompact.contains("canSeekLines: linesSeekable"),
+            "captionsBody 必须透传 canSeekLines: linesSeekable"
+        )
+        XCTAssertTrue(
+            callHeaderCompact.contains("hasSeekableTranscript: reading.hasSeekableTranscript"),
+            "captionsBody 必须透传 reading.hasSeekableTranscript 给策略矩阵"
+        )
+
+        var tipDepth = 0
+        var tipEnd: String.Index?
+        var tipIdx = headerEnd
+        while tipIdx < afterCall.endIndex {
+            let ch = afterCall[tipIdx]
+            if ch == "{" {
+                tipDepth += 1
+            } else if ch == "}" {
+                tipDepth -= 1
+                if tipDepth == 0 {
+                    tipEnd = afterCall.index(after: tipIdx)
+                    break
+                }
+            }
+            tipIdx = afterCall.index(after: tipIdx)
+        }
+        let resolvedTipEnd = try XCTUnwrap(tipEnd, "未能匹配 if let hintText 条件块闭合花括号")
+        let tipBranchSlice = String(afterCall[..<resolvedTipEnd])
+
+        let textRange = try XCTUnwrap(
+            tipBranchSlice.range(of: "Text(hintText)"),
+            "captionsBody 顶部 tip 正文必须直接渲染策略返回值 Text(hintText)"
+        )
+        let idRange = try XCTUnwrap(
+            tipBranchSlice.range(of: ".accessibilityIdentifier(\"player.reading.originalHint\")"),
+            "captionsBody 顶部 tip 文本必须恢复 player.reading.originalHint 标识符"
+        )
+        XCTAssertLessThan(
+            textRange.upperBound,
+            idRange.lowerBound,
+            "player.reading.originalHint 必须挂在 Text(hintText) 链上"
+        )
+        let betweenTextAndID = String(tipBranchSlice[textRange.upperBound..<idRange.lowerBound])
+        XCTAssertFalse(
+            betweenTextAndID.contains("Spacer(") || betweenTextAndID.contains("Button"),
+            "player.reading.originalHint 必须直接附着在 Text(hintText) 上，不得挂到其他控件"
+        )
+        XCTAssertTrue(
+            tipBranchSlice.contains("dismissedCaptionTip = true"),
+            "captionsBody 必须保留关闭按钮写入 dismissedCaptionTip = true 的行为"
+        )
+    }
+
     func testSeekableTranscriptLineSentenceSheetAndNoBackToCurrentRegression() {
         let seekableLineTarget = EpisodeSentenceTarget(
             sentenceID: "paragraph-0",
