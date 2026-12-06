@@ -39,12 +39,18 @@ from studio_edge_input import (EDGE_INPUT_VERSION, SILENCE_FRAMES, SILENCE_RATE,
 from studio_recovery import _sync_dir, decode_json_object
 from studio_sidecars import (
     EXTRACT_FILES,
+    FIRST_PUBLISH_AUDIO_SHA_ERROR,
+    FIRST_PUBLISH_TIMELINE_ERROR,
+    FIRST_PUBLISH_TIMING_ERROR,
+    OUTPUT_TIMELINE,
     POINT_LISTEN_FILE,
     SIDECAR_FILES,
     SidecarError,
     TRANSCRIPT_FILE,
     build_point_listen_from_bound_segments,
+    decode_json_strict,
     materialize_transcript_zh_from_document,
+    require_first_publish_seekable_transcript,
     validate_extract_packet,
     validate_point_listen,
     validate_transcript_zh,
@@ -1289,13 +1295,29 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None):
         else:
             raise PublishError('缺少中文译稿 transcript_zh.json，禁止发布（D4）')
 
+        raw_tr = original_pending.read_bytes(stage / TRANSCRIPT_FILE)
         try:
             tr_summary = validate_transcript_zh(
-                original_pending.read_bytes(stage / TRANSCRIPT_FILE),
-                expected_audio_sha256=new_audio_sha,
+                raw_tr,
+                expected_audio_sha256=None if first_publish else new_audio_sha,
             )
+            if first_publish:
+                require_first_publish_seekable_transcript(
+                    tr_summary,
+                    expected_audio_sha256=new_audio_sha,
+                    duration_sec=record['duration_sec'],
+                )
         except SidecarError as error:
+            if first_publish and str(error) == '中文译稿 audio_sha256 格式无效':
+                # The validator decoded these same bytes before rejecting the hash format.
+                if decode_json_strict(raw_tr).get('timeline') != OUTPUT_TIMELINE:
+                    raise PublishError(FIRST_PUBLISH_TIMELINE_ERROR) from error
+                raise PublishError(FIRST_PUBLISH_AUDIO_SHA_ERROR) from error
             raise PublishError(str(error)) from error
+        except OverflowError as error:
+            if first_publish:
+                raise PublishError(FIRST_PUBLISH_TIMING_ERROR) from error
+            raise
         new_transcript_hash = tr_summary['transcript_hash']
 
         # Stage extract.json / extract.live.json and apply preserve/stale rules.
