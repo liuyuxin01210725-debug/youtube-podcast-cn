@@ -69,13 +69,21 @@ final class LibraryStore: ObservableObject {
     private struct VerificationSignature: Equatable {
         let root: URL
         let fingerprintsByMediaKey: [String: [String: RevisionAssetVerifier.FileFingerprint?]]
+        let previousAudioChecks: [String: PreviousAudioCheck]
 
         func covers(_ other: VerificationSignature) -> Bool {
             guard root == other.root else { return false }
             return other.fingerprintsByMediaKey.allSatisfy { key, fingerprints in
                 fingerprintsByMediaKey[key] == fingerprints
+                    && previousAudioChecks[key] == other.previousAudioChecks[key]
             }
         }
+    }
+
+    private struct PreviousAudioCheck: Equatable, Sendable {
+        let path: String
+        let mediaKey: String
+        let expectedSHA: String
     }
 
     private struct VerificationOutcome: Sendable {
@@ -85,6 +93,8 @@ final class LibraryStore: ObservableObject {
         let unavailableReason: Episode.UnavailableReason?
         let revisionFiles: Set<String>
         let artworkFile: String?
+        let previousAudioCheck: PreviousAudioCheck?
+        let verifiedPreviousAudio: Bool
     }
 
     private final class VerificationFlight: @unchecked Sendable {
@@ -137,12 +147,19 @@ final class LibraryStore: ObservableObject {
     /// In-process ingest lock. Must not live in UserDefaults: a crash would stick it.
     private var ingestBusy = false
 
+    private let injectedRevisionAudioSHAByMediaKey: [String: String]
+    private var revisionAudioSHAByMediaKey: [String: String]
+    private var previousAudioChecks: [String: PreviousAudioCheck] = [:]
+
     init(defaults: UserDefaults = .standard, loadLibraryOnInit: Bool = true,
          documentsDirectory: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
          ossConfig: OSSConfig? = nil,
          ossPuller: OSSEpisodePuller? = nil,
          progressDataWriter: ((Data, String) -> Bool)? = nil,
-         progressDataReader: ((String) -> Data?)? = nil) {
+         progressDataReader: ((String) -> Data?)? = nil,
+         revisionAudioSHAByMediaKey: [String: String] = [:]) {
+        self.injectedRevisionAudioSHAByMediaKey = revisionAudioSHAByMediaKey
+        self.revisionAudioSHAByMediaKey = revisionAudioSHAByMediaKey
         self.defaults = defaults
         self.progressDataWriter = progressDataWriter ?? { data, key in
             defaults.set(data, forKey: key)
@@ -219,62 +236,111 @@ final class LibraryStore: ObservableObject {
 
     private func mediaKey(for id: String) -> String { visibleByID[id]?.mediaKey ?? id }
 
-    /// Prefer the current media key. Fall back to the bare catalog id only when
-    /// no revision-qualified key exists yet (same-bytes gen2 promotion). A later
-    /// unmapped audio revision must not inherit that bare-id cursor.
-    nonisolated static func hasRevisionQualifiedKey(in progress: [String: ListenMark], episodeID: String) -> Bool {
+    nonisolated private static func isRevisionQualifiedKey(_ key: String, episodeID: String) -> Bool {
         let prefix = episodeID + "."
-        return progress.keys.contains { $0.hasPrefix(prefix) }
+        return key.hasPrefix(prefix) && EpisodeID.isRevisionDigest(String(key.dropFirst(prefix.count)))
+    }
+
+    nonisolated private static func normalizedAudioSHA(_ raw: String?) -> String? {
+        guard var sha = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
+        if sha.hasPrefix("sha256:") {
+            sha = sha.dropFirst("sha256:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return EpisodeID.isRevisionDigest(sha) ? sha : nil
+    }
+
+    nonisolated private static func sameAudioDonorKey(
+        in progress: [String: ListenMark],
+        touched: [String: TimeInterval],
+        mediaKey: String,
+        episodeID: String,
+        revisionAudioSHAByMediaKey: [String: String]
+    ) -> String? {
+        guard isRevisionQualifiedKey(mediaKey, episodeID: episodeID),
+              let sha = normalizedAudioSHA(revisionAudioSHAByMediaKey[mediaKey]) else { return nil }
+        func rank(_ entry: (key: String, value: ListenMark)) -> (TimeInterval, Int, Double, String) {
+            (touched[entry.key] ?? 0, entry.value.finished ? 1 : 0, entry.value.seconds, entry.key)
+        }
+        return progress.lazy.filter { entry in
+            entry.key != mediaKey
+                && isRevisionQualifiedKey(entry.key, episodeID: episodeID)
+                && normalizedAudioSHA(revisionAudioSHAByMediaKey[entry.key]) == sha
+        }.max { rank($0) < rank($1) }?.key
+    }
+
+    /// The bare catalog id is only a source before the episode has any revision mark.
+    nonisolated private static func listenMarkSourceKey(
+        in progress: [String: ListenMark],
+        touched: [String: TimeInterval],
+        mediaKey: String,
+        episodeID: String,
+        revisionAudioSHAByMediaKey: [String: String]
+    ) -> String? {
+        if progress[mediaKey] != nil || mediaKey == episodeID { return mediaKey }
+        if let donor = sameAudioDonorKey(
+            in: progress, touched: touched, mediaKey: mediaKey, episodeID: episodeID,
+            revisionAudioSHAByMediaKey: revisionAudioSHAByMediaKey
+        ) { return donor }
+        return progress.keys.contains { isRevisionQualifiedKey($0, episodeID: episodeID) } ? nil : episodeID
     }
 
     nonisolated static func resolvedListenMark(
         in progress: [String: ListenMark],
+        touched: [String: TimeInterval] = [:],
         mediaKey: String,
-        episodeID: String
+        episodeID: String,
+        revisionAudioSHAByMediaKey: [String: String] = [:]
     ) -> ListenMark? {
-        if let mark = progress[mediaKey] { return mark }
-        if mediaKey != episodeID, Self.hasRevisionQualifiedKey(in: progress, episodeID: episodeID) {
-            return nil
-        }
-        return progress[episodeID]
+        listenMarkSourceKey(
+            in: progress, touched: touched, mediaKey: mediaKey, episodeID: episodeID,
+            revisionAudioSHAByMediaKey: revisionAudioSHAByMediaKey
+        ).flatMap { progress[$0] }
     }
 
     nonisolated static func resolvedTouch(
         in touched: [String: TimeInterval],
         progress: [String: ListenMark],
         mediaKey: String,
-        episodeID: String
+        episodeID: String,
+        revisionAudioSHAByMediaKey: [String: String] = [:]
     ) -> TimeInterval {
         if let value = touched[mediaKey] { return value }
-        if mediaKey != episodeID, Self.hasRevisionQualifiedKey(in: progress, episodeID: episodeID) {
-            return 0
-        }
-        return touched[episodeID] ?? 0
+        return listenMarkSourceKey(
+            in: progress, touched: touched, mediaKey: mediaKey, episodeID: episodeID,
+            revisionAudioSHAByMediaKey: revisionAudioSHAByMediaKey
+        ).flatMap { touched[$0] } ?? 0
+    }
+
+    private func listenMark(mediaKey: String, episodeID: String) -> ListenMark? {
+        Self.resolvedListenMark(
+            in: progress, touched: continueTouched, mediaKey: mediaKey, episodeID: episodeID,
+            revisionAudioSHAByMediaKey: revisionAudioSHAByMediaKey
+        )
     }
 
     private func listenMark(for id: String) -> ListenMark? {
-        let key = mediaKey(for: id)
-        return Self.resolvedListenMark(in: progress, mediaKey: key, episodeID: id)
+        listenMark(mediaKey: mediaKey(for: id), episodeID: id)
     }
 
     private func listenMark(for episode: Episode) -> ListenMark? {
-        Self.resolvedListenMark(in: progress, mediaKey: episode.mediaKey, episodeID: episode.id)
+        listenMark(mediaKey: episode.mediaKey, episodeID: episode.id)
     }
 
-    /// Copy a bare-id mark onto the current media key when that key is still empty
-    /// and no other revision key exists. Never overwrites a newer key; leaves the
-    /// bare-id record in place.
-    private func adoptLegacyListenMarks(in episodes: [Episode]) {
+    /// Persist the resolved source under an empty revision key and retain its source record.
+    func adoptLegacyListenMarks(in episodes: [Episode]) {
         var changed = false
         var touchesChanged = false
         for episode in episodes where episode.unavailableReason == nil {
             let key = episode.mediaKey
-            guard key != episode.id, progress[key] == nil else { continue }
-            guard !Self.hasRevisionQualifiedKey(in: progress, episodeID: episode.id) else { continue }
-            guard let mark = progress[episode.id] else { continue }
+            guard Self.isRevisionQualifiedKey(key, episodeID: episode.id), progress[key] == nil,
+                  previousAudioChecks[key] == nil,
+                  let source = Self.listenMarkSourceKey(
+                    in: progress, touched: continueTouched, mediaKey: key, episodeID: episode.id,
+                    revisionAudioSHAByMediaKey: revisionAudioSHAByMediaKey
+                  ), let mark = progress[source] else { continue }
             progress[key] = mark
             changed = true
-            if continueTouched[key] == nil, let touched = continueTouched[episode.id] {
+            if continueTouched[key] == nil, let touched = continueTouched[source] {
                 continueTouched[key] = touched
                 touchesChanged = true
             }
@@ -363,7 +429,7 @@ final class LibraryStore: ObservableObject {
     private func remember(mediaKey: String, seconds: Double, duration: Double, finished: Bool?) -> Bool {
         guard seconds.isFinite, seconds >= 0, !mediaKey.isEmpty else { return false }
         let episodeID = episodeID(fromProgressKey: mediaKey)
-        let current = Self.resolvedListenMark(in: progress, mediaKey: mediaKey, episodeID: episodeID)
+        let current = listenMark(mediaKey: mediaKey, episodeID: episodeID)
         let wasFinished = current?.finished == true
         var map = progress
         if map[mediaKey] == nil, let inherited = current {
@@ -477,7 +543,8 @@ final class LibraryStore: ObservableObject {
                     in: continueTouched,
                     progress: progress,
                     mediaKey: episode.mediaKey,
-                    episodeID: episode.id
+                    episodeID: episode.id,
+                    revisionAudioSHAByMediaKey: revisionAudioSHAByMediaKey
                 ),
                 replaySeconds: entry.replaySeconds
             )
@@ -632,6 +699,8 @@ final class LibraryStore: ObservableObject {
         guard let root else {
             cancelBackgroundVerification()
             revisionSpecsByKey = [:]
+            revisionAudioSHAByMediaKey = injectedRevisionAudioSHAByMediaKey
+            previousAudioChecks = [:]
             lastSnapshot = nil
             visibleByID = [:]
             episodes = []
@@ -649,9 +718,12 @@ final class LibraryStore: ObservableObject {
         if loaded.result.accepted {
             lastSnapshot = (root, loaded.result.episodes)
             revisionSpecsByKey = loaded.specsByKey
+            collectRevisionAudioEvidence(in: loaded.result.episodes)
             pruneInFlightVerifications(keepingKeys: Set(loaded.specsByKey.keys))
         } else if lastSnapshot?.root != root {
             revisionSpecsByKey = [:]
+            revisionAudioSHAByMediaKey = injectedRevisionAudioSHAByMediaKey
+            previousAudioChecks = [:]
             pruneInFlightVerifications(keepingKeys: [])
         }
         let visible = lastSnapshot?.root == root ? lastSnapshot?.episodes ?? [] : []
@@ -667,6 +739,30 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    private func collectRevisionAudioEvidence(in episodes: [Episode]) {
+        revisionAudioSHAByMediaKey = injectedRevisionAudioSHAByMediaKey
+        previousAudioChecks = [:]
+        for episode in episodes {
+            let key = episode.mediaKey
+            guard let spec = revisionSpecsByKey[key],
+                  let declaredSHA = spec.revision.files["output.mp3"] else { continue }
+            if revisionAudioSHAByMediaKey[key] == nil,
+               case .verified = revisionVerifier.lightweightStatus(episode.audioURL, digest: declaredSHA) {
+                revisionAudioSHAByMediaKey[key] = declaredSHA
+            }
+            let path = spec.revision.previousPath
+            guard progress[key] == nil,
+                  path.hasPrefix("objects/") || path.hasPrefix("revisions/\(episode.id)/"),
+                  let revision = path.split(separator: "/").last,
+                  EpisodeID.isRevisionDigest(String(revision)) else { continue }
+            let previousKey = "\(episode.id).\(revision)"
+            guard progress[previousKey] != nil, injectedRevisionAudioSHAByMediaKey[previousKey] == nil,
+                  let expectedSHA = Self.normalizedAudioSHA(injectedRevisionAudioSHAByMediaKey[key] ?? declaredSHA)
+            else { continue }
+            previousAudioChecks[key] = PreviousAudioCheck(path: path, mediaKey: previousKey, expectedSHA: expectedSHA)
+        }
+    }
+
     func waitForVerification() async {
         while let task = verificationTask {
             await task.value
@@ -677,6 +773,7 @@ final class LibraryStore: ObservableObject {
         if episode.unavailableReason != nil || episode.mediaRevision == nil {
             return true
         }
+        if previousAudioChecks[episode.mediaKey] != nil { return false }
         guard let spec = revisionSpecsByKey[episode.mediaKey] else {
             return true
         }
@@ -721,12 +818,14 @@ final class LibraryStore: ObservableObject {
             let generation = verificationGeneration
             let verifier = revisionVerifier
             let episodeID = current.id
+            let previousAudioCheck = previousAudioChecks[key]
             let driver = Task<Episode?, Never> { [weak self] in
                 let outcome = await Self.runSingleVerification(
                     episodeID: episodeID,
                     mediaKey: key,
                     spec: spec,
-                    verifier: verifier
+                    verifier: verifier,
+                    previousAudioCheck: previousAudioCheck
                 )
                 guard let self else { return nil }
                 guard let outcome else { return nil }
@@ -791,7 +890,9 @@ final class LibraryStore: ObservableObject {
             }
             fingerprintsByMediaKey[ep.mediaKey] = fileMap
         }
-        let signature = VerificationSignature(root: root, fingerprintsByMediaKey: fingerprintsByMediaKey)
+        let signature = VerificationSignature(
+            root: root, fingerprintsByMediaKey: fingerprintsByMediaKey, previousAudioChecks: previousAudioChecks
+        )
         if verificationTask != nil,
            let active = activeVerificationSignature,
            active.covers(signature) {
@@ -802,9 +903,10 @@ final class LibraryStore: ObservableObject {
         verificationGeneration &+= 1
         let generation = verificationGeneration
         activeVerificationSignature = signature
-        let workItems: [(id: String, mediaKey: String, spec: RevisionSpec)] = orderedPending.compactMap { ep in
+        let workItems: [(id: String, mediaKey: String, spec: RevisionSpec, previousAudioCheck: PreviousAudioCheck?)] =
+            orderedPending.compactMap { ep in
             guard let spec = revisionSpecsByKey[ep.mediaKey] else { return nil }
-            return (ep.id, ep.mediaKey, spec)
+            return (ep.id, ep.mediaKey, spec, previousAudioChecks[ep.mediaKey])
         }
         let verifier = revisionVerifier
         verificationTask = Task.detached(priority: .utility) { [weak self] in
@@ -816,6 +918,7 @@ final class LibraryStore: ObservableObject {
                         mediaKey: item.mediaKey,
                         spec: item.spec,
                         verifier: verifier,
+                        previousAudioCheck: item.previousAudioCheck,
                         checkCancellation: true
                     )
                     if Task.isCancelled { break }
@@ -850,12 +953,25 @@ final class LibraryStore: ObservableObject {
         let changed = old.unavailableReason != outcome.unavailableReason
             || old.revisionFiles != outcome.revisionFiles
             || old.artworkFile != outcome.artworkFile
-        guard changed else { return old }
 
         var updated = old
         updated.unavailableReason = outcome.unavailableReason
         updated.revisionFiles = outcome.revisionFiles
         updated.artworkFile = outcome.artworkFile
+
+        if let check = outcome.previousAudioCheck, previousAudioChecks[outcome.mediaKey] == check {
+            previousAudioChecks.removeValue(forKey: outcome.mediaKey)
+            if outcome.verifiedPreviousAudio {
+                revisionAudioSHAByMediaKey[check.mediaKey] = check.expectedSHA
+            }
+        }
+        if updated.unavailableReason == nil,
+           let sha = revisionSpecsByKey[outcome.mediaKey]?.revision.files["output.mp3"],
+           case .verified = revisionVerifier.lightweightStatus(updated.audioURL, digest: sha) {
+            revisionAudioSHAByMediaKey[outcome.mediaKey] = injectedRevisionAudioSHAByMediaKey[outcome.mediaKey] ?? sha
+            adoptLegacyListenMarks(in: [updated])
+        }
+        guard changed else { return old }
 
         var nextEpisodes = episodes
         nextEpisodes[index] = updated
@@ -877,7 +993,8 @@ final class LibraryStore: ObservableObject {
         episodeID: String,
         mediaKey: String,
         spec: RevisionSpec,
-        verifier: RevisionAssetVerifier
+        verifier: RevisionAssetVerifier,
+        previousAudioCheck: PreviousAudioCheck?
     ) async -> VerificationOutcome? {
         let detached = Task.detached(priority: .userInitiated) { () -> VerificationOutcome? in
             do {
@@ -886,6 +1003,7 @@ final class LibraryStore: ObservableObject {
                     mediaKey: mediaKey,
                     spec: spec,
                     verifier: verifier,
+                    previousAudioCheck: previousAudioCheck,
                     checkCancellation: true
                 )
             } catch is CancellationError {
@@ -906,6 +1024,7 @@ final class LibraryStore: ObservableObject {
         mediaKey: String,
         spec: RevisionSpec,
         verifier: RevisionAssetVerifier,
+        previousAudioCheck: PreviousAudioCheck?,
         checkCancellation: Bool
     ) throws -> VerificationOutcome {
         var verified = Set<String>()
@@ -943,14 +1062,58 @@ final class LibraryStore: ObservableObject {
         } else {
             artworkFile = nil
         }
+        let verifiedPreviousAudio = unavailableReason == nil && previousAudioCheck.map { check in
+            verifiesPreviousAudio(check, episodeID: episodeID, in: spec.root, verifier: verifier)
+        } == true
         return VerificationOutcome(
             episodeID: episodeID,
             mediaKey: mediaKey,
             root: spec.root,
             unavailableReason: unavailableReason,
             revisionFiles: verified,
-            artworkFile: artworkFile
+            artworkFile: artworkFile,
+            previousAudioCheck: previousAudioCheck,
+            verifiedPreviousAudio: verifiedPreviousAudio
         )
+    }
+
+    /// Installed objects contain assets, while the publisher's files map lives in the catalog.
+    /// Rebuild that map for the single previous object and verify its content address.
+    nonisolated private static func verifiesPreviousAudio(
+        _ check: PreviousAudioCheck, episodeID: String, in root: URL, verifier: RevisionAssetVerifier
+    ) -> Bool {
+        do {
+            let folder = try LibrarySnapshot.path(check.path, in: root, directory: true)
+            let metadataURL = try LibrarySnapshot.path("episode.json", in: folder)
+            guard let metadataStamp = verifier.fingerprint(of: metadataURL) else { return false }
+            let metadataBytes = try Data(contentsOf: metadataURL)
+            guard let metadata = try JSONSerialization.jsonObject(with: metadataBytes) as? [String: Any],
+                  verifier.fingerprint(of: metadataURL) == metadataStamp else { return false }
+            let owners = [metadata["id"], metadata["episode_id"]].compactMap { $0 }
+            guard !owners.isEmpty || check.path.hasPrefix("revisions/\(episodeID)/"),
+                  owners.allSatisfy({ $0 as? String == episodeID }) else { return false }
+
+            let audio = try LibrarySnapshot.path("output.mp3", in: folder)
+            try verifier.validate(audio, digest: check.expectedSHA, checkCancellation: true)
+            let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            var files = ["output.mp3": check.expectedSHA, "episode.json": LibrarySnapshot.digest(metadataBytes)]
+            for name in names where files[name] == nil {
+                let asset = try LibrarySnapshot.path(name, in: folder)
+                guard let stamp = verifier.fingerprint(of: asset) else { return false }
+                files[name] = try RevisionAssetVerifier.streamDigestAndSize(of: asset, checkCancellation: true).digest
+                guard verifier.fingerprint(of: asset) == stamp else { return false }
+            }
+            guard let digest = check.path.split(separator: "/").last else { return false }
+            let previous = MediaRevision(
+                sha256: String(digest), path: check.path, previousPath: "episodes/\(episodeID)",
+                resumePolicy: "reset_unmapped", files: files
+            )
+            return previous.isValid(for: episodeID)
+                && verifier.fingerprint(of: metadataURL) == metadataStamp
+                && verifier.lightweightStatus(audio, digest: check.expectedSHA) == .verified
+        } catch {
+            return false
+        }
     }
 
     /// The Documents catalog switch is serialized with reads and other commits
@@ -2248,15 +2411,6 @@ extension LibraryStore {
         if fault == .diskFull { throw LibrarySnapshotError.rejectedIngest }
         let committed = try Self.commitSnapshot(stamped, expecting: LibrarySnapshot.digest(before), in: libraryRoot)
         reload()
-        // Same-bytes migration is not a content revision. Copy the legacy id
-        // mark onto the new media key so progress stays visible, and keep the
-        // original id key as the source record.
-        for episode in episodes {
-            if progress[episode.mediaKey] == nil, let mark = progress[episode.id] {
-                progress[episode.mediaKey] = mark
-            }
-        }
-        saveProgressMap()
         let _ = committed
         let record = CatalogTransaction(requestDigest: digest, generation: generation, resultDigest: result)
         return try persistReceipt(txId: txId, record: record, rebuilt: false, fault: fault)
