@@ -4,16 +4,20 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from studio_engine import StudioEngine, fingerprint
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from studio_engine import StudioEngine
 from temporary_audio import sha256_file
 from studio_artwork import solid_placeholder_png
 from studio_publish_icloud import (
     PublishError,
     compose_display_title,
+    contains_cjk,
+    episode_title,
     fetch_youtube_metadata,
     looks_like_url_title,
     main,
@@ -24,6 +28,8 @@ from studio_publish_icloud import (
     youtube_id_from_url,
 )
 from studio_server import Studio, write
+from test_publish_chinese_title_gate import _add_first_publish_sidecars
+from test_studio_publish_sidecars import _make_render_job, _make_wav_and_mp3
 
 
 
@@ -70,6 +76,21 @@ class PublishTests(unittest.TestCase):
         write(job / 'transcript_zh.json', {'segments': [{'id': 'seg-1', 'zh': f'{title}测试译稿'}]})
         return job
 
+    def _make_first_publish_job(self, root, *, title='https://www.youtube.com/watch?v=Jk7RAkFN4vk'):
+        job = Path(root) / '6d898d4192de495fafcec86b9c938430'
+        _, audio_sha = _make_render_job(job)
+        write(job / 'state.json', {'title': title, 'status': 'complete', 'action': 'render'})
+        _add_first_publish_sidecars(job, audio_sha)
+        return job
+
+    def _make_legacy_first_publish_job(self, root, name='6d898d4192de495fafcec86b9c938430', *,
+                                       title='肌酸对谈', youtube='https://www.youtube.com/watch?v=MM-C3JqCXBk',
+                                       freq=440):
+        job = self.make_job(root, name, title=title, youtube=youtube)
+        _, audio = _make_wav_and_mp3(job, freq=freq)
+        _add_first_publish_sidecars(job, sha256_file(audio))
+        return job
+
     def test_youtube_id_parser(self):
         self.assertEqual(youtube_id_from_url('https://www.youtube.com/watch?v=MM-C3JqCXBk&t=12'), 'MM-C3JqCXBk')
         self.assertEqual(youtube_id_from_url('https://youtu.be/MM-C3JqCXBk'), 'MM-C3JqCXBk')
@@ -80,16 +101,16 @@ class PublishTests(unittest.TestCase):
 
     def test_publish_copies_orders_and_rejects_unbound_replacement(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
-            older = self.make_job(root, 'job-older', '较早的一期', audio=b'old')
-            newer = self.make_job(root, 'job-newer', '最新的一期', audio=b'new')
+            older = self._make_legacy_first_publish_job(root, 'job-older', title='较早的一期')
+            newer = self._make_legacy_first_publish_job(root, 'job-newer', title='最新的一期', freq=660)
+            newer_audio = (newer / 'output.mp3').read_bytes()
             os.utime(older / 'output.mp3', (1_000, 1_000))
             os.utime(newer / 'output.mp3', (2_000, 2_000))
-            with patch('studio_publish_icloud.shutil.which', return_value=None):
-                first = publish_job(older, library)
-                second = publish_job(newer, library)
+            first = publish_job(older, library)
+            second = publish_job(newer, library)
             self.assertEqual(first['youtube_id'], 'MM-C3JqCXBk')
-            self.assertIsNone(first['duration_sec'])
-            self.assertEqual((Path(library) / 'episodes' / 'job-newer' / 'output.mp3').read_bytes(), b'new')
+            self.assertGreaterEqual(first['duration_sec'], 2.0)
+            self.assertEqual((Path(library) / 'episodes' / 'job-newer' / 'output.mp3').read_bytes(), newer_audio)
             self.assertNotEqual((newer / 'output.mp3').stat().st_ino, (Path(library) / 'episodes' / 'job-newer' / 'output.mp3').stat().st_ino)
             self.assertFalse(list(Path(library).rglob('*.partial')))
             self.assertFalse(list(Path(library).rglob('*.tmp')))
@@ -106,7 +127,7 @@ class PublishTests(unittest.TestCase):
             with self.assertRaisesRegex(PublishError, '同编号新版需要可核验'):
                 publish_job(newer, library)
             self.assertEqual((Path(library) / 'library.json').read_bytes(), before)
-            self.assertEqual((Path(library) / 'episodes' / 'job-newer' / 'output.mp3').read_bytes(), b'new')
+            self.assertEqual((Path(library) / 'episodes' / 'job-newer' / 'output.mp3').read_bytes(), newer_audio)
             status = json.loads((newer / 'private-listen.json').read_text(encoding='utf-8'))
             self.assertTrue(status['ok'])
             self.assertEqual(status['episode_id'], 'job-newer')
@@ -128,10 +149,10 @@ class PublishTests(unittest.TestCase):
 
     def test_metadata_title_and_video_id_win(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
-            job = self.make_job(root, title='https://youtu.be/zzzzzzzzzzz')
+            job = self._make_first_publish_job(root, title='https://youtu.be/zzzzzzzzzzz')
             write(job / 'metadata.json', {'source_title': '肌酸：该怎么吃', 'video_id': 'dQw4w9WgXcQ'})
-            publish_job(job, library)
-            episode = json.loads((Path(library) / 'episodes' / job.name / 'episode.json').read_text(encoding='utf-8'))
+            published = publish_job(job, library)
+            episode = json.loads((Path(published['episode_dir']) / 'episode.json').read_bytes())
             self.assertEqual(episode['title'], '肌酸：该怎么吃')
             self.assertEqual(episode['youtube_id'], 'dQw4w9WgXcQ')
             self.assertFalse(looks_like_url_title(episode['title']))
@@ -139,7 +160,7 @@ class PublishTests(unittest.TestCase):
     def test_url_only_candidates_never_publish_as_title(self):
         url = 'https://www.youtube.com/watch?v=Jk7RAkFN4vk'
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
-            job = self.make_job(root, '6d898d4192de495fafcec86b9c938430', title=url, youtube=url)
+            job = self._make_first_publish_job(root, title=url)
             write(job / 'metadata.json', {
                 'source_title': url,
                 'title': 'https://youtu.be/Jk7RAkFN4vk',
@@ -147,8 +168,11 @@ class PublishTests(unittest.TestCase):
                 'video_id': 'Jk7RAkFN4vk',
                 'webpage_url': url,
             })
-            publish_job(job, library)
-            episode = json.loads((Path(library) / 'episodes' / job.name / 'episode.json').read_text(encoding='utf-8'))
+            with self.assertRaisesRegex(PublishError, '新转首发展示标题缺少中文'):
+                publish_job(job, library)
+            self.assertFalse((Path(library) / 'library.json').exists())
+            published = publish_job(job, library, allow_untranslated_title=True)
+            episode = json.loads((Path(published['episode_dir']) / 'episode.json').read_bytes())
             listing = json.loads((Path(library) / 'library.json').read_text(encoding='utf-8'))
             for title in (episode['title'], listing['episodes'][0]['title']):
                 self.assertFalse(looks_like_url_title(title))
@@ -161,7 +185,7 @@ class PublishTests(unittest.TestCase):
         url = 'https://www.youtube.com/watch?v=Jk7RAkFN4vk'
         english = 'Creatine Expert: Creatine Is The Secret To Weight Loss'
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
-            job = self.make_job(root, '6d898d4192de495fafcec86b9c938430', title=url, youtube=url)
+            job = self._make_first_publish_job(root, title=url)
             seen = []
 
             def translator(topic):
@@ -176,8 +200,8 @@ class PublishTests(unittest.TestCase):
                 webpage_url=url,
                 translator=translator,
             )
-            publish_job(job, library)
-            episode = json.loads((Path(library) / 'episodes' / job.name / 'episode.json').read_text(encoding='utf-8'))
+            published = publish_job(job, library)
+            episode = json.loads((Path(published['episode_dir']) / 'episode.json').read_bytes())
             metadata = json.loads((job / 'metadata.json').read_text(encoding='utf-8'))
             self.assertEqual(seen, [english])
             self.assertNotIn('Diary', seen[0])
@@ -189,23 +213,41 @@ class PublishTests(unittest.TestCase):
             self.assertFalse(looks_like_url_title(episode['title']))
             self.assertTrue(any('\u4e00' <= char <= '\u9fff' for char in episode['title']))
 
-    def test_missing_translator_falls_back_without_publishing_a_url(self):
-        url = 'https://www.youtube.com/watch?v=Jk7RAkFN4vk'
-        english = 'Creatine Expert: Creatine Is The Secret To Weight Loss | The Diary Of A CEO'
+    def _make_missing_translator_job(self, root):
+        job = self._make_first_publish_job(root)
+        remember_source_title(
+            job,
+            source_title='Creatine Expert: Creatine Is The Secret To Weight Loss | The Diary Of A CEO',
+            channel='The Diary Of A CEO',
+            video_id='Jk7RAkFN4vk',
+            translator=lambda topic: None,
+        )
+        self.assertFalse(contains_cjk(episode_title(job, job.name)))
+        metadata = json.loads((job / 'metadata.json').read_bytes())
+        self.assertEqual(metadata['title_status'], 'untranslated')
+        self.assertNotIn('display_title', metadata)
+        return job
+
+    def test_missing_translator_first_publish_blocked_without_escape(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
-            job = self.make_job(root, title=url, youtube=url)
-            remember_source_title(
-                job,
-                source_title=english,
-                channel='The Diary Of A CEO',
-                video_id='Jk7RAkFN4vk',
-                translator=lambda topic: None,
+            job = self._make_missing_translator_job(root)
+            with self.assertRaises(PublishError) as error:
+                publish_job(job, library)
+            self.assertEqual(
+                str(error.exception),
+                '新转首发展示标题缺少中文，禁止发布（一次做齐；无翻译额度时请显式允许英文标题）',
             )
-            publish_job(job, library)
-            episode = json.loads((Path(library) / 'episodes' / job.name / 'episode.json').read_text(encoding='utf-8'))
-            metadata = json.loads((job / 'metadata.json').read_text(encoding='utf-8'))
-            self.assertEqual(metadata['title_status'], 'untranslated')
-            self.assertNotIn('display_title', metadata)
+            self.assertFalse((Path(library) / 'library.json').exists())
+
+    def test_missing_translator_first_publish_allowed_with_escape(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
+            job = self._make_missing_translator_job(root)
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                published = publish_job(job, library, allow_untranslated_title=True)
+            episode = json.loads((Path(published['episode_dir']) / 'episode.json').read_bytes())
+            self.assertEqual(episode['title_status'], 'untranslated')
+            self.assertIn('已显式允许英文首发标题', stderr.getvalue())
             self.assertEqual(episode['title'], 'Creatine Expert: Creatine Is The Secret To Weight Loss · The Diary Of A CEO')
             self.assertFalse(looks_like_url_title(episode['title']))
             self.assertNotIn('http', episode['title'].casefold())
@@ -214,7 +256,7 @@ class PublishTests(unittest.TestCase):
         url = 'https://www.youtube.com/watch?v=Jk7RAkFN4vk'
         english = 'Creatine Expert: Creatine Is The Secret To Weight Loss'
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
-            job = self.make_job(root, '6d898d4192de495fafcec86b9c938430', title=url, youtube=url)
+            job = self._make_first_publish_job(root, title=url)
             before = (job / 'output.mp3').read_bytes()
             fetched = {
                 'source_title': english,
@@ -223,11 +265,13 @@ class PublishTests(unittest.TestCase):
                 'webpage_url': url,
             }
             with patch('studio_publish_icloud.fetch_youtube_metadata', return_value=fetched), patch('studio_publish_icloud.translate_episode_topic', return_value='肌酸专家：肌酸是减肥的秘密'):
-                self.assertEqual(main(['--job-dir', str(job), '--library', library, '--refresh-title']), 0)
+                self.assertEqual(main(['--job-dir', str(job), '--library', library, '--refresh-title', '--no-device']), 0)
             self.assertEqual((job / 'output.mp3').read_bytes(), before)
-            episode = json.loads((Path(library) / 'episodes' / job.name / 'episode.json').read_text(encoding='utf-8'))
+            [row] = json.loads((Path(library) / 'library.json').read_bytes())['episodes']
+            episode_dir = Path(library) / row['media_revision']['path']
+            episode = json.loads((episode_dir / 'episode.json').read_bytes())
             self.assertEqual(episode['title'], '肌酸专家：肌酸是减肥的秘密 · The Diary Of A CEO')
-            self.assertEqual((Path(library) / 'episodes' / job.name / 'output.mp3').read_bytes(), before)
+            self.assertEqual((episode_dir / 'output.mp3').read_bytes(), before)
 
     def test_oembed_stores_human_title_and_ignores_a_url_title(self):
         class FakeResponse:
@@ -283,11 +327,12 @@ class PublishTests(unittest.TestCase):
 
     def test_bare_http_url_without_video_id_falls_back_to_job_id(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
-            job = self.make_job(root, 'job-plain-url', title='https://example.com/episode', youtube='https://example.com/episode')
-            write(job / 'config.json', {'source': {'kind': 'youtube', 'value': 'https://example.com/episode'}})
-            publish_job(job, library)
+            url = 'https://example.com/episode'
+            job = self._make_legacy_first_publish_job(root, 'job-plain-url', title=url, youtube=url)
+            publish_job(job, library, allow_untranslated_title=True)
             episode = json.loads((Path(library) / 'episodes' / job.name / 'episode.json').read_text(encoding='utf-8'))
             self.assertEqual(episode['title'], 'job-plain-url')
+            self.assertEqual(episode['title_status'], 'untranslated')
             self.assertFalse(looks_like_url_title(episode['title']))
 
     def test_rejects_missing_symlink_and_bad_id(self):
@@ -320,10 +365,10 @@ class PublishTests(unittest.TestCase):
 
     def test_cli_backfill(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
-            job = self.make_job(root)
+            job = self._make_legacy_first_publish_job(root)
             stdout = io.StringIO()
             with patch('sys.stdout', stdout):
-                self.assertEqual(main(['--job-dir', str(job), '--library', library]), 0)
+                self.assertEqual(main(['--job-dir', str(job), '--library', library, '--no-device']), 0)
             self.assertIn(job.name, stdout.getvalue())
             self.assertTrue((Path(library) / 'library.json').is_file())
 
@@ -333,7 +378,7 @@ class PublishTests(unittest.TestCase):
         self.assertIn('肌酸专家 · Huberman'.encode(), png)
         self.assertNotEqual(png, solid_placeholder_png('另一期'))
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
-            provided = self.make_job(root, 'job-cover', '肌酸对谈')
+            provided = self._make_legacy_first_publish_job(root, 'job-cover', title='肌酸对谈')
             jpeg = b'\xff\xd8\xff' + b'\x00' * 64
             (provided / 'cover.jpg').write_bytes(jpeg)
             with patch('studio_artwork.download_image', side_effect=AssertionError('should not download')):
@@ -344,7 +389,7 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(episode['artwork'], 'cover.jpg')
             self.assertEqual(episode['artwork_kind'], 'provided')
 
-            thumb = self.make_job(root, 'job-thumb', '封面来自视频')
+            thumb = self._make_legacy_first_publish_job(root, 'job-thumb', title='封面来自视频')
             write(thumb / 'metadata.json', {'thumbnail_url': 'https://i.ytimg.com/vi/MM-C3JqCXBk/hqdefault.jpg', 'display_title': '封面来自视频'})
             downloaded = b'\xff\xd8\xff' + b'\x11' * 80
             with patch('studio_artwork.download_image', return_value=downloaded):
@@ -354,7 +399,7 @@ class PublishTests(unittest.TestCase):
             thumb_episode = json.loads((thumb_dir / 'episode.json').read_text(encoding='utf-8'))
             self.assertEqual(thumb_episode['artwork_kind'], 'thumbnail')
 
-            plain = self.make_job(root, 'job-plain-cover', '只有标题')
+            plain = self._make_legacy_first_publish_job(root, 'job-plain-cover', title='只有标题')
             with patch('studio_artwork.download_image', return_value=None):
                 publish_job(plain, library)
             plain_episode = json.loads((Path(library) / 'episodes' / 'job-plain-cover' / 'episode.json').read_text(encoding='utf-8'))
@@ -369,9 +414,8 @@ class PublishTests(unittest.TestCase):
     def test_publish_preserves_extract_json(self):
         """§13.2：再发布不得整文件清掉 extract.json。"""
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
-            job = self.make_job(root)
-            with patch('studio_publish_icloud.shutil.which', return_value=None):
-                publish_job(job, library)
+            job = self._make_legacy_first_publish_job(root)
+            publish_job(job, library)
             episode_dir = Path(library) / 'episodes' / job.name
             extract = {
                 'packet_id': 'p1', 'work_id': job.name, 'schema_id': 'ferment',
@@ -395,37 +439,20 @@ class PublishTests(unittest.TestCase):
 class EngineHookTests(unittest.TestCase):
     def ready_engine(self, root):
         engine = StudioEngine(Path(root) / '6d898d4192de495fafcec86b9c938430')
-        document = {'segments': [
-            {'id': 'seg-000001', 'speaker_id': 'host', 'start_ms': 0, 'end_ms': 1000, 'chinese': '肌酸对谈测试段落。'},
-        ], 'speakers': {'host': {'voice_slot': 'male_1'}}}
-        write(engine.job / 'document.json', document)
-        write(engine.job / 'state.json', {'title': '肌酸对谈'})
-        config = {'source': {'kind': 'youtube', 'value': 'https://www.youtube.com/watch?v=MM-C3JqCXBk'},
-                  'expected_speakers': 1}
-        write(engine.job / 'config.json', config)
-        lock = engine.job / 'source-identity.json'
-        write(lock, {**config['source'], 'sha256': 'a' * 64, 'bytes': 100, 'duration_ms': 1000})
-        mp3 = engine.job / 'output.mp3'
-        mp3.write_bytes(b'full-audio')
-        write(engine.job / 'render-identity.json', {
-            'schema_version': 1, 'sample_rate': 24000, 'audio_sha256': sha256_file(mp3),
-            'document_sha256': fingerprint(document), 'source_identity_sha256': sha256_file(lock),
-            'timeline': [{'id': 'seg-000001', 'start_frame': 0, 'end_frame': 24000}],
-        })
+        _, audio_sha = _make_render_job(engine.job)
+        _add_first_publish_sidecars(engine.job, audio_sha)
+        config = json.loads((engine.job / 'config.json').read_bytes())
         return engine, config
 
     def test_full_render_publishes_preview_and_prepare_do_not(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as library:
             engine, config = self.ready_engine(root)
             mp3 = engine.job / 'output.mp3'
-            mp3.write_bytes(b'full-audio')
-            with patch.dict(os.environ, {'PRIVATE_LISTEN_LIBRARY': library}):
-                with patch.object(engine, 'render', return_value=mp3), patch(
-                    'studio_publish_icloud.probe_duration_sec', return_value=1.0,
-                ), patch(
-                    'studio_publish_icloud._validate_revision_audio', return_value=None,
-                ):
+            audio = mp3.read_bytes()
+            with patch.dict(os.environ, {'PRIVATE_LISTEN_LIBRARY': library}), patch.object(engine, 'push_private_device') as push:
+                with patch.object(engine, 'render', return_value=mp3):
                     self.assertEqual(engine.run(config, 'render'), mp3)
+                push.assert_called_once()
                 catalog = json.loads((Path(library) / 'library.json').read_text(encoding='utf-8'))
                 [row] = catalog['episodes']
                 rev = row['media_revision']
@@ -433,7 +460,7 @@ class EngineHookTests(unittest.TestCase):
                 self.assertEqual(rev['previous_path'], '')
                 self.assertIn('transcript_zh.json', rev['files'])
                 published = Path(library) / rev['path'] / 'output.mp3'
-                self.assertEqual(published.read_bytes(), b'full-audio')
+                self.assertEqual(published.read_bytes(), audio)
                 progress = json.loads((engine.job / 'progress.json').read_text(encoding='utf-8'))
                 self.assertEqual(progress['stage'], 'complete')
                 self.assertTrue(json.loads((engine.job / 'private-listen.json').read_text(encoding='utf-8'))['ok'])
@@ -443,7 +470,8 @@ class EngineHookTests(unittest.TestCase):
                 with patch.object(engine, 'render', return_value=preview) as render:
                     engine.run(config, 'render', preview=2)
                     render.assert_called_once()
-                self.assertEqual(published.read_bytes(), b'full-audio')
+                self.assertEqual(published.read_bytes(), audio)
+                push.assert_called_once()
                 with patch.object(engine, 'acquire', return_value=engine.job / 'missing.wav'), patch.object(engine, 'prepare', return_value={'segments': []}), patch('studio_publish_icloud.publish_job') as publish:
                     self.assertIsNone(engine.run(config, 'prepare'))
                     publish.assert_not_called()
@@ -452,7 +480,6 @@ class EngineHookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             engine, config = self.ready_engine(root)
             mp3 = engine.job / 'output.mp3'
-            mp3.write_bytes(b'full-audio')
             with patch.object(engine, 'render', return_value=mp3), patch('studio_publish_icloud.publish_job', side_effect=OSError('disk full')):
                 self.assertEqual(engine.run(config, 'render'), mp3)
             progress = json.loads((engine.job / 'progress.json').read_text(encoding='utf-8'))

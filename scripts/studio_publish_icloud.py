@@ -74,6 +74,10 @@ _YOUTUBE_HOSTS = {
 # Phone title: Chinese topic, then the original show name. Brands are not translated.
 DISPLAY_SEPARATOR = ' · '
 _PROVIDERS = ('deepseek', 'qwen')
+FIRST_PUBLISH_CHINESE_TITLE_ERROR = (
+    '新转首发展示标题缺少中文，禁止发布（一次做齐；无翻译额度时请显式允许英文标题）'
+)
+FIRST_PUBLISH_URL_TITLE_ERROR = '新转首发展示标题不能是链接或空标题，禁止发布（一次做齐）'
 
 
 class PublishError(Exception):
@@ -187,6 +191,13 @@ def contains_cjk(text: str) -> bool:
     return any('\u4e00' <= char <= '\u9fff' for char in text)
 
 
+def require_first_publish_chinese_title(title: object, *, allowed: bool = False) -> None:
+    if not isinstance(title, str) or not title.strip() or looks_like_url_title(title):
+        raise PublishError(FIRST_PUBLISH_URL_TITLE_ERROR if allowed else FIRST_PUBLISH_CHINESE_TITLE_ERROR)
+    if not allowed and not contains_cjk(title):
+        raise PublishError(FIRST_PUBLISH_CHINESE_TITLE_ERROR)
+
+
 def _clean_show(value) -> str | None:
     if not isinstance(value, str):
         return None
@@ -231,8 +242,11 @@ def compose_display_title(topic: str, channel: str | None) -> str:
 
 
 def _metadata_dict(job: Path) -> dict:
-    data = read_json(job / 'metadata.json')
-    return dict(data) if isinstance(data, dict) else {}
+    try:
+        data = json.loads(original_pending.read_bytes(job / 'metadata.json').decode('utf-8'))
+    except (OSError, ValueError, RecursionError, original_pending.IntakeError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _state_dict(job: Path) -> dict:
@@ -547,11 +561,9 @@ def ensure_publishable_title(job: Path, *, translator=None, fetch: bool = True, 
 
 
 def episode_youtube_id(job: Path) -> str | None:
-    metadata = read_json(job / 'metadata.json')
-    if isinstance(metadata, dict):
-        found = _valid_youtube_id(metadata.get('video_id'))
-        if found:
-            return found
+    found = _valid_youtube_id(_metadata_dict(job).get('video_id'))
+    if found:
+        return found
     for name in ('config.json', 'source-identity.json'):
         source = _source_dict(job, name)
         if not source:
@@ -1134,7 +1146,27 @@ def _discard_library_snapshot(snap):
         shutil.rmtree(snap, ignore_errors=True)
 
 
-def publish_job(job_dir, library_root=None) -> dict:
+def _resolve_allow_untranslated_title(job: Path, explicit: bool | None) -> bool:
+    if explicit is None:
+        return _metadata_dict(job).get('allow_untranslated_title') is True
+    if not isinstance(explicit, bool):
+        raise PublishError('allow_untranslated_title 参数必须是布尔值')
+    return explicit
+
+
+def _record_untranslated_first_publish(job: Path) -> None:
+    metadata_path = job / 'metadata.json'
+    if not metadata_path.is_symlink():
+        metadata = _metadata_dict(job)
+        if metadata.get('title_status') != 'untranslated':
+            try:
+                atomic_write_json(metadata_path, {**metadata, 'title_status': 'untranslated'})
+            except (OSError, ValueError, RecursionError):
+                pass
+    print('私人听：已显式允许英文首发标题。', file=sys.stderr)
+
+
+def publish_job(job_dir, library_root=None, *, allow_untranslated_title: bool | None = None) -> dict:
     """Publish a staged render. A same-ID revision only switches the catalog."""
     job = Path(job_dir).expanduser().resolve()
     if not job.is_dir() or job.is_symlink():
@@ -1162,11 +1194,16 @@ def publish_job(job_dir, library_root=None) -> dict:
         with original_pending.library_lock(library):
             snap = _snapshot_library_or_refuse(library)
             try:
-                episode_dir, record = _publish_job_locked(job, src, library, snap=snap, receipt_sha=receipt_sha)
+                episode_dir, record, used_untranslated_escape = _publish_job_locked(
+                    job, src, library, snap=snap, receipt_sha=receipt_sha,
+                    allow_untranslated_title=allow_untranslated_title,
+                )
             finally:
                 _discard_library_snapshot(snap)
     except (OSError, original_pending.IntakeError) as error:
         raise PublishError(f'写入节目清单失败：{error}') from error
+    if used_untranslated_escape:
+        _record_untranslated_first_publish(job)
     try:
         record_status(job, ok=True, episode_dir=str(episode_dir), episode_id=job_id)
     except OSError:
@@ -1187,7 +1224,7 @@ def _copy_verified_revision_files(current: Path, stage: Path, expected_files: di
         original_pending.write_bytes(stage / name, raw)
 
 
-def _publish_job_locked(job, src, library, *, snap, receipt_sha=None):
+def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untranslated_title=None):
     job_id = job.name
     listing = library / 'library.json'
     baseline = _read_library_baseline(listing)
@@ -1212,7 +1249,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None):
             raise PublishError('同编号新版需要可核验的音频、译稿与合成时轴')
     created_at = datetime.fromtimestamp(src.stat().st_mtime, timezone.utc).isoformat(timespec='seconds')
     title = episode_title(job, job_id)
-    if looks_like_url_title(title):
+    if not first_publish and looks_like_url_title(title):
         title = job_id
     record = {
         'id': job_id,
@@ -1407,6 +1444,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None):
             except SidecarError as error:
                 raise PublishError(str(error)) from error
 
+        used_untranslated_escape = False
         # First-publish one-pass gate: require deep ready extract + validated point-listen.json.
         if first_publish:
             if not job_deep_packets:
@@ -1417,11 +1455,16 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None):
                 raise PublishError(
                     '新转首发缺少可用 point-listen.json（先听这几段/点段），禁止发布（一次做齐）'
                 )
+            allow_english = _resolve_allow_untranslated_title(job, allow_untranslated_title)
+            require_first_publish_chinese_title(record['title'], allowed=allow_english)
+            used_untranslated_escape = not contains_cjk(record['title'])
+            if used_untranslated_escape:
+                record['title_status'] = 'untranslated'
 
         _stage_cover(job, stage, record)
         atomic_write_json(stage / 'episode.json', record)
         if has_render or (existing and has_revision):
-            return _publish_revision(
+            episode_dir, row = _publish_revision(
                 library,
                 current if existing else None,
                 prior,
@@ -1432,6 +1475,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None):
                 baseline=baseline,
                 allowed_temp_names=frozenset({stage.name}),
             )
+            return episode_dir, row, used_untranslated_escape
         legacy.parent.mkdir(parents=True, exist_ok=True)
         if not existing:
             stage.rename(legacy)
@@ -1462,7 +1506,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None):
                 # The old catalog has not been replaced. Remove only this append's files.
                 shutil.rmtree(legacy)
             raise
-    return legacy, record
+    return legacy, record, used_untranslated_escape
 
 
 def _stage_cover(job, episode_dir, record):
@@ -1491,10 +1535,14 @@ def main(argv: list[str] | None = None) -> int:
         from studio_original_delivery import receive_cli
 
         return receive_cli(argv[1:], publish_original_pending)
-    parser = argparse.ArgumentParser(description='把已完成的工作室任务发布到 iCloud 私人听资料库')
+    parser = argparse.ArgumentParser(
+        description='把已完成的工作室任务发布到 iCloud 私人听资料库', allow_abbrev=False,
+    )
     parser.add_argument('--job-dir', required=True, type=Path)
     parser.add_argument('--library', type=Path, default=None, help='覆盖资料库根目录，默认 iCloud Drive 里的「中文播客私人库」')
     parser.add_argument('--refresh-title', action='store_true', help='发布前刷新视频标题和节目名，不重新合成音频')
+    parser.add_argument('--allow-untranslated-title', action='store_true', default=None,
+                        help='显式允许新转首发使用英文展示标题，仍禁止链接和空标题')
     parser.add_argument('--no-device', action='store_true', help='不往连着 Mac 的 iPhone 直接拷贝，只发布到 iCloud')
     args = parser.parse_args(argv)
     job = args.job_dir.expanduser()
@@ -1507,7 +1555,7 @@ def main(argv: list[str] | None = None) -> int:
             status = _metadata_dict(job).get('title_status')
             if status == 'untranslated':
                 print('私人听：此操作没有标题翻译额度，标题暂用英文主题和原节目名。', file=sys.stderr)
-        result = publish_job(job, library_root=args.library)
+        result = publish_job(job, library_root=args.library, allow_untranslated_title=args.allow_untranslated_title)
     except Exception as error:
         message = str(error) or type(error).__name__
         print(f'私人听：发布失败：{message}', file=sys.stderr)
