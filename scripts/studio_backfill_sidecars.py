@@ -23,9 +23,14 @@ from studio_publish_icloud import (
 from studio_recovery import _sync_dir
 from studio_sidecars import (
     EXTRACT_FILES,
+    INCREMENTAL_EXTRACT_HASH_MISMATCH_ERROR,
     POINT_LISTEN_FILE,
+    SIDECAR_FILES,
     TRANSCRIPT_FILE,
     SidecarError,
+    _HEX64,
+    _is_finite_number,
+    classify_sidecar_transcript_alignment,
     decode_json_strict,
     normalize_transcript_hash,
     validate_extract_packet,
@@ -225,37 +230,144 @@ def apply_incremental_backfill(
                 stage = Path(tmp)
                 _copy_old_object_files(old_dir, stage, old_files)
                 for fname, raw_bytes in sidecar_map.items():
-                    original_pending.write_bytes(stage / fname, raw_bytes)
+                    if fname not in SIDECAR_FILES:
+                        raise BackfillError(f'不允许回填非侧车文件：{fname}')
+                    target_path = stage / fname
+                    if target_path.exists() or target_path.is_symlink():
+                        target_path.unlink()
+                    original_pending.write_bytes(target_path, raw_bytes)
 
                 audio_sha = original_pending.file_digest(stage / AUDIO_NAME)
                 if audio_sha != old_files.get(AUDIO_NAME):
                     raise BackfillError(f'补绑过程音频 SHA 发生变化：{ep_id}')
 
-                # Validate staged sidecars before committing object directory.
+                # Validate staged sidecars and enforce transcript-hash honesty before committing.
+                wrote_transcript = TRANSCRIPT_FILE in sidecar_map
+                tr_summary: dict | None = None
                 if (stage / TRANSCRIPT_FILE).exists():
-                    validate_transcript_zh(
+                    tr_summary = validate_transcript_zh(
                         original_pending.read_bytes(stage / TRANSCRIPT_FILE),
                         expected_audio_sha256=audio_sha,
                     )
+                staged_transcript_hash = (
+                    normalize_transcript_hash(tr_summary.get('transcript_hash'))
+                    if isinstance(tr_summary, dict)
+                    else None
+                )
+
+                from studio_extract import preserve_extract_on_republish
+
+                extract_infos: list[dict] = []
                 extract_packets: list[dict] = []
                 for ext_name in EXTRACT_FILES:
-                    if (stage / ext_name).exists():
-                        ext_info = validate_extract_packet(
-                            original_pending.read_bytes(stage / ext_name),
-                            episode_id=ep_id,
+                    if not (stage / ext_name).exists():
+                        continue
+                    ext_info = validate_extract_packet(
+                        original_pending.read_bytes(stage / ext_name),
+                        episode_id=ep_id,
+                    )
+                    if staged_transcript_hash is not None:
+                        if wrote_transcript and ext_name not in sidecar_map:
+                            preserve_extract_on_republish(
+                                stage,
+                                new_transcript_hash=staged_transcript_hash,
+                                audio_changed=False,
+                                filename=ext_name,
+                                mark_missing_hash_stale=True,
+                            )
+                            ext_info = validate_extract_packet(
+                                original_pending.read_bytes(stage / ext_name),
+                                episode_id=ep_id,
+                            )
+                        elif (
+                            ext_name in sidecar_map
+                            and ext_info['is_deep_ready']
+                            and ext_info['normalized_transcript_hash'] != staged_transcript_hash
+                        ):
+                            raise BackfillError(INCREMENTAL_EXTRACT_HASH_MISMATCH_ERROR)
+                    extract_infos.append(ext_info)
+                    extract_packets.append(ext_info['packet'])
+
+                # Strip inherited point-listen.json unless it matches an aligned ready deep packet.
+                if (
+                    staged_transcript_hash is not None
+                    and POINT_LISTEN_FILE not in sidecar_map
+                    and (stage / POINT_LISTEN_FILE).exists()
+                ):
+                    inherited_pl_valid = False
+                    try:
+                        inherited_pl_obj = decode_json_strict(
+                            original_pending.read_bytes(stage / POINT_LISTEN_FILE)
                         )
-                        extract_packets.append(ext_info['packet'])
+                    except SidecarError:
+                        inherited_pl_obj = None
+                    if isinstance(inherited_pl_obj, dict):
+                        pl_pid = inherited_pl_obj.get('packet_id')
+                        pl_hash = normalize_transcript_hash(inherited_pl_obj.get('transcript_hash'))
+                        inherited_pl_valid = (
+                            isinstance(pl_pid, str)
+                            and bool(pl_pid.strip())
+                            and pl_hash == staged_transcript_hash
+                            and any(
+                                info['is_deep_ready']
+                                and info['packet_id'] == pl_pid
+                                and info['normalized_transcript_hash'] == staged_transcript_hash
+                                for info in extract_infos
+                            )
+                        )
+                    if not inherited_pl_valid:
+                        (stage / POINT_LISTEN_FILE).unlink(missing_ok=True)
+
+                pl_info: dict | None = None
                 if (stage / POINT_LISTEN_FILE).exists():
                     dur = old_row.get('duration_sec')
                     if dur is None:
                         dur = probe_duration_sec(stage / AUDIO_NAME)
-                    validate_point_listen(
-                        original_pending.read_bytes(stage / POINT_LISTEN_FILE),
+                    pl_raw = original_pending.read_bytes(stage / POINT_LISTEN_FILE)
+                    if staged_transcript_hash is not None and POINT_LISTEN_FILE in sidecar_map:
+                        pl_obj = decode_json_strict(pl_raw)
+                        if not _is_finite_number(dur) or float(dur) <= 0:
+                            raise SidecarError('成片时长未核实，拒绝校验或入包精选')
+                        if not _HEX64.fullmatch(audio_sha):
+                            raise SidecarError('成片 audio_sha256 格式无效')
+                        if pl_obj.get('work_id') != ep_id:
+                            raise SidecarError('精选索引 work_id 与节目编号不匹配')
+                        if pl_obj.get('timeline') != 'output.mp3.seconds':
+                            raise SidecarError('精选索引 timeline 必须是 output.mp3.seconds')
+                        if pl_obj.get('audio_sha256') != audio_sha:
+                            raise SidecarError('精选索引 audio_sha256 与当前成片不匹配')
+                        pre_align = classify_sidecar_transcript_alignment(
+                            staged_transcript_hash,
+                            extract_packets,
+                            pl_obj,
+                            require_point_listen=True,
+                        )
+                        if pre_align['state'] != 'aligned':
+                            raise BackfillError(INCREMENTAL_EXTRACT_HASH_MISMATCH_ERROR)
+                    pl_info = validate_point_listen(
+                        pl_raw,
                         episode_id=ep_id,
                         audio_sha256=audio_sha,
                         duration_sec=dur,
                         extract_packets=extract_packets,
                     )
+
+                if staged_transcript_hash is not None:
+                    if pl_info is not None:
+                        alignment = classify_sidecar_transcript_alignment(
+                            staged_transcript_hash,
+                            extract_packets,
+                            pl_info['index'],
+                            require_point_listen=True,
+                        )
+                        if alignment['state'] != 'aligned':
+                            raise BackfillError(INCREMENTAL_EXTRACT_HASH_MISMATCH_ERROR)
+                    elif any(
+                        info['is_deep_ready']
+                        and info['normalized_transcript_hash'] != staged_transcript_hash
+                        for info in extract_infos
+                    ):
+                        raise BackfillError(INCREMENTAL_EXTRACT_HASH_MISMATCH_ERROR)
 
                 new_files = _revision_files(stage)
                 new_sha = original_pending.digest(original_pending.json_bytes(new_files))

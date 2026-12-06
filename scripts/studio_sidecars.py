@@ -11,9 +11,13 @@ import hashlib
 import json
 import math
 import re
+import shutil
+import stat
+import subprocess
 from datetime import datetime, timezone
 from decimal import Decimal
 from itertools import chain
+from pathlib import Path
 
 TRANSCRIPT_FILE = 'transcript_zh.json'
 POINT_LISTEN_FILE = 'point-listen.json'
@@ -30,6 +34,12 @@ FIRST_PUBLISH_BOUND_TIMING_EPS_SEC = 0.05
 FIRST_PUBLISH_TIMELINE_ERROR = '新转首发译稿缺少成片轴（timeline 须为 output.mp3.seconds），禁止发布（一次做齐）'
 FIRST_PUBLISH_AUDIO_SHA_ERROR = '新转首发译稿 audio_sha256 缺失或与成片不一致，禁止发布（一次做齐）'
 FIRST_PUBLISH_TIMING_ERROR = '新转首发译稿句轴未落在成片时长内或缺起止时间，禁止发布（一次做齐）'
+SIDECAR_ALIGNMENT_MISMATCH_ERROR = (
+    '侧车 transcript_hash 与当前译稿正文指纹不一致，不得记为已齐（请重抽导读或标 stale）'
+)
+INCREMENTAL_EXTRACT_HASH_MISMATCH_ERROR = (
+    '校正译稿后提炼包未标过期且哈希已脱节，拒绝写入（增量诚实）'
+)
 
 
 class SidecarError(ValueError):
@@ -140,22 +150,35 @@ def extract_transcript_lines(data: dict) -> list[dict]:
     return lines
 
 
+def _transcript_lines_and_sha256(data: dict) -> tuple[list[dict], str]:
+    if not isinstance(data, dict):
+        raise SidecarError('中文译稿顶层必须是对象')
+    lines = extract_transcript_lines(data)
+    if not lines or not any(line['display_text'].strip() for line in lines):
+        raise SidecarError('中文译稿缺少可显示正文行')
+    joined_text = '\n'.join(line['display_text'] for line in lines)
+    th_64 = hashlib.sha256(joined_text.encode('utf-8')).hexdigest()
+    return lines, th_64
+
+
+def compute_transcript_data_hash(data: dict) -> str:
+    """Compute canonical 16-hex body hash from decoded transcript_zh.json data."""
+    _, th_64 = _transcript_lines_and_sha256(data)
+    return th_64[:16]
+
+
 def validate_transcript_zh(raw_bytes: bytes, *, expected_audio_sha256: str | None = None) -> dict:
     """Validate transcript_zh.json against PlayerReading.Transcript and D4 rules."""
     if expected_audio_sha256 is not None and not _HEX64.fullmatch(expected_audio_sha256):
         raise SidecarError('预期音频 SHA-256 格式无效')
     data = decode_json_strict(raw_bytes)
-    lines = extract_transcript_lines(data)
-    if not lines or not any(line['display_text'].strip() for line in lines):
-        raise SidecarError('中文译稿缺少可显示正文行')
+    lines, th_64 = _transcript_lines_and_sha256(data)
     audio_sha = data.get('audio_sha256')
     if audio_sha is not None:
         if not isinstance(audio_sha, str) or not _HEX64.fullmatch(audio_sha):
             raise SidecarError('中文译稿 audio_sha256 格式无效')
         if expected_audio_sha256 is not None and audio_sha != expected_audio_sha256:
             raise SidecarError('中文译稿 audio_sha256 与当前成片不匹配')
-    joined_text = '\n'.join(line['display_text'] for line in lines)
-    th_64 = hashlib.sha256(joined_text.encode('utf-8')).hexdigest()
     timed_count = sum(
         1 for line in lines
         if line['t_start'] is not None and line['t_end'] is not None and line['t_end'] > line['t_start'] >= 0
@@ -549,6 +572,482 @@ def validate_point_listen(
         'transcript_hash': idx_hash,
         'qualified_count': qualified_count,
     }
+
+
+def _is_deep_extract_packet(pkt: dict) -> bool:
+    return isinstance(pkt, dict) and pkt.get('mode') != 'light' and not is_placeholder_deep_packet(pkt)
+
+
+def _alignment_result(
+    state: str,
+    *,
+    norm_tr: str | None,
+    has_pl: bool,
+    reason: str | None = None,
+    aligned_packet_id: str | None = None,
+    message: str | None = None,
+) -> dict:
+    return {
+        'state': state,
+        'can_mark_complete': state == 'aligned' and has_pl,
+        'transcript_hash': norm_tr,
+        'aligned_packet_id': aligned_packet_id,
+        'reason': reason,
+        'message': message,
+    }
+
+
+def classify_sidecar_transcript_alignment(
+    transcript_hash: str | None,
+    extract_packets: list[dict] | tuple[dict, ...] | None,
+    point_listen_index: dict | None = None,
+    *,
+    require_point_listen: bool = True,
+) -> dict:
+    """Classify alignment between current transcript body hash and extract/PL sidecars."""
+    norm_tr = normalize_transcript_hash(transcript_hash)
+    raw_packets = list(extract_packets or ())
+    has_pl = point_listen_index is not None
+
+    if any(not isinstance(pkt, dict) for pkt in raw_packets):
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=norm_tr,
+            has_pl=has_pl,
+            reason='extract_invalid',
+            message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
+        )
+
+    deep_packets = [pkt for pkt in raw_packets if _is_deep_extract_packet(pkt)]
+
+    if norm_tr is None:
+        if deep_packets or has_pl:
+            return _alignment_result(
+                'extract_stale_or_mismatch',
+                norm_tr=norm_tr,
+                has_pl=has_pl,
+                reason='invalid_transcript_hash',
+                message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
+            )
+        return _alignment_result('missing', norm_tr=norm_tr, has_pl=has_pl, reason='missing_transcript_hash')
+
+    if not deep_packets:
+        if has_pl:
+            return _alignment_result(
+                'extract_stale_or_mismatch',
+                norm_tr=norm_tr,
+                has_pl=has_pl,
+                reason='point_listen_orphan',
+                message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
+            )
+        return _alignment_result('missing', norm_tr=norm_tr, has_pl=has_pl, reason='missing_deep_extract')
+
+    ready_deep = [pkt for pkt in deep_packets if pkt.get('status') == 'ready']
+    stale_deep = [pkt for pkt in deep_packets if pkt.get('status') == 'stale']
+
+    # Every ready deep packet must honestly match the current transcript hash.
+    if any(normalize_transcript_hash(pkt.get('transcript_hash')) != norm_tr for pkt in ready_deep):
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=norm_tr,
+            has_pl=has_pl,
+            reason='extract_hash_mismatch',
+            message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
+        )
+
+    aligned_ready = ready_deep
+    if not aligned_ready:
+        if stale_deep:
+            return _alignment_result(
+                'extract_stale_or_mismatch',
+                norm_tr=norm_tr,
+                has_pl=has_pl,
+                reason='extract_stale',
+                message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
+            )
+        has_other_mismatched = any(
+            pkt.get('transcript_hash') is not None
+            and normalize_transcript_hash(pkt.get('transcript_hash')) != norm_tr
+            for pkt in deep_packets
+        )
+        if has_other_mismatched or has_pl:
+            return _alignment_result(
+                'extract_stale_or_mismatch',
+                norm_tr=norm_tr,
+                has_pl=has_pl,
+                reason='extract_not_ready_or_mismatch',
+                message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
+            )
+        return _alignment_result('missing', norm_tr=norm_tr, has_pl=has_pl, reason='missing_ready_deep_extract')
+
+    if not has_pl:
+        if require_point_listen:
+            return _alignment_result('missing', norm_tr=norm_tr, has_pl=False, reason='missing_point_listen')
+        pkt_id = aligned_ready[0].get('packet_id')
+        return _alignment_result(
+            'aligned',
+            norm_tr=norm_tr,
+            has_pl=False,
+            aligned_packet_id=pkt_id if isinstance(pkt_id, str) and pkt_id.strip() else None,
+        )
+
+    if not isinstance(point_listen_index, dict):
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=norm_tr,
+            has_pl=True,
+            reason='point_listen_invalid',
+            message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
+        )
+
+    pl_packet_id = point_listen_index.get('packet_id')
+    if not isinstance(pl_packet_id, str) or not pl_packet_id.strip():
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=norm_tr,
+            has_pl=True,
+            reason='point_listen_packet_mismatch',
+            message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
+        )
+
+    matched_pkt = next((pkt for pkt in aligned_ready if pkt.get('packet_id') == pl_packet_id), None)
+    if matched_pkt is None:
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=norm_tr,
+            has_pl=True,
+            reason='point_listen_packet_mismatch',
+            message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
+        )
+
+    pl_hash = normalize_transcript_hash(point_listen_index.get('transcript_hash'))
+    if pl_hash is None or pl_hash != norm_tr:
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=norm_tr,
+            has_pl=True,
+            reason='point_listen_hash_mismatch',
+            message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
+        )
+
+    return _alignment_result('aligned', norm_tr=norm_tr, has_pl=True, aligned_packet_id=pl_packet_id)
+
+
+def assert_sidecar_transcript_alignment(
+    transcript_hash: str | None,
+    extract_packets: list[dict] | tuple[dict, ...] | None,
+    point_listen_index: dict | None = None,
+    *,
+    require_point_listen: bool = True,
+) -> dict:
+    """Assert sidecars are honestly aligned; raises SidecarError on mismatch/stale or missing."""
+    result = classify_sidecar_transcript_alignment(
+        transcript_hash,
+        extract_packets,
+        point_listen_index,
+        require_point_listen=require_point_listen,
+    )
+    if result['state'] == 'extract_stale_or_mismatch':
+        raise SidecarError(result['message'] or SIDECAR_ALIGNMENT_MISMATCH_ERROR)
+    if result['state'] != 'aligned':
+        reason = result.get('reason') or 'missing'
+        raise SidecarError(f'侧车尚未就绪，不得记为已齐（{reason}）')
+    return result
+
+
+def _read_regular_file_bytes(path: Path) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise SidecarError(f'{path.name} 为符号链接或非常规文件')
+    st = path.lstat()
+    if not stat.S_ISREG(st.st_mode):
+        raise SidecarError(f'{path.name} 不是普通文件')
+    return path.read_bytes()
+
+
+def _probe_audio_duration_local(path: Path) -> float | None:
+    ffprobe = shutil.which('ffprobe')
+    if not ffprobe:
+        return None
+    try:
+        result = subprocess.run(
+            [ffprobe, '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', str(path)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        value = float(result.stdout.strip())
+    except ValueError:
+        return None
+    if not _is_finite_number(value) or value <= 0:
+        return None
+    return round(value, 3)
+
+
+def _resolve_episode_dir_context(
+    episode_dir: Path,
+    *,
+    episode_id: str | None,
+    audio_sha256: str | None,
+    duration_sec: float | None,
+) -> tuple[str | None, str | None, float | None]:
+    meta_id: str | None = None
+    meta_dur: float | None = None
+    ep_meta_path = episode_dir / 'episode.json'
+    if ep_meta_path.is_symlink():
+        raise SidecarError('episode.json 为符号链接')
+    if ep_meta_path.exists():
+        ep_meta = decode_json_strict(_read_regular_file_bytes(ep_meta_path))
+        raw_id = ep_meta.get('id')
+        if isinstance(raw_id, str) and raw_id.strip():
+            meta_id = raw_id.strip()
+        raw_dur = ep_meta.get('duration_sec')
+        if _is_finite_number(raw_dur) and float(raw_dur) > 0:
+            meta_dur = float(raw_dur)
+
+    file_audio_sha: str | None = None
+    audio_path = episode_dir / 'output.mp3'
+    if audio_path.is_symlink():
+        raise SidecarError('output.mp3 为符号链接')
+    if audio_path.exists():
+        file_audio_sha = hashlib.sha256(_read_regular_file_bytes(audio_path)).hexdigest()
+
+    cat_id: str | None = None
+    cat_audio_sha: str | None = None
+    cat_dur: float | None = None
+    parent_name = episode_dir.parent.name
+    catalog_path = episode_dir.parent.parent / 'library.json'
+    if parent_name in ('objects', 'episodes') and catalog_path.exists() and not catalog_path.is_symlink():
+        catalog_data = decode_json_strict(_read_regular_file_bytes(catalog_path))
+        episodes = catalog_data.get('episodes')
+        if isinstance(episodes, list):
+            matched_row: dict | None = None
+            if parent_name == 'objects':
+                rel_obj = f'objects/{episode_dir.name}'
+                for row in episodes:
+                    if not isinstance(row, dict):
+                        continue
+                    rev = row.get('media_revision')
+                    if isinstance(rev, dict) and rev.get('path') == rel_obj:
+                        matched_row = row
+                        break
+                if matched_row is None and meta_id is not None and file_audio_sha is not None:
+                    for row in episodes:
+                        if not isinstance(row, dict):
+                            continue
+                        if row.get('id') == meta_id or row.get('source_job_id') == meta_id:
+                            rev = row.get('media_revision')
+                            files = rev.get('files') if isinstance(rev, dict) else None
+                            if isinstance(files, dict) and files.get('output.mp3') == file_audio_sha:
+                                matched_row = row
+                                break
+            else:
+                for row in episodes:
+                    if isinstance(row, dict) and row.get('id') == episode_dir.name:
+                        matched_row = row
+                        break
+            if matched_row is not None:
+                raw_cid = matched_row.get('id')
+                if isinstance(raw_cid, str) and raw_cid.strip():
+                    cat_id = raw_cid.strip()
+                raw_cdur = matched_row.get('duration_sec')
+                if _is_finite_number(raw_cdur) and float(raw_cdur) > 0:
+                    cat_dur = float(raw_cdur)
+                rev = matched_row.get('media_revision')
+                files = rev.get('files') if isinstance(rev, dict) else None
+                if isinstance(files, dict):
+                    raw_csha = files.get('output.mp3')
+                    if isinstance(raw_csha, str) and _HEX64.fullmatch(raw_csha):
+                        cat_audio_sha = raw_csha
+
+    if cat_id is not None and meta_id is not None and cat_id != meta_id:
+        raise SidecarError('episode.json 与目录索引节目编号不一致')
+    if file_audio_sha is not None and cat_audio_sha is not None and file_audio_sha != cat_audio_sha:
+        raise SidecarError('output.mp3 与目录索引音频 SHA-256 不一致')
+
+    resolved_ep_id = episode_id or cat_id or meta_id
+    if resolved_ep_id is None and parent_name == 'episodes':
+        resolved_ep_id = episode_dir.name
+    resolved_audio_sha = audio_sha256 or file_audio_sha or cat_audio_sha
+    resolved_duration = duration_sec if _is_finite_number(duration_sec) and float(duration_sec) > 0 else None
+    if resolved_duration is None:
+        resolved_duration = cat_dur if cat_dur is not None else meta_dur
+    if resolved_duration is None and audio_path.exists():
+        resolved_duration = _probe_audio_duration_local(audio_path)
+
+    return resolved_ep_id, resolved_audio_sha, resolved_duration
+
+
+def classify_episode_dir_alignment(
+    episode_dir: Path,
+    *,
+    episode_id: str | None = None,
+    audio_sha256: str | None = None,
+    duration_sec: float | None = None,
+    require_point_listen: bool = True,
+) -> dict:
+    """Read an episode or objects/<sha> directory and fail-closed classify sidecar alignment."""
+    ep_dir = Path(episode_dir)
+    if ep_dir.is_symlink() or not ep_dir.is_dir():
+        return _alignment_result(
+            'extract_stale_or_mismatch' if ep_dir.is_symlink() else 'missing',
+            norm_tr=None,
+            has_pl=False,
+            reason='invalid_episode_dir' if ep_dir.is_symlink() else 'missing_episode_dir',
+            message='节目目录无效' if ep_dir.is_symlink() else None,
+        )
+
+    tr_path = ep_dir / TRANSCRIPT_FILE
+    if tr_path.is_symlink() or (tr_path.exists() and not tr_path.is_file()):
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=None,
+            has_pl=False,
+            reason='transcript_invalid',
+            message='中文译稿为符号链接或非常规文件',
+        )
+    if not tr_path.exists():
+        return _alignment_result('missing', norm_tr=None, has_pl=False, reason='missing_transcript')
+
+    try:
+        resolved_ep_id, resolved_audio_sha, resolved_duration = _resolve_episode_dir_context(
+            ep_dir,
+            episode_id=episode_id,
+            audio_sha256=audio_sha256,
+            duration_sec=duration_sec,
+        )
+    except SidecarError as error:
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=None,
+            has_pl=False,
+            reason='context_invalid',
+            message=str(error),
+        )
+
+    try:
+        tr_summary = validate_transcript_zh(
+            _read_regular_file_bytes(tr_path),
+            expected_audio_sha256=resolved_audio_sha,
+        )
+    except SidecarError as error:
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=None,
+            has_pl=False,
+            reason='transcript_invalid',
+            message=str(error),
+        )
+
+    tr_hash = normalize_transcript_hash(tr_summary.get('transcript_hash'))
+    extract_packets: list[dict] = []
+    for ext_name in EXTRACT_FILES:
+        ext_path = ep_dir / ext_name
+        if ext_path.is_symlink() or (ext_path.exists() and not ext_path.is_file()):
+            return _alignment_result(
+                'extract_stale_or_mismatch',
+                norm_tr=tr_hash,
+                has_pl=False,
+                reason='extract_invalid',
+                message=f'{ext_name} 为符号链接或非常规文件',
+            )
+        if not ext_path.exists():
+            continue
+        if resolved_ep_id is None:
+            return _alignment_result(
+                'extract_stale_or_mismatch',
+                norm_tr=tr_hash,
+                has_pl=False,
+                reason='missing_episode_context',
+                message='缺少可核验的 episode_id 上下文，无法校验提炼包',
+            )
+        try:
+            ext_info = validate_extract_packet(_read_regular_file_bytes(ext_path), episode_id=resolved_ep_id)
+        except SidecarError as error:
+            return _alignment_result(
+                'extract_stale_or_mismatch',
+                norm_tr=tr_hash,
+                has_pl=False,
+                reason='extract_invalid',
+                message=f'{ext_name}: {error}',
+            )
+        extract_packets.append(ext_info['packet'])
+
+    pl_path = ep_dir / POINT_LISTEN_FILE
+    if pl_path.is_symlink() or (pl_path.exists() and not pl_path.is_file()):
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=tr_hash,
+            has_pl=True,
+            reason='point_listen_invalid',
+            message='point-listen.json 为符号链接或非常规文件',
+        )
+
+    if not pl_path.exists():
+        return classify_sidecar_transcript_alignment(
+            tr_hash,
+            extract_packets,
+            None,
+            require_point_listen=require_point_listen,
+        )
+
+    try:
+        pl_raw = _read_regular_file_bytes(pl_path)
+        pl_index = decode_json_strict(pl_raw)
+    except SidecarError as error:
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=tr_hash,
+            has_pl=True,
+            reason='point_listen_invalid',
+            message=str(error),
+        )
+
+    alignment = classify_sidecar_transcript_alignment(
+        tr_hash,
+        extract_packets,
+        pl_index,
+        require_point_listen=require_point_listen,
+    )
+    if alignment['state'] != 'aligned':
+        return alignment
+
+    if (
+        resolved_ep_id is None
+        or resolved_audio_sha is None
+        or not _is_finite_number(resolved_duration)
+        or float(resolved_duration) <= 0
+    ):
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=tr_hash,
+            has_pl=True,
+            reason='missing_media_context',
+            message='缺少可核验的 episode_id / audio_sha256 / duration_sec 上下文，无法校验精选索引',
+        )
+
+    try:
+        validate_point_listen(
+            pl_raw,
+            episode_id=resolved_ep_id,
+            audio_sha256=resolved_audio_sha,
+            duration_sec=resolved_duration,
+            extract_packets=extract_packets,
+        )
+    except SidecarError as error:
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=tr_hash,
+            has_pl=True,
+            reason='point_listen_invalid',
+            message=str(error),
+        )
+    return alignment
 
 
 def find_unbound_first_publish_point_listen_rows(

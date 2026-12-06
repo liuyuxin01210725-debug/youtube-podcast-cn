@@ -591,9 +591,10 @@ def preserve_extract_on_republish(
     new_transcript_hash: str | None = None,
     audio_changed: bool = False,
     filename: str = 'extract.json',
+    mark_missing_hash_stale: bool = False,
 ) -> dict | None:
-    """发布流程调用：保留 extract 文件；译稿哈希或音频变更则标 stale。"""
-    from studio_sidecars import normalize_transcript_hash
+    """发布/增量校正流程调用：保留 extract 文件；译稿哈希或音频变更则标 stale。"""
+    from studio_sidecars import is_placeholder_deep_packet, normalize_transcript_hash
 
     existing = load_extract(episode_dir, filename=filename)
     if not existing:
@@ -601,12 +602,19 @@ def preserve_extract_on_republish(
     out = deepcopy(existing)
     old_hash = existing.get('transcript_hash')
     hash_changed = False
-    if new_transcript_hash and old_hash:
+    if new_transcript_hash:
         norm_old = normalize_transcript_hash(old_hash)
         norm_new = normalize_transcript_hash(new_transcript_hash)
         if norm_old is not None and norm_new is not None:
             hash_changed = (norm_old != norm_new)
-        else:
+        elif mark_missing_hash_stale and norm_old is None:
+            if (
+                existing.get('status') == 'ready'
+                and existing.get('mode') != 'light'
+                and not is_placeholder_deep_packet(existing)
+            ):
+                hash_changed = True
+        elif old_hash:
             hash_changed = (old_hash != new_transcript_hash)
     if hash_changed:
         out['status'] = 'stale'
@@ -624,6 +632,7 @@ def preserve_extract_files_on_republish(
     *,
     new_transcript_hash: str | None = None,
     audio_changed: bool = False,
+    mark_missing_hash_stale: bool = False,
 ) -> dict[str, dict]:
     """批量处理 extract.json 与 extract.live.json。"""
     results: dict[str, dict] = {}
@@ -633,6 +642,7 @@ def preserve_extract_files_on_republish(
             new_transcript_hash=new_transcript_hash,
             audio_changed=audio_changed,
             filename=name,
+            mark_missing_hash_stale=mark_missing_hash_stale,
         )
         if updated is not None:
             results[name] = updated
