@@ -130,6 +130,12 @@ enum PointListening {
         }.map(\.element)
     }
 
+    static func jumpableCount(
+        rows: [ListenViewpoint], refusal: (ListenViewpoint) -> String?
+    ) -> Int {
+        rows.filter { refusal($0) == nil }.count
+    }
+
     static func refusal(
         row: ListenViewpoint, index: PointListenIndex?, packet: ExtractionPacket,
         episodeID: String, audioHash: String?, duration: Double,

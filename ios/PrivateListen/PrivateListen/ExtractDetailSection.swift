@@ -57,6 +57,7 @@ private struct PointListenTimeline: View {
 
     var body: some View {
         let allRows = PointListening.rows(packet: packet, index: index)
+        let jumpableCount = PointListening.jumpableCount(rows: allRows, refusal: refusal)
         let displayedRows = filterStarredOnly
             ? allRows.filter { pointStars.isStarred(workId: episode.id, pointId: $0.sourcePointId ?? $0.id) }
             : allRows
@@ -72,7 +73,7 @@ private struct PointListenTimeline: View {
                         .font(WarmPaperFont.guideSectionTitle())
                         .foregroundStyle(WarmPaperColor.inkPrimary)
 
-                    Text("\(allRows.count)")
+                    Text("\(jumpableCount)")
                         .font(.system(size: 13).monospacedDigit())
                         .foregroundStyle(WarmPaperColor.inkTertiary)
 

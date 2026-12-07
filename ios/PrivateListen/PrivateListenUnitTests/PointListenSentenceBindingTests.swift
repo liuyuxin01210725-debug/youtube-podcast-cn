@@ -38,6 +38,32 @@ final class PointListenSentenceBindingTests: XCTestCase {
         XCTAssertEqual(picks.map(\.id), ["B", "C"])
     }
 
+    func testJumpableCountUsesSentenceBindingRefusal() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        let reading = await PlayerReading.load(fixture.episode)
+        let audio = try XCTUnwrap(reading.audio)
+        let packet = try XCTUnwrap(reading.packet)
+        let index = try XCTUnwrap(reading.index)
+        let rows = PointListening.rows(packet: packet, index: index)
+        XCTAssertEqual(rows.map(\.id), ["A", "B", "C"])
+
+        func refusal(_ row: ListenViewpoint, seekableLines: [PlayerReading.Line]) -> String? {
+            PointListening.refusal(
+                row: row, index: index, packet: packet, episodeID: fixture.episode.id,
+                audioHash: audio.sha256, duration: audio.duration, seekableLines: seekableLines,
+                currentTranscriptHash: reading.transcriptBodyHash
+            )
+        }
+        let verifiedRefusal: (ListenViewpoint) -> String? = { refusal($0, seekableLines: reading.lines) }
+        XCTAssertEqual(PointListening.jumpableCount(rows: rows, refusal: verifiedRefusal), 2)
+
+        let boundRows = Array(rows.dropFirst())
+        XCTAssertEqual(PointListening.jumpableCount(rows: boundRows, refusal: verifiedRefusal), boundRows.count)
+
+        XCTAssertEqual(PointListening.jumpableCount(rows: rows) { refusal($0, seekableLines: []) }, 0)
+    }
+
     @MainActor
     func testJumpContinueRejectsAnUnboundRowBeforeChangingTransport() async throws {
         let fixture = try makeFixture(shortSecond: true)
