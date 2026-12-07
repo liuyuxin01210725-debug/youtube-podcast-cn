@@ -34,6 +34,8 @@ FIRST_PUBLISH_BOUND_TIMING_EPS_SEC = 0.05
 FIRST_PUBLISH_TIMELINE_ERROR = '新转首发译稿缺少成片轴（timeline 须为 output.mp3.seconds），禁止发布（一次做齐）'
 FIRST_PUBLISH_AUDIO_SHA_ERROR = '新转首发译稿 audio_sha256 缺失或与成片不一致，禁止发布（一次做齐）'
 FIRST_PUBLISH_TIMING_ERROR = '新转首发译稿句轴未落在成片时长内或缺起止时间，禁止发布（一次做齐）'
+POINT_LISTEN_MISSING_TRANSCRIPT_LINES_ERROR = '缺少可核对的成片译稿句轴，无法验证点段绑句'
+POINT_LISTEN_UNBOUND_REASON = 'point_listen_unbound_sentences'
 SIDECAR_ALIGNMENT_MISMATCH_ERROR = (
     '侧车 transcript_hash 与当前译稿正文指纹不一致，不得记为已齐（请重抽导读或标 stale）'
 )
@@ -44,6 +46,10 @@ INCREMENTAL_EXTRACT_HASH_MISMATCH_ERROR = (
 
 class SidecarError(ValueError):
     """Raised when a sidecar fails structural or binding validation."""
+
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 def _is_finite_number(value: object) -> bool:
@@ -535,8 +541,9 @@ def validate_point_listen(
     audio_sha256: str,
     duration_sec: float | None,
     extract_packets: list[dict],
+    transcript_summary: dict | None = None,
 ) -> dict:
-    """Fail-closed validation mirroring PointListening.refusal + ListenPicks.select."""
+    """Validate the index and require sentence binding when given a transcript summary."""
     if not _is_finite_number(duration_sec) or float(duration_sec) <= 0:
         raise SidecarError('成片时长未核实，拒绝校验或入包精选')
     dur = float(duration_sec)
@@ -566,6 +573,28 @@ def validate_point_listen(
     if qualified_count < _MIN_PICK_COUNT:
         raise SidecarError(f'精选合格候选不足 {_MIN_PICK_COUNT} 条（当前 {qualified_count} 条）')
 
+    if transcript_summary is not None:
+        try:
+            require_first_publish_seekable_transcript(
+                transcript_summary, expected_audio_sha256=audio_sha256, duration_sec=dur,
+            )
+        except SidecarError as error:
+            raise SidecarError(
+                POINT_LISTEN_MISSING_TRANSCRIPT_LINES_ERROR,
+                reason='point_listen_missing_transcript_lines',
+            ) from error
+        unbound = find_unbound_first_publish_point_listen_rows(
+            index,
+            episode_id=episode_id,
+            duration_sec=dur,
+            extract_packets=extract_packets,
+            transcript_summary=transcript_summary,
+        )
+        if unbound:
+            raise SidecarError(
+                '点段未绑定成片译稿句子', reason=POINT_LISTEN_UNBOUND_REASON,
+            ) from SidecarError('\n'.join(unbound))
+
     return {
         'index': index,
         'packet_id': index_packet_id,
@@ -582,14 +611,13 @@ def _alignment_result(
     state: str,
     *,
     norm_tr: str | None,
-    has_pl: bool,
     reason: str | None = None,
     aligned_packet_id: str | None = None,
     message: str | None = None,
 ) -> dict:
     return {
         'state': state,
-        'can_mark_complete': state == 'aligned' and has_pl,
+        'can_mark_complete': False,
         'transcript_hash': norm_tr,
         'aligned_packet_id': aligned_packet_id,
         'reason': reason,
@@ -604,7 +632,7 @@ def classify_sidecar_transcript_alignment(
     *,
     require_point_listen: bool = True,
 ) -> dict:
-    """Classify alignment between current transcript body hash and extract/PL sidecars."""
+    """Classify body hash alignment. Completion also requires directory-level sentence binding."""
     norm_tr = normalize_transcript_hash(transcript_hash)
     raw_packets = list(extract_packets or ())
     has_pl = point_listen_index is not None
@@ -613,7 +641,6 @@ def classify_sidecar_transcript_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=norm_tr,
-            has_pl=has_pl,
             reason='extract_invalid',
             message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
         )
@@ -625,22 +652,20 @@ def classify_sidecar_transcript_alignment(
             return _alignment_result(
                 'extract_stale_or_mismatch',
                 norm_tr=norm_tr,
-                has_pl=has_pl,
                 reason='invalid_transcript_hash',
                 message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
             )
-        return _alignment_result('missing', norm_tr=norm_tr, has_pl=has_pl, reason='missing_transcript_hash')
+        return _alignment_result('missing', norm_tr=norm_tr, reason='missing_transcript_hash')
 
     if not deep_packets:
         if has_pl:
             return _alignment_result(
                 'extract_stale_or_mismatch',
                 norm_tr=norm_tr,
-                has_pl=has_pl,
                 reason='point_listen_orphan',
                 message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
             )
-        return _alignment_result('missing', norm_tr=norm_tr, has_pl=has_pl, reason='missing_deep_extract')
+        return _alignment_result('missing', norm_tr=norm_tr, reason='missing_deep_extract')
 
     ready_deep = [pkt for pkt in deep_packets if pkt.get('status') == 'ready']
     stale_deep = [pkt for pkt in deep_packets if pkt.get('status') == 'stale']
@@ -650,7 +675,6 @@ def classify_sidecar_transcript_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=norm_tr,
-            has_pl=has_pl,
             reason='extract_hash_mismatch',
             message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
         )
@@ -661,7 +685,6 @@ def classify_sidecar_transcript_alignment(
             return _alignment_result(
                 'extract_stale_or_mismatch',
                 norm_tr=norm_tr,
-                has_pl=has_pl,
                 reason='extract_stale',
                 message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
             )
@@ -674,20 +697,18 @@ def classify_sidecar_transcript_alignment(
             return _alignment_result(
                 'extract_stale_or_mismatch',
                 norm_tr=norm_tr,
-                has_pl=has_pl,
                 reason='extract_not_ready_or_mismatch',
                 message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
             )
-        return _alignment_result('missing', norm_tr=norm_tr, has_pl=has_pl, reason='missing_ready_deep_extract')
+        return _alignment_result('missing', norm_tr=norm_tr, reason='missing_ready_deep_extract')
 
     if not has_pl:
         if require_point_listen:
-            return _alignment_result('missing', norm_tr=norm_tr, has_pl=False, reason='missing_point_listen')
+            return _alignment_result('missing', norm_tr=norm_tr, reason='missing_point_listen')
         pkt_id = aligned_ready[0].get('packet_id')
         return _alignment_result(
             'aligned',
             norm_tr=norm_tr,
-            has_pl=False,
             aligned_packet_id=pkt_id if isinstance(pkt_id, str) and pkt_id.strip() else None,
         )
 
@@ -695,7 +716,6 @@ def classify_sidecar_transcript_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=norm_tr,
-            has_pl=True,
             reason='point_listen_invalid',
             message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
         )
@@ -705,7 +725,6 @@ def classify_sidecar_transcript_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=norm_tr,
-            has_pl=True,
             reason='point_listen_packet_mismatch',
             message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
         )
@@ -715,7 +734,6 @@ def classify_sidecar_transcript_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=norm_tr,
-            has_pl=True,
             reason='point_listen_packet_mismatch',
             message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
         )
@@ -725,12 +743,11 @@ def classify_sidecar_transcript_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=norm_tr,
-            has_pl=True,
             reason='point_listen_hash_mismatch',
             message=SIDECAR_ALIGNMENT_MISMATCH_ERROR,
         )
 
-    return _alignment_result('aligned', norm_tr=norm_tr, has_pl=True, aligned_packet_id=pl_packet_id)
+    return _alignment_result('aligned', norm_tr=norm_tr, aligned_packet_id=pl_packet_id)
 
 
 def assert_sidecar_transcript_alignment(
@@ -897,7 +914,6 @@ def classify_episode_dir_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch' if ep_dir.is_symlink() else 'missing',
             norm_tr=None,
-            has_pl=False,
             reason='invalid_episode_dir' if ep_dir.is_symlink() else 'missing_episode_dir',
             message='节目目录无效' if ep_dir.is_symlink() else None,
         )
@@ -907,12 +923,11 @@ def classify_episode_dir_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=None,
-            has_pl=False,
             reason='transcript_invalid',
             message='中文译稿为符号链接或非常规文件',
         )
     if not tr_path.exists():
-        return _alignment_result('missing', norm_tr=None, has_pl=False, reason='missing_transcript')
+        return _alignment_result('missing', norm_tr=None, reason='missing_transcript')
 
     try:
         resolved_ep_id, resolved_audio_sha, resolved_duration = _resolve_episode_dir_context(
@@ -925,7 +940,6 @@ def classify_episode_dir_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=None,
-            has_pl=False,
             reason='context_invalid',
             message=str(error),
         )
@@ -939,7 +953,6 @@ def classify_episode_dir_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=None,
-            has_pl=False,
             reason='transcript_invalid',
             message=str(error),
         )
@@ -952,7 +965,6 @@ def classify_episode_dir_alignment(
             return _alignment_result(
                 'extract_stale_or_mismatch',
                 norm_tr=tr_hash,
-                has_pl=False,
                 reason='extract_invalid',
                 message=f'{ext_name} 为符号链接或非常规文件',
             )
@@ -962,7 +974,6 @@ def classify_episode_dir_alignment(
             return _alignment_result(
                 'extract_stale_or_mismatch',
                 norm_tr=tr_hash,
-                has_pl=False,
                 reason='missing_episode_context',
                 message='缺少可核验的 episode_id 上下文，无法校验提炼包',
             )
@@ -972,7 +983,6 @@ def classify_episode_dir_alignment(
             return _alignment_result(
                 'extract_stale_or_mismatch',
                 norm_tr=tr_hash,
-                has_pl=False,
                 reason='extract_invalid',
                 message=f'{ext_name}: {error}',
             )
@@ -983,7 +993,6 @@ def classify_episode_dir_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=tr_hash,
-            has_pl=True,
             reason='point_listen_invalid',
             message='point-listen.json 为符号链接或非常规文件',
         )
@@ -1003,7 +1012,6 @@ def classify_episode_dir_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=tr_hash,
-            has_pl=True,
             reason='point_listen_invalid',
             message=str(error),
         )
@@ -1026,7 +1034,6 @@ def classify_episode_dir_alignment(
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=tr_hash,
-            has_pl=True,
             reason='missing_media_context',
             message='缺少可核验的 episode_id / audio_sha256 / duration_sec 上下文，无法校验精选索引',
         )
@@ -1038,16 +1045,16 @@ def classify_episode_dir_alignment(
             audio_sha256=resolved_audio_sha,
             duration_sec=resolved_duration,
             extract_packets=extract_packets,
+            transcript_summary=tr_summary,
         )
     except SidecarError as error:
         return _alignment_result(
             'extract_stale_or_mismatch',
             norm_tr=tr_hash,
-            has_pl=True,
-            reason='point_listen_invalid',
+            reason=error.reason or 'point_listen_invalid',
             message=str(error),
         )
-    return alignment
+    return {**alignment, 'can_mark_complete': True}
 
 
 def find_unbound_first_publish_point_listen_rows(
@@ -1218,6 +1225,7 @@ def build_point_listen_from_bound_segments(
             audio_sha256=audio_sha256,
             duration_sec=dur,
             extract_packets=[packet],
+            transcript_summary=transcript_summary,
         )
     except SidecarError:
         return None

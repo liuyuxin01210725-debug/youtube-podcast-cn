@@ -268,11 +268,16 @@ def test_legacy_episodes_refresh_point_listen_keep_and_strip_r5(tmp_path):
     assert (legacy / 'point-listen.json').is_file()
     assert json.loads((legacy / 'point-listen.json').read_text(encoding='utf-8'))['viewpoints'][0]['t_end'] == 1.5
 
-    # Positive B: job/ provides updated valid point-listen.json -> legacy point-listen.json updated
+    # Positive B: an updated point-listen window matches the retimed transcript.
+    retimed_tr = {
+        **tr_data,
+        'segments': [{**tr_data['segments'][0], 't_end': 1.8}, tr_data['segments'][1]],
+    }
+    _write_json(job / 'transcript_zh.json', retimed_tr)
     pl_v2 = {**pl_v1, 'viewpoints': [{**pl_v1['viewpoints'][0], 't_end': 1.8}, pl_v1['viewpoints'][1]]}
     _write_json(job / 'point-listen.json', pl_v2)
     publisher.publish_job(job, library)
-    assert json.loads((legacy / 'point-listen.json').read_text(encoding='utf-8'))['viewpoints'][0]['t_end'] == 1.8
+    assert (legacy / 'point-listen.json').read_bytes() == (job / 'point-listen.json').read_bytes()
 
     # Negative: transcript changed -> extract stale, stage stripped, legacy/point-listen.json unlinked
     (job / 'point-listen.json').unlink()

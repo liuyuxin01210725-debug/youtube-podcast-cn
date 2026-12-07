@@ -44,12 +44,12 @@ from studio_sidecars import (
     FIRST_PUBLISH_TIMING_ERROR,
     OUTPUT_TIMELINE,
     POINT_LISTEN_FILE,
+    POINT_LISTEN_UNBOUND_REASON,
     SIDECAR_FILES,
     SidecarError,
     TRANSCRIPT_FILE,
     build_point_listen_from_bound_segments,
     decode_json_strict,
-    find_unbound_first_publish_point_listen_rows,
     materialize_transcript_zh_from_document,
     require_first_publish_seekable_transcript,
     validate_extract_packet,
@@ -197,27 +197,6 @@ def require_first_publish_chinese_title(title: object, *, allowed: bool = False)
         raise PublishError(FIRST_PUBLISH_URL_TITLE_ERROR if allowed else FIRST_PUBLISH_CHINESE_TITLE_ERROR)
     if not allowed and not contains_cjk(title):
         raise PublishError(FIRST_PUBLISH_CHINESE_TITLE_ERROR)
-
-
-def require_first_publish_bound_point_listen(
-    index: dict,
-    *,
-    episode_id: str,
-    duration_sec: float,
-    extract_packets: list[dict],
-    transcript_summary: dict,
-) -> None:
-    unbound = find_unbound_first_publish_point_listen_rows(
-        index,
-        episode_id=episode_id,
-        duration_sec=duration_sec,
-        extract_packets=extract_packets,
-        transcript_summary=transcript_summary,
-    )
-    if unbound:
-        raise PublishError('新转首发点段未绑定成片译稿句子，禁止发布（一次做齐）') from SidecarError(
-            '\n'.join(unbound)
-        )
 
 
 def _clean_show(value) -> str | None:
@@ -1456,17 +1435,21 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                     pl_built_this_publish = True
                     break
 
-        validated_pl = None
         if (stage / POINT_LISTEN_FILE).exists():
             try:
-                validated_pl = validate_point_listen(
+                validate_point_listen(
                     original_pending.read_bytes(stage / POINT_LISTEN_FILE),
                     episode_id=job_id,
                     audio_sha256=new_audio_sha,
                     duration_sec=record['duration_sec'],
                     extract_packets=job_deep_packets if first_publish else stage_extract_packets,
+                    transcript_summary=tr_summary,
                 )
             except SidecarError as error:
+                if error.reason == POINT_LISTEN_UNBOUND_REASON:
+                    if first_publish and not pl_built_this_publish:
+                        raise PublishError('新转首发点段未绑定成片译稿句子，禁止发布（一次做齐）') from error
+                    raise PublishError('点段未绑定成片译稿句子，禁止发布') from error
                 raise PublishError(str(error)) from error
 
         used_untranslated_escape = False
@@ -1479,15 +1462,6 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
             if not (stage / POINT_LISTEN_FILE).exists():
                 raise PublishError(
                     '新转首发缺少可用 point-listen.json（先听这几段/点段），禁止发布（一次做齐）'
-                )
-            if not pl_built_this_publish:
-                assert validated_pl is not None
-                require_first_publish_bound_point_listen(
-                    validated_pl['index'],
-                    episode_id=job_id,
-                    duration_sec=record['duration_sec'],
-                    extract_packets=job_deep_packets,
-                    transcript_summary=tr_summary,
                 )
             allow_english = _resolve_allow_untranslated_title(job, allow_untranslated_title)
             require_first_publish_chinese_title(record['title'], allowed=allow_english)
