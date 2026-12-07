@@ -273,6 +273,40 @@ struct ExtractDisplayChecks {
                 && ExtractDisplay.detailStatusLabel(partial).contains("已提炼")
         )
 
+        var queuedSummary = queued
+        queuedSummary.summaryLine = "深抽排队中"
+        check("S1 排队口号不作导读", ExtractDisplay.guideHeadlineSummary(queuedSummary) == nil)
+
+        var failedSummary = failed
+        failedSummary.summaryLine = "无译稿，无法深抽。请先完成听译。"
+        check("S2 失败原因不作导读", ExtractDisplay.guideHeadlineSummary(failedSummary) == nil)
+
+        var runningSummary = queued
+        runningSummary.status = .running
+        runningSummary.summaryLine = "正在提炼"
+        check("S3 抽取状态不作导读", ExtractDisplay.guideHeadlineSummary(runningSummary) == nil)
+
+        var readySummary = ready
+        let headline = "本期讨论如何把收藏变成可行动的卡片。"
+        readySummary.summaryLine = " \n\(headline)\t "
+        check("S4 就绪深抽返回去除首尾空白的导读", ExtractDisplay.guideHeadlineSummary(readySummary) == headline)
+
+        var staleSummary = readySummary
+        staleSummary.status = .stale
+        staleSummary.summaryLine = "旧译稿的摘要"
+        check("S5 过期摘要不作导读", ExtractDisplay.guideHeadlineSummary(staleSummary) == nil)
+        check("S6 听完轻摘不作导读", ExtractDisplay.guideHeadlineSummary(heard) == nil)
+
+        var emptySummary = packet(id: episode, mode: .deep, status: .ready, points: 0, packetId: "empty")
+        for summaryLine in [nil, "", " \t\n"] as [String?] {
+            emptySummary.summaryLine = summaryLine
+            check("S7 缺失、空串或纯空白摘要不作导读", ExtractDisplay.guideHeadlineSummary(emptySummary) == nil)
+        }
+
+        var placeholderSummary = renamed
+        placeholderSummary.summaryLine = "占位夹具的摘要"
+        check("S8 有非空摘要的占位深包不作导读", ExtractDisplay.guideHeadlineSummary(placeholderSummary) == nil)
+
         if !failures.isEmpty {
             fputs("\(failures.count) failed: \(failures.joined(separator: ", "))\n", stderr)
             exit(1)

@@ -156,6 +156,15 @@ enum ExtractDisplay {
         }
     }
 
+    static func guideHeadlineSummary(_ packet: ExtractionPacket) -> String? {
+        guard !isPlaceholderDeep(packet),
+              packet.mode != .light,
+              packet.status == .ready,
+              let raw = packet.summaryLine?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        return raw
+    }
+
     /// 磁盘上只剩占位 mock 时给界面看的失败壳。不带那四条，调用方也不必把它写回文件。
     static func rejectingPlaceholder(_ packet: ExtractionPacket) -> ExtractionPacket {
         ExtractionPacket(

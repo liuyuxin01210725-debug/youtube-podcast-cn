@@ -1414,13 +1414,8 @@ private struct EpisodeGuidePane: View {
     var body: some View {
         let packet = extracts.packet(for: episode.mediaKey)
         let summaryText: String? = {
-            guard let packet,
-                  !ExtractDisplay.isPlaceholderDeep(packet),
-                  let raw = packet.summaryLine?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty else {
-                return nil
-            }
-            return raw
+            guard let packet else { return nil }
+            return ExtractDisplay.guideHeadlineSummary(packet)
         }()
 
         ScrollView {
