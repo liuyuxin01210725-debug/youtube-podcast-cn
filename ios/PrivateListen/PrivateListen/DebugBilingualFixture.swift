@@ -71,7 +71,9 @@ struct DebugBilingualFixtureRoute: Hashable {
             options: [.prettyPrinted, .sortedKeys]
         )
         try transcriptData.write(to: folder.appendingPathComponent("transcript_zh.json"), options: .atomic)
-        let transcriptHash = LibrarySnapshot.digest(transcriptData)
+        guard let transcriptHash = TranscriptFingerprint.bodyHash(fromTranscriptData: transcriptData) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
 
         let packetID = "synthetic-bilingual-packet-1"
         let extractObject: [String: Any] = [

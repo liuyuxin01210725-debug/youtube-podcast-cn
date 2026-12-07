@@ -93,6 +93,20 @@ struct PointListenAudio {
 enum PointListening {
     static let indexFileName = "point-listen.json"
 
+    /// Re-read the body at the transport boundary. A cloud placeholder retains the last known hash.
+    static func currentRefusal(
+        row: ListenViewpoint, index: PointListenIndex?, packet: ExtractionPacket,
+        episode: Episode, audio: PointListenAudio, knownTranscriptHash: String?
+    ) -> String? {
+        guard episode.pendingTranscript == nil, episode.isPlayableNow,
+              audio.url == episode.audioURL, audio.isCurrent else {
+            return "成片已变化，请重新打开本集核对"
+        }
+        let current = ExtractStore.transcriptBodyFingerprint(for: episode) ?? knownTranscriptHash
+        return refusal(row: row, index: index, packet: packet, episodeID: episode.id,
+                       audioHash: audio.sha256, duration: audio.duration, currentTranscriptHash: current)
+    }
+
     static func rows(packet: ExtractionPacket, index: PointListenIndex?) -> [ListenViewpoint] {
         if let index {
             guard Set(index.viewpoints.map(\.id)).count == index.viewpoints.count else { return [] }
@@ -116,7 +130,7 @@ enum PointListening {
 
     static func refusal(
         row: ListenViewpoint, index: PointListenIndex?, packet: ExtractionPacket,
-        episodeID: String, audioHash: String?, duration: Double
+        episodeID: String, audioHash: String?, duration: Double, currentTranscriptHash: String? = nil
     ) -> String? {
         guard packet.status == .ready, packet.mode != .light,
               !ExtractDisplay.isPlaceholderDeep(packet) else { return "提炼尚未就绪或已过期" }
@@ -125,6 +139,9 @@ enum PointListening {
               !index.packetId.isEmpty, index.packetId == packet.packetId else { return "索引不属于当前提炼包" }
         guard let fingerprint = TranscriptFingerprint.normalized(index.transcriptHash),
               fingerprint == TranscriptFingerprint.normalized(packet.transcriptHash) else { return "索引译稿版本已过期" }
+        if let currentTranscriptHash, fingerprint != TranscriptFingerprint.normalized(currentTranscriptHash) {
+            return "索引译稿版本已过期"
+        }
         guard index.timeline == "output.mp3.seconds" else { return "索引不是中文成片秒轴" }
         guard Set(index.viewpoints.map(\.id)).count == index.viewpoints.count,
               index.viewpoints.allSatisfy({ !$0.id.isEmpty }) else { return "索引条目标识无效" }

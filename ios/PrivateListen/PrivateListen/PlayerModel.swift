@@ -437,12 +437,12 @@ final class PlayerModel: ObservableObject {
     @discardableResult
     func jumpContinue(
         episode: Episode, row: ListenViewpoint, index: PointListenIndex,
-        packet: ExtractionPacket, audio: PointListenAudio
+        packet: ExtractionPacket, audio: PointListenAudio, currentTranscriptHash: String? = nil
     ) -> Bool {
-        guard episode.isPlayableNow, episode.publishedAsset(PointListening.indexFileName) != nil,
-              audio.url == episode.audioURL, audio.url.lastPathComponent == "output.mp3", audio.isCurrent,
-              PointListening.refusal(row: row, index: index, packet: packet, episodeID: episode.id,
-                  audioHash: audio.sha256, duration: audio.duration) == nil,
+        guard episode.publishedAsset(PointListening.indexFileName) != nil,
+              audio.url.lastPathComponent == "output.mp3",
+              PointListening.currentRefusal(row: row, index: index, packet: packet, episode: episode,
+                  audio: audio, knownTranscriptHash: currentTranscriptHash) == nil,
               let start = row.tStart else { return false }
         if !isCurrent(episode) || player.currentItem == nil || errorText != nil {
             open(episode, resumeAt: 0, force: true, autoplay: false)

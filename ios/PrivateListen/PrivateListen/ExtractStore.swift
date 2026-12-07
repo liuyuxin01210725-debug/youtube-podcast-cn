@@ -18,9 +18,17 @@ final class ExtractStore: ObservableObject {
     private var jobTokens: [String: UUID] = [:]
     /// 最近一次可展示的包（进程内 + Application Support）。杀进程后 iCloud 读失败仍用它。
     private var lastKnownReady: [String: ExtractionPacket] = [:]
+    private var observedTranscriptFingerprints: [String: String] = [:]
+    private var persistedTranscriptFingerprints: [String: String] = [:]
+    private struct LKG: Codable {
+        var packet: ExtractionPacket
+        var transcriptHash: String?
+    }
+    private let supportRoot: URL?
     private let listBadgeDensityCap = 3
 
-    init() {
+    init(supportRoot: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first) {
+        self.supportRoot = supportRoot
         if let data = UserDefaults.standard.data(forKey: starKey),
            let ids = try? JSONDecoder().decode([String].self, from: data) {
             starred = Set(ids)
@@ -32,7 +40,22 @@ final class ExtractStore: ObservableObject {
 
     /// 详情和徽章用的包：排队/失败壳让路给仍在的就绪包或 LKG。
     func packet(for id: String) -> ExtractionPacket? {
-        ExtractDisplay.merge(disk: nil, memory: packets[id], lkg: lastKnownReady[id])
+        ExtractDisplay.merge(disk: nil, memory: packets[id], lkg: lastKnownReady[id],
+                             currentTranscriptHash: observedTranscriptFingerprints[id])
+    }
+
+    nonisolated static func transcriptBodyFingerprint(for episode: Episode) -> String? {
+        PlayerReading.transcriptBodyFingerprint(for: episode)
+    }
+
+    func lastObservedTranscriptHash(for episode: Episode) -> String? {
+        observedTranscriptFingerprints[episode.mediaKey]
+    }
+
+    private func observeTranscript(for episode: Episode) {
+        if let current = Self.transcriptBodyFingerprint(for: episode) {
+            observedTranscriptFingerprints[episode.mediaKey] = current
+        }
     }
 
     func badge(for id: String, densityUsed: inout Int) -> String? {
@@ -58,11 +81,13 @@ final class ExtractStore: ObservableObject {
 
     func load(episode: Episode) {
         guard episode.pendingTranscript == nil else { return }
+        observeTranscript(for: episode)
         let disk = readPacket(for: episode)
         guard let merged = ExtractDisplay.merge(
             disk: disk,
             memory: packets[episode.mediaKey],
-            lkg: lastKnownReady[episode.mediaKey]
+            lkg: lastKnownReady[episode.mediaKey],
+            currentTranscriptHash: lastObservedTranscriptHash(for: episode)
         ) else { return }
         rememberIfShowable(episode.mediaKey, merged)
         packets[episode.mediaKey] = merged
@@ -70,9 +95,11 @@ final class ExtractStore: ObservableObject {
 
     func reloadAll(episodes: [Episode]) {
         let reads = episodes.filter { $0.pendingTranscript == nil }.map { episode in
-            ExtractDisplay.DiskRead(
+            observeTranscript(for: episode)
+            return ExtractDisplay.DiskRead(
                 id: episode.mediaKey,
-                packet: readPacket(for: episode)
+                packet: readPacket(for: episode),
+                transcriptHash: lastObservedTranscriptHash(for: episode)
             )
         }
         let merged = ExtractDisplay.reload(previous: packets, lkg: lastKnownReady, reads: reads)
@@ -149,8 +176,13 @@ final class ExtractStore: ObservableObject {
     func maybeLightOnFinished(episode: Episode, seconds: Double, duration: Double) {
         guard episode.pendingTranscript == nil else { return }
         guard duration > 1, seconds >= max(0, duration - 15) else { return }
+        observeTranscript(for: episode)
         if let existing = packet(for: episode.mediaKey) {
-            if existing.mode != .light, ExtractDisplay.isShowable(existing) { return }
+            if existing.mode != .light, ExtractDisplay.isShowable(existing) {
+                rememberIfShowable(episode.mediaKey, existing)
+                if packets[episode.mediaKey] != existing { packets[episode.mediaKey] = existing }
+                return
+            }
             if existing.status == .queued || existing.status == .running { return }
             if existing.mode == .light, existing.status == .ready { return }
         }
@@ -216,7 +248,7 @@ final class ExtractStore: ObservableObject {
     /// 没有可展示要点时才把排队/失败壳放上界面并落盘。已有要点则继续展示，不改 `extract.json`。
     private func publishIfNoShowable(_ episode: Episode, _ shell: ExtractionPacket) {
         let id = episode.mediaKey
-        let display = ExtractDisplay.merge(disk: nil, memory: packets[id], lkg: lastKnownReady[id])
+        let display = packet(for: id)
         if let display, ExtractDisplay.isShowable(display) {
             packets[id] = display
             return
@@ -330,7 +362,8 @@ final class ExtractStore: ObservableObject {
         let local = localPacketURL(for: episode).flatMap { readOne($0) }
         let canonical = episode.publishedAsset("extract.json").flatMap { readOne($0) }
         let live = episode.publishedAsset("extract.live.json").flatMap { readOne($0) }
-        return ExtractDisplay.merge(disk: local, memory: canonical, lkg: live)
+        return ExtractDisplay.merge(disk: local, memory: canonical, lkg: live,
+                                    currentTranscriptHash: lastObservedTranscriptHash(for: episode))
     }
 
     private func readOne(_ url: URL) -> ExtractionPacket? {
@@ -341,15 +374,24 @@ final class ExtractStore: ObservableObject {
         return ExtractPacketDecoding.decode(data)
     }
 
-    private static func cloudWaiting(_ url: URL) -> Bool {
-        guard let values = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]),
+    nonisolated static func readTranscriptData(at url: URL) -> Data? {
+        if cloudWaiting(url) {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            return nil
+        }
+        guard LocalAudio.isPlayable(url) else { return nil }
+        return coordinatedData(url)
+    }
+
+    private nonisolated static func cloudWaiting(_ url: URL) -> Bool {
+        guard let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]),
               let status = values.ubiquitousItemDownloadingStatus else {
             return false
         }
         return status != .current
     }
 
-    private static func coordinatedData(_ url: URL) -> Data? {
+    private nonisolated static func coordinatedData(_ url: URL) -> Data? {
         let coordinator = NSFileCoordinator()
         var result: Data?
         var error: NSError?
@@ -365,6 +407,7 @@ final class ExtractStore: ObservableObject {
 
     private func save(_ packet: ExtractionPacket, episode: Episode) {
         let id = episode.mediaKey
+        observeTranscript(for: episode)
         let onDisk = readPacket(for: episode)
         let remembered = lastKnownReady[id]
         if ExtractDisplay.blocksFileWrite(disk: onDisk, remembered: remembered, incoming: packet) {
@@ -381,21 +424,26 @@ final class ExtractStore: ObservableObject {
     }
 
     private func rememberIfShowable(_ id: String, _ packet: ExtractionPacket) {
-        guard EpisodeID.isMediaKey(id), ExtractDisplay.isShowable(packet) else { return }
+        let transcriptHash = observedTranscriptFingerprints[id]
+        let packet = ExtractDisplay.reconcileTranscriptFingerprint(packet, currentTranscriptHash: transcriptHash)
+        guard EpisodeID.isMediaKey(id),
+              ExtractDisplay.isShowable(packet) || (packet.status == .stale && transcriptHash != nil) else { return }
         if packet.mode == .light,
            let existing = lastKnownReady[id],
            existing.mode != .light,
            ExtractDisplay.isShowable(existing) {
             return
         }
-        if lastKnownReady[id] == packet { return }
+        if lastKnownReady[id] == packet, persistedTranscriptFingerprints[id] == transcriptHash { return }
         lastKnownReady[id] = packet
         guard let dir = lkgDirectory() else { return }
         let url = dir.appendingPathComponent("\(id).json")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(packet) else { return }
-        try? data.write(to: url, options: .atomic)
+        guard let data = try? encoder.encode(LKG(packet: packet, transcriptHash: transcriptHash)) else { return }
+        if (try? data.write(to: url, options: .atomic)) != nil {
+            persistedTranscriptFingerprints[id] = transcriptHash
+        }
     }
 
     private func loadPersistedLKG() {
@@ -403,10 +451,14 @@ final class ExtractStore: ObservableObject {
               let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
         for url in files where url.pathExtension == "json" {
             let id = url.deletingPathExtension().lastPathComponent
-            guard EpisodeID.isMediaKey(id),
-                  let data = try? Data(contentsOf: url),
-                  let packet = ExtractPacketDecoding.decode(data),
-                  ExtractDisplay.isShowable(packet) else { continue }
+            guard EpisodeID.isMediaKey(id), let data = try? Data(contentsOf: url) else { continue }
+            let cached = try? JSONDecoder().decode(LKG.self, from: data)
+            let transcriptHash = TranscriptFingerprint.normalized(cached?.transcriptHash)
+            guard let cachedPacket = cached?.packet ?? ExtractPacketDecoding.decode(data) else { continue }
+            let packet = ExtractDisplay.reconcileTranscriptFingerprint(cachedPacket, currentTranscriptHash: transcriptHash)
+            guard ExtractDisplay.isShowable(packet) || (packet.status == .stale && transcriptHash != nil) else { continue }
+            observedTranscriptFingerprints[id] = transcriptHash
+            persistedTranscriptFingerprints[id] = transcriptHash
             lastKnownReady[id] = packet
             if packets[id] == nil {
                 packets[id] = packet
@@ -424,10 +476,7 @@ final class ExtractStore: ObservableObject {
     }
 
     private func supportDirectory(_ name: String) -> URL? {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return nil
-        }
-        let dir = base.appendingPathComponent(name)
+        guard let dir = supportRoot?.appendingPathComponent(name) else { return nil }
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             return dir
