@@ -45,6 +45,7 @@ from studio_sidecars import (
     OUTPUT_TIMELINE,
     POINT_LISTEN_FILE,
     POINT_LISTEN_UNBOUND_REASON,
+    REPUBLISH_TRANSCRIPT_DOWNGRADE_ERROR,
     SIDECAR_FILES,
     SidecarError,
     TRANSCRIPT_FILE,
@@ -1225,6 +1226,19 @@ def _copy_verified_revision_files(current: Path, stage: Path, expected_files: di
         original_pending.write_bytes(stage / name, raw)
 
 
+def _has_seekable_published_transcript(
+    path: Path, *, audio_sha256: str, duration_sec: float | None,
+) -> bool:
+    try:
+        summary = validate_transcript_zh(original_pending.read_bytes(path))
+        require_first_publish_seekable_transcript(
+            summary, expected_audio_sha256=audio_sha256, duration_sec=duration_sec,
+        )
+    except (SidecarError, OverflowError):
+        return False
+    return True
+
+
 def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untranslated_title=None):
     job_id = job.name
     listing = library / 'library.json'
@@ -1239,6 +1253,13 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
     old_record = records.get(job_id, {})
     has_revision = 'media_revision' in old_record
     current = _current_episode_dir(library, job_id, old_record)
+    current_transcript = current / TRANSCRIPT_FILE
+    current_has_transcript = current_transcript.is_file() and not current_transcript.is_symlink()
+    if has_revision:
+        revision_files = old_record['media_revision'].get('files')
+        if (isinstance(revision_files, dict) and TRANSCRIPT_FILE in revision_files
+                and not current_has_transcript):
+            raise PublishError('无法核验现有节目修订声明的中文译稿 transcript_zh.json，禁止发布')
     existing = job_id in records or current.exists()
     first_publish = job_id not in records
     has_render = any((job / name).exists() or (job / name).is_symlink() for name in RENDER_FILES)
@@ -1282,26 +1303,48 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
             _validate_revision_audio(stage / AUDIO_NAME)
 
         new_audio_sha = original_pending.file_digest(stage / AUDIO_NAME)
-        audio_changed = False
+        current_audio_sha = None
         if existing and (current / AUDIO_NAME).is_file() and not (current / AUDIO_NAME).is_symlink():
-            audio_changed = (new_audio_sha != original_pending.file_digest(current / AUDIO_NAME))
+            current_audio_sha = original_pending.file_digest(current / AUDIO_NAME)
+        audio_changed = current_audio_sha is not None and current_audio_sha != new_audio_sha
 
-        same_audio_legacy = (
-            legacy if existing and legacy != current and (legacy / AUDIO_NAME).is_file()
-            and not (legacy / AUDIO_NAME).is_symlink()
-            and original_pending.file_digest(legacy / AUDIO_NAME) == new_audio_sha
-            else None
-        )
+        legacy_audio = legacy / AUDIO_NAME
+        legacy_audio_sha = None
+        if existing and legacy != current and legacy_audio.is_file() and not legacy_audio.is_symlink():
+            legacy_audio_sha = original_pending.file_digest(legacy_audio)
+        same_audio_legacy = legacy if legacy_audio_sha == new_audio_sha else None
+
+        # The prior transcript can still be bound to the legacy audio after an audio change.
+        prior_transcript = current_transcript if current_has_transcript else None
+        if prior_transcript is None and legacy_audio_sha is not None:
+            candidate = legacy / TRANSCRIPT_FILE
+            if candidate.is_file() and not candidate.is_symlink():
+                prior_transcript = candidate
+
+        retain_seekable_transcript = False
+        if not first_publish and prior_transcript is not None:
+            prior_is_current = prior_transcript.parent == current
+            prior_audio_sha = current_audio_sha if prior_is_current else legacy_audio_sha
+            if prior_audio_sha is not None:
+                prior_duration = probe_duration_sec(prior_transcript.parent / AUDIO_NAME)
+                if prior_duration is None and prior_is_current:
+                    prior_duration = old_record.get('duration_sec')
+                retain_seekable_transcript = _has_seekable_published_transcript(
+                    prior_transcript, audio_sha256=prior_audio_sha, duration_sec=prior_duration,
+                )
 
         # D4 gate: require or deterministically materialize transcript_zh.json.
         job_transcript = job / TRANSCRIPT_FILE
+        staged_transcript = stage / TRANSCRIPT_FILE
         if job_transcript.exists() or job_transcript.is_symlink():
             if not job_transcript.is_file() or job_transcript.is_symlink():
                 raise PublishError('缺少中文译稿 transcript_zh.json，禁止发布（D4）')
             raw_tr = original_pending.read_bytes(job_transcript)
             if not raw_tr:
                 raise PublishError('缺少中文译稿 transcript_zh.json，禁止发布（D4）')
-            original_pending.write_bytes(stage / TRANSCRIPT_FILE, raw_tr)
+            # A same-audio refresh may already have copied the previous revision into staging.
+            staged_transcript.unlink(missing_ok=True)
+            original_pending.write_bytes(staged_transcript, raw_tr)
         elif has_render:
             try:
                 doc_obj = decode_json_object(original_pending.read_bytes(stage / 'document.json'))
@@ -1318,34 +1361,30 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                 raise PublishError(str(error)) from error
             if tr_meta.get('timeline') != 'output.mp3.seconds':
                 raise PublishError('成片合成时轴无法与译稿对齐，禁止发布（D4）')
-            original_pending.write_bytes(stage / TRANSCRIPT_FILE, tr_bytes)
+            original_pending.write_bytes(staged_transcript, tr_bytes)
         elif existing and not audio_changed:
-            if not (stage / TRANSCRIPT_FILE).exists():
-                candidate_tr = None
-                if (current / TRANSCRIPT_FILE).is_file() and not (current / TRANSCRIPT_FILE).is_symlink():
-                    candidate_tr = current / TRANSCRIPT_FILE
-                elif same_audio_legacy and (same_audio_legacy / TRANSCRIPT_FILE).is_file() \
-                        and not (same_audio_legacy / TRANSCRIPT_FILE).is_symlink():
-                    candidate_tr = same_audio_legacy / TRANSCRIPT_FILE
-                if candidate_tr is None:
+            if not staged_transcript.exists():
+                if prior_transcript is None or prior_transcript.parent not in (current, same_audio_legacy):
                     raise PublishError('缺少中文译稿 transcript_zh.json，禁止发布（D4）')
-                original_pending.write_bytes(stage / TRANSCRIPT_FILE, original_pending.read_bytes(candidate_tr))
+                original_pending.write_bytes(staged_transcript, original_pending.read_bytes(prior_transcript))
         else:
             raise PublishError('缺少中文译稿 transcript_zh.json，禁止发布（D4）')
 
-        raw_tr = original_pending.read_bytes(stage / TRANSCRIPT_FILE)
+        raw_tr = original_pending.read_bytes(staged_transcript)
         try:
             tr_summary = validate_transcript_zh(
                 raw_tr,
                 expected_audio_sha256=None if first_publish else new_audio_sha,
             )
-            if first_publish:
+            if first_publish or retain_seekable_transcript:
                 require_first_publish_seekable_transcript(
                     tr_summary,
                     expected_audio_sha256=new_audio_sha,
                     duration_sec=record['duration_sec'],
                 )
         except SidecarError as error:
+            if retain_seekable_transcript:
+                raise PublishError(REPUBLISH_TRANSCRIPT_DOWNGRADE_ERROR) from error
             if first_publish and str(error) == '中文译稿 audio_sha256 格式无效':
                 # The validator decoded these same bytes before rejecting the hash format.
                 if decode_json_strict(raw_tr).get('timeline') != OUTPUT_TIMELINE:
@@ -1353,6 +1392,8 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                 raise PublishError(FIRST_PUBLISH_AUDIO_SHA_ERROR) from error
             raise PublishError(str(error)) from error
         except OverflowError as error:
+            if retain_seekable_transcript:
+                raise PublishError(REPUBLISH_TRANSCRIPT_DOWNGRADE_ERROR) from error
             if first_publish:
                 raise PublishError(FIRST_PUBLISH_TIMING_ERROR) from error
             raise

@@ -36,6 +36,9 @@ FIRST_PUBLISH_AUDIO_SHA_ERROR = '新转首发译稿 audio_sha256 缺失或与成
 FIRST_PUBLISH_TIMING_ERROR = '新转首发译稿句轴未落在成片时长内或缺起止时间，禁止发布（一次做齐）'
 POINT_LISTEN_MISSING_TRANSCRIPT_LINES_ERROR = '缺少可核对的成片译稿句轴，无法验证点段绑句'
 POINT_LISTEN_UNBOUND_REASON = 'point_listen_unbound_sentences'
+REPUBLISH_TRANSCRIPT_DOWNGRADE_ERROR = '已成片轴译稿不得降级为非成片轴（timeline 须保持 output.mp3.seconds），禁止发布'
+TRANSCRIPT_NOT_SEEKABLE_OUTPUT_AXIS = 'transcript_not_seekable_output_axis'
+TRANSCRIPT_NOT_SEEKABLE_OUTPUT_AXIS_MESSAGE = '译稿不是可点句的成片轴（output.mp3.seconds），不得记为已齐'
 SIDECAR_ALIGNMENT_MISMATCH_ERROR = (
     '侧车 transcript_hash 与当前译稿正文指纹不一致，不得记为已齐（请重抽导读或标 stale）'
 )
@@ -1036,6 +1039,20 @@ def classify_episode_dir_alignment(
             norm_tr=tr_hash,
             reason='missing_media_context',
             message='缺少可核验的 episode_id / audio_sha256 / duration_sec 上下文，无法校验精选索引',
+        )
+
+    try:
+        require_first_publish_seekable_transcript(
+            tr_summary,
+            expected_audio_sha256=resolved_audio_sha,
+            duration_sec=resolved_duration,
+        )
+    except SidecarError:
+        return _alignment_result(
+            'extract_stale_or_mismatch',
+            norm_tr=tr_hash,
+            reason=TRANSCRIPT_NOT_SEEKABLE_OUTPUT_AXIS,
+            message=TRANSCRIPT_NOT_SEEKABLE_OUTPUT_AXIS_MESSAGE,
         )
 
     try:

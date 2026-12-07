@@ -1,4 +1,4 @@
-"""First-publish transcript regressions for draft section 4."""
+"""Publish transcript regressions for the seekable output axis."""
 from __future__ import annotations
 
 import hashlib
@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import studio_publish_icloud as publisher
 from studio_sidecars import SidecarError, materialize_transcript_zh_from_document, validate_transcript_zh
 from temporary_audio import sha256_file
+from test_sidecar_transcript_alignment import _make_library_episode
 from test_studio_publish_sidecars import (
     _deep_packet,
     _make_render_job,
@@ -27,6 +28,8 @@ _AUDIO_SHA = 'a' * 64
 _TIMELINE_ERROR = '新转首发译稿缺少成片轴（timeline 须为 output.mp3.seconds），禁止发布（一次做齐）'
 _SHA_ERROR = '新转首发译稿 audio_sha256 缺失或与成片不一致，禁止发布（一次做齐）'
 _TIMING_ERROR = '新转首发译稿句轴未落在成片时长内或缺起止时间，禁止发布（一次做齐）'
+_REPUBLISH_ERROR = '已成片轴译稿不得降级为非成片轴（timeline 须保持 output.mp3.seconds），禁止发布'
+_UNVERIFIABLE_TRANSCRIPT_ERROR = '无法核验现有节目修订声明的中文译稿 transcript_zh.json，禁止发布'
 _SEGMENT_TEXTS = ('第一段中文译稿内容足够长', '第二段中文译稿内容足够长')
 _TEXT = '\n'.join(_SEGMENT_TEXTS)
 _TRANSCRIPT_HASH = hashlib.sha256(_TEXT.encode('utf-8')).hexdigest()
@@ -220,6 +223,60 @@ def test_materialization_still_refuses_source_timeline(tmp_path, render_job, mon
     _assert_publish_refused(job, tmp_path / 'library', '成片合成时轴无法与译稿对齐，禁止发布（D4）')
 
 
+@pytest.mark.parametrize('downgrade', [
+    'same-text-source-axis', 'changed-text-source-axis', 'missing-axis',
+    'missing-audio-sha', 'wrong-audio-sha', 'over-duration', 'new-audio-source-axis',
+    'same-audio-refresh-source-axis',
+])
+def test_republish_refuses_to_downgrade_seekable_transcript(tmp_path, render_job, downgrade):
+    job, audio_sha = render_job
+    library = tmp_path / 'library'
+    payload = _transcript(audio_sha)
+    transcript_path = job / 'transcript_zh.json'
+    _write_json(transcript_path, payload)
+    _add_deep_extract(job, audio_sha, supplied_pl=True)
+
+    published = publisher.publish_job(job, library)
+    episode = Path(published['episode_dir'])
+    assert json.loads((episode / 'transcript_zh.json').read_bytes()) == payload
+    assert json.loads((episode / 'extract.json').read_bytes())['status'] == 'ready'
+    assert (episode / 'point-listen.json').is_file()
+    listing = library / 'library.json'
+    catalog_before = listing.read_bytes()
+    objects = library / 'objects'
+    objects_before = {path.relative_to(objects): path.read_bytes() for path in objects.glob('*/*')}
+
+    # Leave the rerun to pick up the existing extract and PL if it gets past the transcript gate.
+    (job / 'extract.json').unlink()
+    (job / 'point-listen.json').unlink()
+    if downgrade.endswith('source-axis'):
+        payload['timeline'] = 'source.seconds'
+    if downgrade == 'changed-text-source-axis':
+        payload['segments'][0]['zh'] = '重新修订后的第一段中文译稿'
+    elif downgrade == 'missing-axis':
+        del payload['timeline']
+    elif downgrade == 'missing-audio-sha':
+        del payload['audio_sha256']
+    elif downgrade == 'wrong-audio-sha':
+        payload['audio_sha256'] = 'b' * 64 if audio_sha == _AUDIO_SHA else _AUDIO_SHA
+    elif downgrade == 'over-duration':
+        payload['segments'][1]['t_end'] = 5.0
+    elif downgrade == 'new-audio-source-axis':
+        _, payload['audio_sha256'] = _make_render_job(job, freq=660)
+        assert payload['audio_sha256'] != audio_sha
+    elif downgrade == 'same-audio-refresh-source-axis':
+        for name in publisher.RENDER_FILES:
+            (job / name).unlink()
+    _write_json(transcript_path, payload)
+
+    with pytest.raises(publisher.PublishError, match=re.escape(_REPUBLISH_ERROR)):
+        publisher.publish_job(job, library)
+
+    assert listing.read_bytes() == catalog_before
+    assert list(objects.iterdir()) == [episode]
+    assert {path.relative_to(objects): path.read_bytes() for path in objects.glob('*/*')} == objects_before
+
+
 def _prepare_legacy_episode(tmp_path):
     library = tmp_path / 'library'
     job = tmp_path / 'jobs' / 'ep-legacy'
@@ -242,6 +299,93 @@ def _prepare_legacy_episode(tmp_path):
     _write_json(episode / 'episode.json', row)
     _write_json(job / 'state.json', {'title': '刷新旧集标题'})
     return job, library, row, payload
+
+
+@pytest.mark.parametrize('current_has_transcript', [False, True], ids=['legacy-fallback', 'current-first'])
+def test_republish_uses_current_transcript_before_same_audio_legacy(tmp_path, current_has_transcript):
+    job, library, _, payload = _prepare_legacy_episode(tmp_path)
+    legacy_transcript = library / 'episodes' / job.name / 'transcript_zh.json'
+    _write_json(legacy_transcript, {**payload, 'timeline': _OUTPUT_TIMELINE})
+    source_transcript = {**payload, 'timeline': 'source.seconds'}
+    extra_files = {}
+    if current_has_transcript:
+        extra_files['transcript_zh.json'] = json.dumps(source_transcript).encode('utf-8')
+    _make_library_episode(
+        library, job.name, audio_bytes=(job / 'output.mp3').read_bytes(), extra_files=extra_files,
+    )
+    _write_json(job / 'transcript_zh.json', source_transcript)
+
+    if current_has_transcript:
+        published = publisher.publish_job(job, library)
+        transcript_path = Path(published['episode_dir']) / 'transcript_zh.json'
+        assert json.loads(transcript_path.read_bytes()) == source_transcript
+    else:
+        listing = library / 'library.json'
+        before = listing.read_bytes()
+        with pytest.raises(publisher.PublishError, match=re.escape(_REPUBLISH_ERROR)):
+            publisher.publish_job(job, library)
+        assert listing.read_bytes() == before
+    assert json.loads(legacy_transcript.read_bytes())['timeline'] == _OUTPUT_TIMELINE
+
+
+@pytest.mark.parametrize('downgrade', ['source-axis', 'old-audio-sha', 'over-new-duration'])
+def test_republish_checks_legacy_transcript_against_old_audio(tmp_path, downgrade):
+    job, library, _, _ = _prepare_legacy_episode(tmp_path)
+    legacy = library / 'episodes' / job.name
+    _, old_mp3 = _make_wav_and_mp3(legacy, seconds=4)
+    old_sha = sha256_file(old_mp3)
+    legacy_payload = _transcript(old_sha)
+    legacy_payload['segments'][1]['t_end'] = 3.5
+    _write_json(legacy / 'transcript_zh.json', legacy_payload)
+    _make_library_episode(library, job.name, audio_bytes=old_mp3.read_bytes(), duration_sec=4.0)
+
+    _, new_sha = _make_render_job(job, freq=660)
+    assert new_sha != old_sha
+    payload = _transcript(new_sha)
+    if downgrade == 'source-axis':
+        payload['timeline'] = 'source.seconds'
+    elif downgrade == 'old-audio-sha':
+        payload['audio_sha256'] = old_sha
+    else:
+        payload['segments'][1]['t_end'] = legacy_payload['segments'][1]['t_end']
+    _write_json(job / 'transcript_zh.json', payload)
+
+    listing = library / 'library.json'
+    catalog_before = listing.read_bytes()
+    objects = library / 'objects'
+    objects_before = {path.relative_to(objects): path.read_bytes() for path in objects.glob('*/*')}
+    with pytest.raises(publisher.PublishError, match=re.escape(_REPUBLISH_ERROR)):
+        publisher.publish_job(job, library)
+    assert listing.read_bytes() == catalog_before
+    assert {path.relative_to(objects): path.read_bytes() for path in objects.glob('*/*')} == objects_before
+
+
+@pytest.mark.parametrize('unavailable', ['missing', 'directory'])
+def test_republish_refuses_unavailable_transcript_declared_in_current_revision(tmp_path, render_job, unavailable):
+    job, audio_sha = render_job
+    library = tmp_path / 'library'
+    payload = _transcript(audio_sha)
+    digest, _, _, _ = _make_library_episode(
+        library, job.name, audio_bytes=(job / 'output.mp3').read_bytes(),
+        extra_files={'transcript_zh.json': json.dumps(payload).encode('utf-8')},
+    )
+    objects = library / 'objects'
+    current_transcript = objects / digest / 'transcript_zh.json'
+    current_transcript.unlink()
+    if unavailable == 'directory':
+        current_transcript.mkdir()
+    _write_json(job / 'transcript_zh.json', {**payload, 'timeline': 'source.seconds'})
+
+    listing = library / 'library.json'
+    catalog_before = listing.read_bytes()
+    paths_before = set(objects.glob('*/*'))
+    objects_before = {path: path.read_bytes() for path in paths_before if path.is_file()}
+    with pytest.raises(publisher.PublishError, match=re.escape(_UNVERIFIABLE_TRANSCRIPT_ERROR)):
+        publisher.publish_job(job, library)
+    assert listing.read_bytes() == catalog_before
+    assert set(objects.glob('*/*')) == paths_before
+    assert {path: path.read_bytes() for path in paths_before if path.is_file()} == objects_before
+    assert current_transcript.is_dir() == (unavailable == 'directory')
 
 
 @pytest.mark.parametrize('republish', ['preserve', 'supplied-no-axis', 'supplied-source-axis', 'wrong-hash'])

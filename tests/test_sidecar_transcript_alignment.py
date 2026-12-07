@@ -755,6 +755,39 @@ def test_batch_backfill_without_transcript_rejects_inherited_pl_and_preserves_fi
     assert cls['can_mark_complete'] is False
 
 
+@pytest.mark.parametrize('invalid_axis', ['source-seconds', 'missing-audio-sha', 'over-duration'])
+def test_classify_episode_dir_alignment_requires_seekable_output_axis(tmp_path, invalid_axis):
+    library = tmp_path / 'library'
+    ep_id = 'ep-axis-required'
+    audio_bytes = b'audio-for-both-axes'
+    audio_sha = original_pending.digest(audio_bytes)
+    transcript, _, body_hash = _make_transcript(audio_sha256=audio_sha)
+    packet = _make_deep_packet(ep_id, body_hash)
+    point_listen = _make_point_listen(ep_id, packet['packet_id'], body_hash, audio_sha)
+    if invalid_axis == 'source-seconds':
+        transcript['timeline'] = 'source.seconds'
+    elif invalid_axis == 'missing-audio-sha':
+        del transcript['audio_sha256']
+    elif invalid_axis == 'over-duration':
+        transcript['segments'][1]['t_end'] = 15.0
+    obj_sha, _, _, _ = _make_library_episode(
+        library,
+        ep_id,
+        audio_bytes=audio_bytes,
+        extra_files={
+            'transcript_zh.json': _json_bytes(transcript),
+            'extract.json': _json_bytes(packet),
+            'point-listen.json': _json_bytes(point_listen),
+        },
+    )
+
+    result = studio_sidecars.classify_episode_dir_alignment(library / 'objects' / obj_sha)
+
+    assert result['can_mark_complete'] is False
+    assert result['reason'] == 'transcript_not_seekable_output_axis'
+    assert result['message'] == '译稿不是可点句的成片轴（output.mp3.seconds），不得记为已齐'
+
+
 def test_classify_episode_dir_alignment_real_objects_context_and_fail_closed(tmp_path):
     """Astra Blocker 2: objects/<sha> uses trusted context, rejects symlinks, corruption, and self-reported PL."""
     ep_id = 'ep-real-obj'

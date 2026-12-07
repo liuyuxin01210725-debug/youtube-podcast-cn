@@ -161,9 +161,10 @@ def test_f1_requires_seekable_output_axis_when_summary_is_provided(tmp_path, gol
         )
         alignment = sidecars.classify_episode_dir_alignment(library / 'objects' / sha)
         assert alignment['state'] == 'extract_stale_or_mismatch'
-        assert alignment['reason'] == 'point_listen_missing_transcript_lines'
+        # Class-13 inventory seekable gate runs before PL bind remap in classify.
+        assert alignment['reason'] == 'transcript_not_seekable_output_axis'
         assert alignment['can_mark_complete'] is False
-        assert alignment['message'] == _MISSING_AXIS
+        assert alignment['message'] == '译稿不是可点句的成片轴（output.mp3.seconds），不得记为已齐'
 
 
 @pytest.mark.parametrize('failure', ['drifted-window', 'source-axis'])
@@ -180,7 +181,8 @@ def test_p1_indexed_republish_rejects_unverifiable_pl(tmp_path, failure):
         transcript = json.loads((job / _TR).read_bytes())
         transcript['timeline'] = 'source.seconds'
         _write_json(job / _TR, transcript)
-        message = _MISSING_AXIS
+        # Prior publish left a seekable axis; class-13 republish retain fires before PL bind remap.
+        message = '已成片轴译稿不得降级为非成片轴（timeline 须保持 output.mp3.seconds），禁止发布'
     _write_json(job / _PL, index)
     with pytest.raises(publisher.PublishError, match=f'^{message}$') as exc:
         publisher.publish_job(job, library)
