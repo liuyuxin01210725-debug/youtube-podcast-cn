@@ -87,6 +87,8 @@ def _assert_rejected(job, library, generator, *, source=None, message=_BOUND_ERR
         assert job.name in _records(library)
         print(f'Baseline publish wrote {job.name} to library.json')
     assert str(exc.value) == message
+    if message == _BOUND_ERROR:
+        assert 'hand=[' in str(exc.value.__cause__.__cause__)
     assert job.name not in _records(library)
     assert (listing.read_bytes() if listing.exists() else None) == before_index
     assert _published_files(library) == before_files
@@ -174,7 +176,7 @@ def test_aligned_supplied_point_listen_is_published_byte_for_byte(episode, gener
 
 
 @pytest.mark.parametrize('indexed', [True, False], ids=['indexed-republish', 'orphan-first-publish'])
-def test_identical_inherited_unbound_pl_is_only_allowed_for_indexed_episode(episode, generator, indexed):
+def test_inherited_unbound_pl_is_rejected_with_mode_specific_message(episode, generator, indexed):
     job, library, _, index = episode
     legacy = library / 'episodes' / job.name
     legacy.mkdir(parents=True)
@@ -195,8 +197,13 @@ def test_identical_inherited_unbound_pl_is_only_allowed_for_indexed_episode(epis
     })
 
     if indexed:
-        assert _assert_published(job, library).read_bytes() == source.read_bytes()
-        assert json.loads(source.read_bytes()) == index
+        before_index = (library / 'library.json').read_bytes()
+        before_files = _published_files(library)
+        with pytest.raises(publisher.PublishError, match='^点段未绑定成片译稿句子，禁止发布$'):
+            publisher.publish_job(job, library)
+        assert (library / 'library.json').read_bytes() == before_index
+        assert _records(library)[job.name] == old_row
+        assert _published_files(library) == before_files
         generator.assert_not_called()
     else:
         _assert_rejected(job, library, generator, source=source)

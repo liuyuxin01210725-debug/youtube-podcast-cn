@@ -234,7 +234,7 @@ def test_baseline_sidecar_validators_pass_on_mismatched_body_hash():
     assert pl_info['qualified_count'] == 2
 
 
-def test_aligned_extract_and_point_listen_can_mark_complete():
+def test_aligned_hashes_without_sentence_validation_cannot_mark_complete():
     ep_id = 'ep-aligned'
     audio_sha = 'b' * 64
     h1 = studio_sidecars.compute_transcript_hash(f'{_LINE_1_NEW}\n{_LINE_2_NEW}')
@@ -243,12 +243,12 @@ def test_aligned_extract_and_point_listen_can_mark_complete():
 
     res = studio_sidecars.classify_sidecar_transcript_alignment(h1, [pkt], pl)
     assert res['state'] == 'aligned'
-    assert res['can_mark_complete'] is True
+    assert res['can_mark_complete'] is False
     assert res['aligned_packet_id'] == 'pkt-aligned'
     assert res['message'] is None
 
     asserted = studio_sidecars.assert_sidecar_transcript_alignment(h1, [pkt], pl)
-    assert asserted['can_mark_complete'] is True
+    assert asserted['can_mark_complete'] is False
 
 
 def test_alignment_classifier_rejects_mismatched_ready_extract_and_pl():
@@ -372,7 +372,7 @@ def test_dual_extract_packet_mixed_states_order_independent(swap_order):
     # 1) ready(H_new) + stale(H_old) + PL bound to ready(H_new) -> aligned
     ok = studio_sidecars.classify_sidecar_transcript_alignment(h_new, _pair(ready_new, stale_old), pl_new)
     assert ok['state'] == 'aligned'
-    assert ok['can_mark_complete'] is True
+    assert ok['can_mark_complete'] is False
     assert ok['aligned_packet_id'] == 'pkt-new'
 
     # 2) ready(H_new) + unmarked ready(H_old) -> blocked
@@ -392,7 +392,8 @@ def test_dual_extract_packet_mixed_states_order_independent(swap_order):
     assert stale_only['can_mark_complete'] is False
 
 
-def test_axis_only_retiming_same_body_hash_preserves_ready_and_point_listen(tmp_path):
+@pytest.fixture
+def axis_retiming(tmp_path):
     ep_id = 'ep-axis-retime'
     library = tmp_path / 'library'
     audio_bytes = b'audio-axis-retime'
@@ -414,13 +415,33 @@ def test_axis_only_retiming_same_body_hash_preserves_ready_and_point_listen(tmp_
     )
 
     # Retime t_start/t_end only; Chinese text & body hash remain identical.
-    _, retimed_bytes, h_retimed = _make_transcript(audio_sha256=audio_sha, t1=(0.2, 1.7), t2=(2.1, 3.8))
+    retimed, retimed_bytes, h_retimed = _make_transcript(audio_sha256=audio_sha, t1=(0.2, 1.7), t2=(2.1, 3.8))
     assert h_retimed == h_body
+    return library, ep_id, cat_sha, retimed, retimed_bytes, pl
+
+
+def test_axis_only_retiming_same_body_hash_rejects_inherited_point_listen(axis_retiming):
+    library, ep_id, cat_sha, _, retimed_bytes, _ = axis_retiming
+    before = _snapshot_tree(library)
+    with pytest.raises(studio_sidecars.SidecarError, match='^点段未绑定成片译稿句子$'):
+        backfill.apply_incremental_backfill(
+            library,
+            expected_catalog_sha256=cat_sha,
+            target_sidecars={ep_id: {'transcript_zh.json': retimed_bytes}},
+        )
+    assert _snapshot_tree(library) == before
+
+
+def test_axis_only_retiming_with_explicit_bound_point_listen_preserves_ready_extract(axis_retiming):
+    library, ep_id, cat_sha, retimed, retimed_bytes, pl = axis_retiming
+    for row, segment in zip(pl['viewpoints'], retimed['segments'], strict=True):
+        row.update(t_start=segment['t_start'], t_end=segment['t_end'])
+    pl_bytes = _json_bytes(pl)
 
     res = backfill.apply_incremental_backfill(
         library,
         expected_catalog_sha256=cat_sha,
-        target_sidecars={ep_id: {'transcript_zh.json': retimed_bytes}},
+        target_sidecars={ep_id: {'transcript_zh.json': retimed_bytes, 'point-listen.json': pl_bytes}},
     )
     assert res['changed'] is True
 
@@ -429,7 +450,7 @@ def test_axis_only_retiming_same_body_hash_preserves_ready_and_point_listen(tmp_
     updated_ext = json.loads((new_dir / 'extract.json').read_text(encoding='utf-8'))
     assert updated_ext['status'] == 'ready'
     assert updated_ext.get('stale_reason') is None
-    # Inherited point-listen.json must be preserved byte-for-byte.
+    assert updated_ext['transcript_hash'] == pl['transcript_hash']
     assert (new_dir / 'point-listen.json').read_bytes() == pl_bytes
     cls = studio_sidecars.classify_episode_dir_alignment(new_dir, require_point_listen=True)
     assert cls['state'] == 'aligned'
@@ -696,8 +717,7 @@ def test_incremental_backfill_blocks_attaching_pl_to_preexisting_mismatched_read
         )
 
 
-def test_batch_backfill_without_transcript_preserves_pl_and_filter_batch1(tmp_path):
-    """Astra Blocker 3: missing transcript backfill does not delete inherited PL or break filter_batch1_extract_files."""
+def test_batch_backfill_without_transcript_rejects_inherited_pl_and_preserves_filter_batch1(tmp_path):
     ep_id = 'ep-no-tr-batch'
     library = tmp_path / 'library'
     audio_bytes = b'audio-no-tr'
@@ -719,15 +739,18 @@ def test_batch_backfill_without_transcript_preserves_pl_and_filter_batch1(tmp_pa
     assert list(backfill.filter_batch1_extract_files(old_dir, episode_id=ep_id)) == ['extract.json']
     assert studio_sidecars.classify_episode_dir_alignment(old_dir)['state'] == 'missing'
 
+    before = _snapshot_tree(library)
     live_pkt = _make_deep_packet(ep_id, h_old, packet_id='pkt-live')
-    backfill.apply_incremental_backfill(
-        library,
-        expected_catalog_sha256=cat_sha,
-        target_sidecars={ep_id: {'extract.live.json': _json_bytes(live_pkt)}},
-    )
-    new_dir = library / json.loads((library / 'library.json').read_bytes())['episodes'][0]['media_revision']['path']
-    assert (new_dir / 'point-listen.json').read_bytes() == old_pl_bytes
-    cls = studio_sidecars.classify_episode_dir_alignment(new_dir)
+    with pytest.raises(backfill.BackfillError, match='^缺少可核对的成片译稿句轴，无法验证点段绑句$'):
+        backfill.apply_incremental_backfill(
+            library,
+            expected_catalog_sha256=cat_sha,
+            target_sidecars={ep_id: {'extract.live.json': _json_bytes(live_pkt)}},
+        )
+    assert _snapshot_tree(library) == before
+    assert (old_dir / 'point-listen.json').read_bytes() == old_pl_bytes
+    assert list(backfill.filter_batch1_extract_files(old_dir, episode_id=ep_id)) == ['extract.json']
+    cls = studio_sidecars.classify_episode_dir_alignment(old_dir)
     assert cls['state'] == 'missing'
     assert cls['can_mark_complete'] is False
 

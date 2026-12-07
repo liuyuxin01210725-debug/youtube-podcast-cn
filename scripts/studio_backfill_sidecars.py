@@ -25,6 +25,7 @@ from studio_sidecars import (
     EXTRACT_FILES,
     INCREMENTAL_EXTRACT_HASH_MISMATCH_ERROR,
     POINT_LISTEN_FILE,
+    POINT_LISTEN_MISSING_TRANSCRIPT_LINES_ERROR,
     SIDECAR_FILES,
     TRANSCRIPT_FILE,
     SidecarError,
@@ -320,6 +321,8 @@ def apply_incremental_backfill(
 
                 pl_info: dict | None = None
                 if (stage / POINT_LISTEN_FILE).exists():
+                    if tr_summary is None:
+                        raise BackfillError(POINT_LISTEN_MISSING_TRANSCRIPT_LINES_ERROR)
                     dur = old_row.get('duration_sec')
                     if dur is None:
                         dur = probe_duration_sec(stage / AUDIO_NAME)
@@ -350,6 +353,7 @@ def apply_incremental_backfill(
                         audio_sha256=audio_sha,
                         duration_sec=dur,
                         extract_packets=extract_packets,
+                        transcript_summary=tr_summary,
                     )
 
                 if staged_transcript_hash is not None:
