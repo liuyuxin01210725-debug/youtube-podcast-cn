@@ -1,0 +1,21 @@
+[
+  {"id": "exact", "span": "\u8bd1\u7a3f", "start": 0, "end": 2, "bound": true, "lines": [{"text": "\u6210\u7247\u8bd1\u7a3f\u7b2c\u4e00\u53e5", "start": 0, "end": 2}]},
+  {"id": "inside-is-not-bound", "span": "\u8bd1\u7a3f", "start": 0.5, "end": 1.5, "bound": false, "lines": [{"text": "\u6210\u7247\u8bd1\u7a3f\u7b2c\u4e00\u53e5", "start": 0, "end": 2}]},
+  {"id": "missing-span", "span": null, "start": 0, "end": 2, "bound": false, "lines": [{"text": "\u6210\u7247\u8bd1\u7a3f\u7b2c\u4e00\u53e5", "start": 0, "end": 2}]},
+  {"id": "whitespace-only-span", "span": " \n\u001f\u3000", "start": 0, "end": 2, "bound": false, "lines": [{"text": "\u6210\u7247\u8bd1\u7a3f\u7b2c\u4e00\u53e5", "start": 0, "end": 2}]},
+  {"id": "no-text-hit", "span": "\u6ca1\u6709\u8fd9\u53e5", "start": 0, "end": 2, "bound": false, "lines": [{"text": "\u6210\u7247\u8bd1\u7a3f\u7b2c\u4e00\u53e5", "start": 0, "end": 2}]},
+  {"id": "fold-python-space-on-both-sides", "span": "\u8bd1 \n\u7a3f\u001f\u5185\u3000\u5bb9", "start": 0, "end": 2, "bound": true, "lines": [{"text": "\u8fd9\u662f \u8bd1\u3000\u7a3f\u001f\u5185\n\u5bb9\u3002", "start": 0, "end": 2}]},
+  {"id": "zero-width-space-is-literal", "span": "\u8bd1\u7a3f", "start": 0, "end": 2, "bound": false, "lines": [{"text": "\u8bd1\u200b\u7a3f", "start": 0, "end": 2}]},
+  {"id": "match-second-occurrence", "span": "\u91cd\u590d", "start": 1, "end": 2, "bound": true, "lines": [{"text": "\u91cd\u590d\u53e5", "start": 0, "end": 1}, {"text": "\u91cd\u590d\u53e5", "start": 1, "end": 2}]},
+  {"id": "cannot-mix-endpoints", "span": "\u91cd\u590d", "start": 0, "end": 2, "bound": false, "lines": [{"text": "\u91cd\u590d\u53e5", "start": 0, "end": 1}, {"text": "\u91cd\u590d\u53e5", "start": 1, "end": 2}]},
+  {"id": "cannot-join-sentences", "span": "\u540e\u524d", "start": 0, "end": 2, "bound": false, "lines": [{"text": "\u53e5\u540e", "start": 0, "end": 1}, {"text": "\u524d\u53e5", "start": 1, "end": 2}]},
+  {"id": "inclusive-start", "span": "\u53e5\u7a97", "start": 0.3, "end": 1.5, "bound": true, "lines": [{"text": "\u53e5\u7a97", "start": 0.25, "end": 1.5}]},
+  {"id": "inclusive-end", "span": "\u53e5\u7a97", "start": 0.25, "end": 1.55, "bound": true, "lines": [{"text": "\u53e5\u7a97", "start": 0.25, "end": 1.5}]},
+  {"id": "inclusive-both", "span": "\u53e5\u7a97", "start": 0.3, "end": 1.55, "bound": true, "lines": [{"text": "\u53e5\u7a97", "start": 0.25, "end": 1.5}]},
+  {"id": "row-start-outside", "span": "\u53e5\u7a97", "start": 0.3000004, "end": 1.55, "bound": false, "lines": [{"text": "\u53e5\u7a97", "start": 0.25, "end": 1.5}]},
+  {"id": "row-end-outside", "span": "\u53e5\u7a97", "start": 0.3, "end": 1.5500004, "bound": false, "lines": [{"text": "\u53e5\u7a97", "start": 0.25, "end": 1.5}]},
+  {"id": "sentence-start-outside", "span": "\u53e5\u7a97", "start": 0.3, "end": 1.5, "bound": false, "lines": [{"text": "\u53e5\u7a97", "start": 0.2499996, "end": 1.5}]},
+  {"id": "unicode-no-canonical-equivalence", "span": "\u00e9", "start": 0, "end": 2, "bound": false, "lines": [{"text": "e\u0301", "start": 0, "end": 2}]},
+  {"id": "unicode-substring-within-grapheme", "span": "e", "start": 0, "end": 2, "bound": true, "lines": [{"text": "e\u0301", "start": 0, "end": 2}]},
+  {"id": "case-sensitive", "span": "E", "start": 0, "end": 2, "bound": false, "lines": [{"text": "e\u0301", "start": 0, "end": 2}]}
+]

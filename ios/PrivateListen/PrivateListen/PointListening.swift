@@ -93,18 +93,20 @@ struct PointListenAudio {
 enum PointListening {
     static let indexFileName = "point-listen.json"
 
-    /// Re-read the body at the transport boundary. A cloud placeholder retains the last known hash.
+    /// Re-read the body and sentence axis at the transport boundary.
     static func currentRefusal(
         row: ListenViewpoint, index: PointListenIndex?, packet: ExtractionPacket,
-        episode: Episode, audio: PointListenAudio, knownTranscriptHash: String?
+        episode: Episode, audio: PointListenAudio, knownTranscriptHash: String?,
+        refresh: ((PlayerReading.TranscriptSnapshot?) -> Void)? = nil
     ) -> String? {
-        guard episode.pendingTranscript == nil, episode.isPlayableNow,
-              audio.url == episode.audioURL, audio.isCurrent else {
+        let transcript = PlayerReading.currentTranscript(for: episode, audio: audio)
+        refresh?(transcript)
+        guard let transcript else {
             return "成片已变化，请重新打开本集核对"
         }
-        let current = ExtractStore.transcriptBodyFingerprint(for: episode) ?? knownTranscriptHash
         return refusal(row: row, index: index, packet: packet, episodeID: episode.id,
-                       audioHash: audio.sha256, duration: audio.duration, currentTranscriptHash: current)
+                       audioHash: audio.sha256, duration: audio.duration, seekableLines: transcript.seekableLines,
+                       currentTranscriptHash: transcript.bodyHash ?? knownTranscriptHash)
     }
 
     static func rows(packet: ExtractionPacket, index: PointListenIndex?) -> [ListenViewpoint] {
@@ -130,7 +132,8 @@ enum PointListening {
 
     static func refusal(
         row: ListenViewpoint, index: PointListenIndex?, packet: ExtractionPacket,
-        episodeID: String, audioHash: String?, duration: Double, currentTranscriptHash: String? = nil
+        episodeID: String, audioHash: String?, duration: Double,
+        seekableLines: [PlayerReading.Line], currentTranscriptHash: String? = nil
     ) -> String? {
         guard packet.status == .ready, packet.mode != .light,
               !ExtractDisplay.isPlaceholderDeep(packet) else { return "提炼尚未就绪或已过期" }
@@ -156,6 +159,15 @@ enum PointListening {
             guard end.isFinite, end > start else { return "本条时间范围无效" }
             guard end <= duration else { return "本条终点超出成片" }
         }
+        guard seekableLines.contains(where: \.isSeekable) else { return "暂无可核对的成片译稿句轴" }
+        guard let end = row.tEnd, let span = row.span,
+              let window = PlayerReading.pointListenWindow(start: start, end: end) else {
+            return "本条未绑定成片译稿句子"
+        }
+        let needle = Data(TranscriptFingerprint.removingPythonWhitespace(span).utf8)
+        guard !needle.isEmpty, seekableLines.contains(where: {
+            $0.matchesPointListen(needle: needle, start: window.start, end: window.end)
+        }) else { return "本条未绑定成片译稿句子" }
         return nil
     }
 

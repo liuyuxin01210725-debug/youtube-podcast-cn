@@ -1,0 +1,299 @@
+import XCTest
+@testable import PrivateListen
+
+final class PointListenSentenceBindingTests: XCTestCase {
+    func testOnlySentenceBoundRowsReachNodesAndPicks() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        let reading = await PlayerReading.load(fixture.episode)
+        let audio = try XCTUnwrap(reading.audio)
+        let packet = try XCTUnwrap(reading.packet)
+        let index = try XCTUnwrap(reading.index)
+        XCTAssertEqual(audio.sha256, index.audioSHA256)
+        XCTAssertTrue(audio.isCurrent)
+        XCTAssertEqual(packet.status, .ready)
+        XCTAssertTrue(reading.hasSeekableTranscript)
+        XCTAssertEqual(reading.transcriptBodyHash, index.transcriptHash)
+        XCTAssertEqual(packet.transcriptHash, index.transcriptHash)
+
+        func refusal(_ row: ListenViewpoint) -> String? {
+            PointListening.refusal(
+                row: row, index: index, packet: packet, episodeID: fixture.episode.id,
+                audioHash: audio.sha256, duration: audio.duration,
+                seekableLines: reading.lines,
+                currentTranscriptHash: reading.transcriptBodyHash
+            )
+        }
+        XCTAssertNil(refusal(index.viewpoints[1]))
+        XCTAssertNil(refusal(index.viewpoints[2]))
+        XCTAssertEqual(refusal(index.viewpoints[0]), "本条未绑定成片译稿句子")
+        XCTAssertEqual(reading.nodes.map(\.id), ["B", "C"])
+        XCTAssertEqual(reading.picks.map(\.id), ["B", "C"])
+        let picks = ListenPicks.select(
+            nodes: index.viewpoints, index: index, packet: packet, episode: fixture.episode,
+            audioHash: audio.sha256, duration: audio.duration,
+            seekableLines: reading.lines,
+            currentTranscriptHash: reading.transcriptBodyHash
+        )
+        XCTAssertEqual(picks.map(\.id), ["B", "C"])
+    }
+
+    @MainActor
+    func testJumpContinueRejectsAnUnboundRowBeforeChangingTransport() async throws {
+        let fixture = try makeFixture(shortSecond: true)
+        defer { fixture.remove() }
+        let reading = await PlayerReading.load(fixture.episode)
+        let index = try XCTUnwrap(reading.index)
+        let packet = try XCTUnwrap(reading.packet)
+        let audio = try XCTUnwrap(reading.audio)
+        let player = PlayerModel()
+        defer { player.pause() }
+
+        XCTAssertEqual(audio.url.lastPathComponent, "output.mp3")
+        let indexURL = try XCTUnwrap(fixture.episode.publishedAsset(PointListening.indexFileName))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: indexURL.path))
+        let previousEpisode = player.currentEpisode
+        let previousDuration = player.duration
+        let previousPosition = player.current
+        let previousPlaying = player.isPlaying
+        let previousTransport = player.pointListenTransportState
+        XCTAssertFalse(player.jumpContinue(
+            episode: fixture.episode, row: index.viewpoints[0], index: index, packet: packet, audio: audio
+        ))
+        XCTAssertEqual(player.currentEpisode, previousEpisode)
+        XCTAssertEqual(player.duration, previousDuration)
+        XCTAssertEqual(player.current, previousPosition)
+        XCTAssertEqual(player.isPlaying, previousPlaying)
+        XCTAssertTrue(player.pointListenTransportState.item === previousTransport.item)
+        XCTAssertEqual(player.pointListenTransportState.seekID, previousTransport.seekID)
+
+        let shortRow = index.viewpoints[1]
+        XCTAssertEqual(try XCTUnwrap(shortRow.tEnd) - XCTUnwrap(shortRow.tStart), 0.5, accuracy: 0.00001)
+        XCTAssertTrue(reading.nodes.contains(shortRow))
+        XCTAssertTrue(reading.picks.isEmpty)
+        XCTAssertTrue(player.jumpContinue(episode: fixture.episode, row: shortRow, index: index,
+                                          packet: packet, audio: audio))
+        XCTAssertEqual(player.currentEpisode, fixture.episode)
+    }
+
+    func testSharedVectorsAndMissingEnd() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        let reading = await PlayerReading.load(fixture.episode)
+        let audio = try XCTUnwrap(reading.audio)
+        let packet = try XCTUnwrap(reading.packet)
+        var index = try XCTUnwrap(reading.index)
+        struct Vector: Decodable {
+            struct Sentence: Decodable {
+                let text: String
+                let start: Double
+                let end: Double
+            }
+            let id: String
+            let span: String?
+            let start: Double
+            let end: Double
+            let lines: [Sentence]
+            let bound: Bool
+        }
+        let url = Self.fixtureRoot.appendingPathComponent("point-listen-sentence-vectors.json")
+        let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
+        XCTAssertFalse(vectors.isEmpty)
+        for vector in vectors {
+            var row = ListenViewpoint(id: vector.id, viewpointText: vector.span ?? "测试句轴",
+                                      span: vector.span, tStart: vector.start, tEnd: vector.end)
+            let lines = vector.lines.enumerated().map { offset, line in
+                PlayerReading.Line(id: String(offset), displayText: line.text, originalText: vector.span,
+                                   start: line.start, end: line.end, isSeekable: true)
+            }
+            index.viewpoints = [row]
+            XCTAssertEqual(PointListening.refusal(
+                row: row, index: index, packet: packet, episodeID: fixture.episode.id,
+                audioHash: audio.sha256, duration: audio.duration, seekableLines: lines
+            ), vector.bound ? nil : "本条未绑定成片译稿句子", vector.id)
+            if vector.id == "exact" {
+                row.tEnd = nil
+                index.viewpoints = [row]
+                XCTAssertEqual(PointListening.refusal(
+                    row: row, index: index, packet: packet, episodeID: fixture.episode.id,
+                    audioHash: audio.sha256, duration: audio.duration, seekableLines: lines
+                ), "本条未绑定成片译稿句子")
+            }
+        }
+    }
+
+    @MainActor
+    func testOldRowRejectsMovedSentenceAndRealignedIndexRecovers() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        let reading = await PlayerReading.load(fixture.episode)
+        let audio = try XCTUnwrap(reading.audio)
+        let packet = try XCTUnwrap(reading.packet)
+        let index = try XCTUnwrap(reading.index)
+        let row = try XCTUnwrap(reading.nodes.first)
+        XCTAssertEqual(row.id, "B")
+        func currentRefusal(_ row: ListenViewpoint, _ index: PointListenIndex) -> String? {
+            PointListening.currentRefusal(row: row, index: index, packet: packet,
+                episode: fixture.episode, audio: audio, knownTranscriptHash: reading.transcriptBodyHash)
+        }
+        XCTAssertNil(currentRefusal(row, index))
+
+        var transcript = try fixture.read("transcript_zh.json")
+        var segments = try XCTUnwrap(transcript["segments"] as? [[String: Any]])
+        segments[1]["t_start"] = 4.5
+        segments[1]["t_end"] = 6.5
+        transcript["segments"] = segments
+        try fixture.write(transcript, to: "transcript_zh.json")
+        XCTAssertEqual(ExtractStore.transcriptBodyFingerprint(for: fixture.episode), reading.transcriptBodyHash)
+        XCTAssertEqual(packet.status, .ready)
+        XCTAssertEqual(currentRefusal(row, index), "本条未绑定成片译稿句子")
+        XCTAssertNil(currentRefusal(index.viewpoints[2], index))
+        let moved = await PlayerReading.load(fixture.episode)
+        XCTAssertEqual(moved.packet?.status, .ready)
+        XCTAssertEqual(moved.nodes.map(\.id), ["C"])
+        XCTAssertTrue(moved.picks.isEmpty)
+
+        let player = PlayerModel()
+        defer { player.pause() }
+        XCTAssertFalse(player.jumpContinue(episode: fixture.episode, row: row, index: index, packet: packet, audio: audio))
+        XCTAssertNil(player.currentEpisode)
+        var realigned = index
+        realigned.viewpoints[1].tStart = 4.5
+        realigned.viewpoints[1].tEnd = 6.5
+        try JSONEncoder().encode(realigned).write(to: fixture.folder.appendingPathComponent(PointListening.indexFileName),
+                                                  options: .atomic)
+        let recovered = await PlayerReading.load(fixture.episode)
+        XCTAssertEqual(recovered.picks.map(\.id), ["B", "C"])
+        XCTAssertNil(currentRefusal(realigned.viewpoints[1], realigned))
+        XCTAssertTrue(player.jumpContinue(episode: fixture.episode, row: realigned.viewpoints[1],
+                                          index: realigned, packet: packet, audio: audio))
+    }
+
+    func testUnusableTranscriptCannotBorrowTheIndexAxisOrOldHash() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        let reading = await PlayerReading.load(fixture.episode)
+        let audio = try XCTUnwrap(reading.audio)
+        let packet = try XCTUnwrap(reading.packet)
+        let index = try XCTUnwrap(reading.index)
+        let row = index.viewpoints[1]
+        let original = try fixture.read("transcript_zh.json")
+        let segments = try XCTUnwrap(original["segments"] as? [[String: Any]])
+        let plain = segments.compactMap { $0["zh"] as? String }.joined(separator: "\n")
+        var invalidTimings = segments
+        invalidTimings[1]["t_end"] = -1
+        let cases: [(String, [String: Any]?)] = [
+            ("missing", nil),
+            ("plain text", ["text": plain]),
+            ("source axis", original.merging(["timeline": "source.start_ms"]) { _, new in new }),
+            ("bad SHA", original.merging(["audio_sha256": String(repeating: "0", count: 64)]) { _, new in new }),
+            ("decode failure", original.merging(["segments": [false] + segments.map { $0 as Any }]) { _, new in new }),
+            ("invalid timings", original.merging(["segments": invalidTimings]) { _, new in new }),
+        ]
+        func currentRefusal() -> String? {
+            PointListening.currentRefusal(row: row, index: index, packet: packet,
+                episode: fixture.episode, audio: audio, knownTranscriptHash: reading.transcriptBodyHash)
+        }
+        XCTAssertNil(currentRefusal())
+        for (name, object) in cases {
+            if let object {
+                try fixture.write(object, to: "transcript_zh.json")
+            } else {
+                try FileManager.default.removeItem(at: fixture.folder.appendingPathComponent("transcript_zh.json"))
+            }
+            let loaded = await PlayerReading.load(fixture.episode, knownTranscriptHash: reading.transcriptBodyHash)
+            XCTAssertEqual(loaded.transcriptBodyHash, reading.transcriptBodyHash, name)
+            XCTAssertEqual(loaded.packet?.status, .ready, name)
+            XCTAssertEqual(loaded.index, index, name)
+            XCTAssertNotNil(loaded.audio, name)
+            XCTAssertFalse(loaded.hasSeekableTranscript, name)
+            XCTAssertTrue(loaded.nodes.isEmpty, name)
+            XCTAssertTrue(loaded.picks.isEmpty, name)
+            XCTAssertEqual(currentRefusal(), "暂无可核对的成片译稿句轴", name)
+        }
+        try fixture.write(original, to: "transcript_zh.json")
+        XCTAssertNil(currentRefusal())
+    }
+
+    private static let fixtureRoot = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("fixtures/point-listen")
+
+    private struct Fixture {
+        let folder: URL
+        let episode: Episode
+
+        func remove() {
+            try? FileManager.default.removeItem(at: folder)
+        }
+
+        func write(_ object: [String: Any], to name: String) throws {
+            try JSONSerialization.data(withJSONObject: object)
+                .write(to: folder.appendingPathComponent(name), options: .atomic)
+        }
+
+        func read(_ name: String) throws -> [String: Any] {
+            let data = try Data(contentsOf: folder.appendingPathComponent(name))
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+    }
+
+    private func makeFixture(shortSecond: Bool = false) throws -> Fixture {
+        let source = Self.fixtureRoot.appendingPathComponent("episodes/point-listen-isolated")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let audioURL = folder.appendingPathComponent("output.mp3")
+        let episode = Episode(
+            id: "sentence-binding-\(UUID().uuidString)", title: "绑句测试", show: nil,
+            guests: [], lensIds: [], createdAt: Date(), durationSec: 90, audioURL: audioURL,
+            downloading: false, artworkFile: nil, artworkKind: nil, pendingTranscript: nil
+        )
+        let fixture = Fixture(folder: folder, episode: episode)
+        do {
+            try FileManager.default.copyItem(at: source.appendingPathComponent("output.mp3"), to: audioURL)
+            let audioSHA = LibrarySnapshot.digest(try Data(contentsOf: audioURL))
+            let secondEnd = shortSecond ? 4.53 : 6.0
+            let segments: [[String: Any]] = [
+                ["zh": "第一句提供足够长的真实译稿依据。", "t_start": 0.0, "t_end": 2.0],
+                ["zh": "第二句提供足够长的真实译稿依据。", "t_start": 4.0, "t_end": secondEnd],
+                ["zh": "第三句提供足够长的真实译稿依据。", "t_start": 8.0, "t_end": 10.0],
+            ]
+            let transcript: [String: Any] = [
+                "timeline": "output.mp3.seconds", "audio_sha256": audioSHA, "segments": segments,
+            ]
+            let hash = try XCTUnwrap(TranscriptFingerprint.bodyHash(fromTranscriptObject: transcript))
+            try fixture.write(transcript, to: "transcript_zh.json")
+            var claims: [[String: Any]] = []
+            var rows: [[String: Any]] = []
+            for (id, span, start, end) in [
+                ("A", "第一句提供足够长的真实译稿依据", 0.5, 1.5),
+                ("B", "第二句提供足够长的真实译稿依据", 4.03, secondEnd),
+                ("C", "第三句提供足够长的真实译稿依据", 8.0, 10.0),
+            ] {
+                claims.append([
+                    "id": id, "text": span, "span": span, "t_start": start, "t_end": end,
+                    "confidence": 0.9, "status": "confirmed",
+                ])
+                rows.append([
+                    "id": id, "viewpoint_text": span, "span": span, "t_start": start, "t_end": end,
+                    "source_kind": "claim", "source_point_id": id,
+                ])
+            }
+            try fixture.write([
+                "work_id": episode.id, "packet_id": "fixture", "transcript_hash": hash,
+                "audio_sha256": audioSHA, "timeline": "output.mp3.seconds", "viewpoints": rows,
+            ], to: PointListening.indexFileName)
+            try fixture.write([
+                "work_id": episode.id, "packet_id": "fixture", "transcript_hash": hash,
+                "schema_id": "general", "status": "ready", "mode": "manual",
+                "created_at": "2026-12-07T00:00:00Z", "summary_line": "绑句测试",
+                "claims": claims, "methods": [], "entities": [], "quotes": [], "open_questions": [],
+            ], to: "extract.json")
+            return fixture
+        } catch {
+            fixture.remove()
+            throw error
+        }
+    }
+}

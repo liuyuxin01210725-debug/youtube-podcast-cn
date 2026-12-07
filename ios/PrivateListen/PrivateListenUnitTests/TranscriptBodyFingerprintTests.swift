@@ -51,7 +51,7 @@ final class TranscriptBodyFingerprintTests: XCTestCase {
         let row = try XCTUnwrap(index.viewpoints.first)
         XCTAssertNotNil(PointListening.refusal(
             row: row, index: index, packet: loadedPacket, episodeID: episode.id,
-            audioHash: audio.sha256, duration: audio.duration
+            audioHash: audio.sha256, duration: audio.duration, seekableLines: []
         ))
     }
 
@@ -66,8 +66,8 @@ final class TranscriptBodyFingerprintTests: XCTestCase {
         let url = try XCTUnwrap(episode.publishedAsset("transcript_zh.json"))
         var transcript = try readJSON(url)
         var segments = try XCTUnwrap(transcript["segments"] as? [[String: Any]])
-        segments[0]["t_start"] = 1.25
-        segments[0]["t_end"] = 6.25
+        segments[1]["t_start"] = 6.25
+        segments[1]["t_end"] = 11.25
         transcript["segments"] = segments
         try writeTranscript(transcript, episode: episode)
         store.reloadAll(episodes: [episode])
@@ -125,7 +125,7 @@ final class TranscriptBodyFingerprintTests: XCTestCase {
         let node = try XCTUnwrap(reading.nodes.first)
         let packet = try XCTUnwrap(reading.packet)
         let audio = try XCTUnwrap(reading.audio)
-        try writeTranscript(["text": changedBody], episode: episode)
+        try writeTranscript(["segments": [false, ["zh": changedBody]], "audio_sha256": audio.sha256], episode: episode)
 
         XCTAssertEqual(PointListening.currentRefusal(
             row: node, index: reading.index, packet: packet, episode: episode,
@@ -133,14 +133,27 @@ final class TranscriptBodyFingerprintTests: XCTestCase {
         ), "索引译稿版本已过期")
         XCTAssertEqual(PointListening.refusal(
             row: node, index: reading.index, packet: packet, episodeID: episode.id,
-            audioHash: audio.sha256, duration: audio.duration, currentTranscriptHash: changedHash
+            audioHash: audio.sha256, duration: audio.duration, seekableLines: [], currentTranscriptHash: changedHash
         ), "索引译稿版本已过期")
+        var stalePacket = packet
+        stalePacket.status = .stale
+        XCTAssertEqual(PointListening.currentRefusal(
+            row: node, index: reading.index, packet: stalePacket, episode: episode,
+            audio: audio, knownTranscriptHash: reading.transcriptBodyHash
+        ), "提炼尚未就绪或已过期")
     }
 
     @MainActor
     func testColdLKGDoesNotReviveAnOldPacketAndNewSidecarsRecover() async throws {
         let episode = try makeEpisode()
         defer { removeFixture(episode) }
+        let transcriptURL = try XCTUnwrap(episode.publishedAsset("transcript_zh.json"))
+        var alignedTranscript = try readJSON(transcriptURL)
+        var segments = try XCTUnwrap(alignedTranscript["segments"] as? [[String: Any]])
+        segments[0]["zh"] = changedBody
+        alignedTranscript["segments"] = segments
+        let alignedHash = try XCTUnwrap(TranscriptFingerprint.bodyHash(fromTranscriptObject: alignedTranscript))
+        let flatBody = segments.compactMap { $0["zh"] as? String }.joined(separator: "\n")
         let store = ExtractStore(supportRoot: supportRoot(episode))
         store.load(episode: episode)
         XCTAssertEqual(store.packet(for: episode.mediaKey)?.status, .ready)
@@ -148,7 +161,6 @@ final class TranscriptBodyFingerprintTests: XCTestCase {
         store.maybeLightOnFinished(episode: episode, seconds: 175, duration: 180)
         XCTAssertEqual(store.packet(for: episode.mediaKey)?.status, .stale)
 
-        let transcriptURL = try XCTUnwrap(episode.publishedAsset("transcript_zh.json"))
         try FileManager.default.removeItem(at: transcriptURL)
         let coldStore = ExtractStore(supportRoot: supportRoot(episode))
         XCTAssertEqual(coldStore.packet(for: episode.mediaKey)?.status, .stale)
@@ -160,17 +172,27 @@ final class TranscriptBodyFingerprintTests: XCTestCase {
         XCTAssertTrue(reading.nodes.isEmpty)
         XCTAssertTrue(reading.picks.isEmpty)
 
-        try writeTranscript(["text": changedBody], episode: episode)
+        try writeTranscript(["text": flatBody], episode: episode)
         for name in ["extract.json", PointListening.indexFileName] {
             let url = try XCTUnwrap(episode.publishedAsset(name))
             var object = try readJSON(url)
             object["packet_id"] = "aligned-packet"
-            object["transcript_hash"] = changedHash
+            object["transcript_hash"] = alignedHash
             try JSONSerialization.data(withJSONObject: object).write(to: url, options: .atomic)
         }
         coldStore.reloadAll(episodes: [episode])
         XCTAssertEqual(coldStore.packet(for: episode.mediaKey)?.status, .ready)
+        let unstructured = await PlayerReading.load(episode)
+        XCTAssertEqual(unstructured.transcriptBodyHash, alignedHash)
+        XCTAssertEqual(unstructured.packet?.status, .ready)
+        XCTAssertTrue(unstructured.nodes.isEmpty)
+        XCTAssertTrue(unstructured.picks.isEmpty)
+
+        try writeTranscript(alignedTranscript, episode: episode)
         let aligned = await PlayerReading.load(episode)
+        XCTAssertEqual(aligned.transcriptBodyHash, alignedHash)
+        XCTAssertEqual(aligned.packet?.transcriptHash, alignedHash)
+        XCTAssertEqual(aligned.index?.transcriptHash, alignedHash)
         XCTAssertEqual(aligned.picks.map(\.id), ["A", "C", "E"])
     }
 

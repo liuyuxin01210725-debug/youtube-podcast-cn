@@ -53,6 +53,7 @@ enum ListenPicks {
         episode: Episode,
         audioHash: String?,
         duration: Double,
+        seekableLines: [PlayerReading.Line],
         currentTranscriptHash: String? = nil
     ) -> [ListenPick] {
         guard episode.unavailableReason == nil,
@@ -74,6 +75,7 @@ enum ListenPicks {
                 episodeID: episode.id,
                 audioHash: audioHash,
                 duration: duration,
+                seekableLines: seekableLines,
                 currentTranscriptHash: currentTranscriptHash
             ) == nil else {
                 continue

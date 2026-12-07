@@ -69,6 +69,10 @@ final class PlayerModel: ObservableObject {
     var pointListenProbeClock: (seconds: Double, playing: Bool) {
         (player.currentTime().seconds, player.timeControlStatus == .playing)
     }
+
+    var pointListenTransportState: (item: AVPlayerItem?, seekID: Int) {
+        (player.currentItem, resumeSeekID)
+    }
     #endif
 
     init() {

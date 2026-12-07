@@ -48,11 +48,12 @@ struct DebugBilingualFixtureRoute: Hashable {
 
         let transcriptObject: [String: Any] = [
             "audio_sha256": audioSHA,
+            "timeline": "output.mp3.seconds",
             "segments": [
                 [
                     "id": "seg-1",
-                    "t_start": 0.0,
-                    "t_end": 3.0,
+                    "t_start": 0.5,
+                    "t_end": 2.5,
                     "zh": "这是合成双语夹具的第一段中文译稿。",
                     "en": firstOriginal,
                     "text": firstOriginal,
@@ -89,6 +90,7 @@ struct DebugBilingualFixtureRoute: Hashable {
                 [
                     "id": "claim-bilingual-1",
                     "text": "合成双语测试要点一",
+                    "span": "合成双语夹具的第一段中文译稿",
                     "t_start": 0.5,
                     "t_end": 2.5,
                     "status": "candidate",
@@ -116,6 +118,7 @@ struct DebugBilingualFixtureRoute: Hashable {
                 [
                     "id": viewpointID,
                     "viewpoint_text": "合成双语测试要点一",
+                    "span": "合成双语夹具的第一段中文译稿",
                     "t_start": 0.5,
                     "t_end": 2.5,
                     "index_include": true,

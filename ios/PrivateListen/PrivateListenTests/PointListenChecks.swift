@@ -17,21 +17,41 @@ struct PointListenChecks {
         }
         print("ok  seek-only vs actual playback: 15-second finished boundary unchanged")
 
-        let root = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "fixtures/point-listen/episodes/point-listen-isolated")
+        let sample = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "fixtures/point-listen/episodes/point-listen-isolated")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.copyItem(at: sample, to: root)
+        defer { try? FileManager.default.removeItem(at: root) }
         let packet = try JSONDecoder().decode(ExtractionPacket.self, from: Data(contentsOf: root.appendingPathComponent("extract.json")))
         let index = try JSONDecoder().decode(PointListenIndex.self, from: Data(contentsOf: root.appendingPathComponent("point-listen.json")))
         let audio = try await PointListenAudio.load(root.appendingPathComponent("output.mp3"))
+        let episode = Episode(id: packet.workId, title: "隔离样包", guests: [], lensIds: [], createdAt: Date(),
+                              durationSec: audio.duration, audioURL: audio.url, downloading: false)
+        let transcript = PlayerReading.currentTranscript(for: episode, audio: audio)
+        precondition(transcript?.bodyHash == "e3aa61c2838c5d81")
+        guard let lines = transcript?.seekableLines, lines.count == 5 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         let rows = PointListening.rows(packet: packet, index: index)
         precondition(rows.count == 5 && rows.map(\.id) == ["v1", "v2", "v3", "v4", "v5"])
         precondition(rows[1].viewpointText.contains("？") && rows[0].span != nil)
         func refused(_ row: ListenViewpoint, _ changedIndex: PointListenIndex? = nil,
                      _ changedPacket: ExtractionPacket? = nil, hash: String? = nil) -> Bool {
             PointListening.refusal(row: row, index: changedIndex ?? index, packet: changedPacket ?? packet,
-                episodeID: packet.workId, audioHash: hash ?? audio.sha256, duration: audio.duration) != nil
+                episodeID: packet.workId, audioHash: hash ?? audio.sha256, duration: audio.duration,
+                seekableLines: lines, currentTranscriptHash: transcript?.bodyHash) != nil
         }
         precondition(rows.allSatisfy { !refused($0) })
         precondition(audio.sha256 == index.audioSHA256 && audio.isCurrent && abs(audio.duration - 90) < 1)
         print("ok  bound isolated output.mp3 decoded; semantic order and question text; span stays String?")
+        precondition(rows[0].tEnd! - rows[0].tStart! == 0.5)
+        func currentRefusal() -> String? {
+            PointListening.currentRefusal(row: rows[0], index: index, packet: packet,
+                episode: episode, audio: audio, knownTranscriptHash: transcript?.bodyHash)
+        }
+        precondition(currentRefusal() == nil)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("transcript_zh.json"))
+        precondition(currentRefusal() == "暂无可核对的成片译稿句轴")
+        print("ok  0.5s node allowed with a verified sentence; missing JSON denied despite known body hash")
 
         // Production packets carry full SHA-256; navigation uses its 16-hex fingerprint.
         func decodedPacket(hash: String, loose: Bool = false) throws -> ExtractionPacket {
@@ -68,7 +88,7 @@ struct PointListenChecks {
         var changed = index; changed.viewpoints[0] = missing
         precondition(refused(missing, changed))
         precondition(PointListening.refusal(row: rows[0], index: nil, packet: packet, episodeID: packet.workId,
-            audioHash: audio.sha256, duration: audio.duration) != nil)
+            audioHash: audio.sha256, duration: audio.duration, seekableLines: lines) != nil)
         precondition(!refused(rows[1], changed)) // segment degradation does not disable its sibling
         print("ok  PL-D1 missing anchor/index denied; valid sibling remains enabled")
 

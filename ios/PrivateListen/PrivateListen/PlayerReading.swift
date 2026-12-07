@@ -1,6 +1,6 @@
 import Foundation
 
-/// The translated manuscript can use source timestamps. Only a final-audio point index drives seeks.
+/// Reading lines can carry source timestamps. Point jumps require a final-audio index and sentence.
 struct PlayerReading {
     struct Line: Equatable, Identifiable {
         let id: String
@@ -30,6 +30,24 @@ struct PlayerReading {
         var seekSeconds: Double? {
             guard isSeekable, let start, start.isFinite, start >= 0 else { return nil }
             return start
+        }
+
+        func matchesPointListen(needle: Data, start rowStart: Decimal, end rowEnd: Decimal) -> Bool {
+            guard isSeekable,
+                  let start = start.flatMap(Self.pointListenDecimal),
+                  let end = end.flatMap(Self.pointListenDecimal),
+                  abs(start - rowStart) <= Self.pointListenTolerance,
+                  abs(end - rowEnd) <= Self.pointListenTolerance else { return false }
+            // Literal UTF-8 matching preserves code points even inside an extended grapheme cluster.
+            return Data(TranscriptFingerprint.removingPythonWhitespace(displayText).utf8).range(of: needle) != nil
+        }
+
+        private static let pointListenLocale = Locale(identifier: "en_US_POSIX")
+        private static let pointListenTolerance = Decimal(5) / Decimal(100)
+
+        fileprivate static func pointListenDecimal(_ seconds: Double) -> Decimal? {
+            guard seconds.isFinite else { return nil }
+            return Decimal(string: String(seconds), locale: pointListenLocale)
         }
     }
 
@@ -98,8 +116,29 @@ struct PlayerReading {
         assetVersion(transcriptName, for: episode)
     }
 
+    static func pointListenWindow(start: Double, end: Double) -> (start: Decimal, end: Decimal)? {
+        guard let start = Line.pointListenDecimal(start), let end = Line.pointListenDecimal(end) else { return nil }
+        return (start, end)
+    }
+
+    struct TranscriptSnapshot {
+        var bodyHash: String?
+        var timeline: String?
+        var lines: [Line] = []
+
+        var hasSeekableTranscript: Bool { lines.first?.isSeekable == true }
+        var seekableLines: [Line] { hasSeekableTranscript ? lines : [] }
+    }
+
+    private struct TranscriptSource {
+        let data: Data
+        let bodyHash: String?
+
+        var transcript: Transcript? { try? JSONDecoder().decode(Transcript.self, from: data) }
+    }
+
     /// Audio ownership is checked from the raw JSON, even when rendering cannot decode legacy segments.
-    private static func transcriptSource(for episode: Episode) -> (data: Data, bodyHash: String?)? {
+    private static func transcriptSource(for episode: Episode, verifiedAudio: PointListenAudio? = nil) -> TranscriptSource? {
         guard episode.pendingTranscript == nil, episode.unavailableReason == nil,
               let url = asset(transcriptName, for: episode),
               let data = ExtractStore.readTranscriptData(at: url),
@@ -116,13 +155,47 @@ struct PlayerReading {
                       (try? transcriptAudioVerifier.validate(oldAudio, digest: old.audioDigest)) != nil else { return nil }
             }
         } else if let declaredAudio {
-            guard (try? transcriptAudioVerifier.validate(episode.audioURL, digest: declaredAudio)) != nil else { return nil }
+            if let verifiedAudio {
+                guard verifiedAudio.sha256 == declaredAudio else { return nil }
+            } else {
+                guard (try? transcriptAudioVerifier.validate(episode.audioURL, digest: declaredAudio)) != nil else { return nil }
+            }
         }
-        return (data, TranscriptFingerprint.bodyHash(fromTranscriptObject: object))
+        return TranscriptSource(data: data, bodyHash: TranscriptFingerprint.bodyHash(fromTranscriptObject: object))
     }
 
     static func transcriptBodyFingerprint(for episode: Episode) -> String? {
         transcriptSource(for: episode)?.bodyHash
+    }
+
+    private static func transcriptSnapshot(
+        _ transcript: Transcript?, bodyHash: String?, audio: PointListenAudio?
+    ) -> TranscriptSnapshot {
+        guard let transcript else { return TranscriptSnapshot(bodyHash: bodyHash) }
+        let canSeek = TranscriptSeekGate.isAllowed(
+            matchesAudio: true,
+            isStructuredSegments: transcript.hasStructuredSegments,
+            timeline: transcript.timeline,
+            declaredAudioSHA256: transcript.audio_sha256,
+            actualAudioSHA256: audio?.sha256,
+            audioDuration: audio?.duration,
+            segmentTimings: transcript.segmentTimings
+        )
+        return TranscriptSnapshot(bodyHash: bodyHash, timeline: transcript.timeline,
+                                  lines: transcript.makeLines(seekable: canSeek))
+    }
+
+    /// A nil snapshot means the episode or verified audio is no longer usable.
+    /// Missing or changing transcript data yields an empty snapshot with no seekable lines.
+    static func currentTranscript(for episode: Episode, audio: PointListenAudio) -> TranscriptSnapshot? {
+        guard episode.pendingTranscript == nil, episode.isPlayableNow,
+              audio.url == episode.audioURL, audio.isCurrent else { return nil }
+        let version = transcriptVersion(for: episode)
+        let source = transcriptSource(for: episode, verifiedAudio: audio)
+        let snapshot = transcriptSnapshot(source?.transcript, bodyHash: source?.bodyHash, audio: audio)
+        guard audio.isCurrent else { return nil }
+        guard transcriptVersion(for: episode) == version else { return TranscriptSnapshot() }
+        return snapshot
     }
 
     static func load(_ episode: Episode, knownTranscriptHash: String? = nil) async -> Self {
@@ -135,29 +208,35 @@ struct PlayerReading {
         var result = Self()
         let sourceVersion = transcriptVersion(for: episode)
         let source = transcriptSource(for: episode)
-        let transcript = source.flatMap { try? JSONDecoder().decode(Transcript.self, from: $0.data) }
+        let transcript = source?.transcript
         let bodyHash = source?.bodyHash ?? knownTranscriptHash
         result.transcriptBodyHash = bodyHash
         let pointListenBytes = data(PointListening.indexFileName)
         let verifiedEpisodeAudio: PointListenAudio?
         if pointListenBytes != nil || transcript?.audio_sha256 != nil {
-            verifiedEpisodeAudio = try? await PointListenAudio.load(episode.audioURL)
+            let audio = try? await PointListenAudio.load(episode.audioURL)
+            verifiedEpisodeAudio = audio?.isCurrent == true ? audio : nil
         } else {
             verifiedEpisodeAudio = nil
         }
         guard !Task.isCancelled, transcriptVersion(for: episode) == sourceVersion else { return Self() }
 
+        let snapshot = transcriptSnapshot(transcript, bodyHash: bodyHash, audio: verifiedEpisodeAudio)
+        result.lines = snapshot.lines
+        result.transcriptTimeline = snapshot.timeline
+        result.hasSeekableTranscript = snapshot.hasSeekableTranscript
         if let pointListenBytes,
            let index = try? JSONDecoder().decode(PointListenIndex.self, from: pointListenBytes),
            let packet = ["extract.json", "extract.live.json"].lazy
             .compactMap({ data($0).flatMap(ExtractPacketDecoding.decode) }).first(where: { $0.packetId == index.packetId }),
-           let audio = verifiedEpisodeAudio, audio.isCurrent {
+           let audio = verifiedEpisodeAudio {
             let packet = ExtractDisplay.reconcileTranscriptFingerprint(packet, currentTranscriptHash: bodyHash)
             result.index = index
             result.packet = packet
             result.nodes = PointListening.rows(packet: packet, index: index).filter {
                 PointListening.refusal(row: $0, index: index, packet: packet, episodeID: episode.id,
-                                       audioHash: audio.sha256, duration: audio.duration, currentTranscriptHash: bodyHash) == nil
+                                       audioHash: audio.sha256, duration: audio.duration,
+                                       seekableLines: snapshot.seekableLines, currentTranscriptHash: bodyHash) == nil
             }.sorted { ($0.tStart ?? 0) < ($1.tStart ?? 0) }
             result.picks = ListenPicks.select(
                 nodes: result.nodes,
@@ -166,23 +245,9 @@ struct PlayerReading {
                 episode: episode,
                 audioHash: audio.sha256,
                 duration: audio.duration,
+                seekableLines: snapshot.seekableLines,
                 currentTranscriptHash: bodyHash
             )
-        }
-
-        if let transcript {
-            let canSeekTranscript = TranscriptSeekGate.isAllowed(
-                matchesAudio: true,
-                isStructuredSegments: transcript.hasStructuredSegments,
-                timeline: transcript.timeline,
-                declaredAudioSHA256: transcript.audio_sha256,
-                actualAudioSHA256: verifiedEpisodeAudio?.sha256,
-                audioDuration: verifiedEpisodeAudio?.duration,
-                segmentTimings: transcript.segmentTimings
-            )
-            result.transcriptTimeline = transcript.timeline
-            result.hasSeekableTranscript = canSeekTranscript
-            result.lines = transcript.makeLines(seekable: canSeekTranscript)
         }
 
         if result.index != nil || result.hasSeekableTranscript {
