@@ -370,8 +370,10 @@ def test_v2_snapshot_l1079_and_fail_closed_and_read_translations(tmp_path, monke
         ],
     })
     _write_json(job / 'extract.json', _deep_packet(job.name, compute_transcript_hash(tr_text)))
+    _write_json(job / 'state.json', {'title': '侧车测试节目'})
     publisher.publish_job(job, library)
     after = json.loads(listing.read_bytes())
+    assert next(ep for ep in after['episodes'] if ep['id'] == job.name)['title'] == '侧车测试节目'
     assert after['generation'] == 5
     assert after['parent'] == original_pending.digest(before_bytes)
 
