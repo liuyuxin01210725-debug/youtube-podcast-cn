@@ -152,6 +152,20 @@ test-point-listen:
 		ios/PrivateListen/PrivateListen/ExtractDisplay.swift \
 		ios/PrivateListen/PrivateListen/ContinueListening.swift \
 		ios/PrivateListen/PrivateListen/PointListening.swift \
+		ios/PrivateListen/PrivateListen/PlayerReading.swift \
+		ios/PrivateListen/PrivateListen/ListenPicks.swift \
+		ios/PrivateListen/PrivateListen/EpisodePresentationPolicy.swift \
+		ios/PrivateListen/PrivateListen/ExtractStore.swift \
+		ios/PrivateListen/PrivateListen/Episode.swift \
+		ios/PrivateListen/PrivateListen/LibrarySnapshot.swift \
+		ios/PrivateListen/PrivateListen/LibraryStore.swift \
+		ios/PrivateListen/PrivateListen/DiscoverCatalog.swift \
+		ios/PrivateListen/PrivateListen/PendingTranscript.swift \
+		ios/PrivateListen/PrivateListen/OSSConfig.swift \
+		ios/PrivateListen/PrivateListen/OSSLibraryClient.swift \
+		ios/PrivateListen/PrivateListen/OSSEpisodePuller.swift \
+		ios/PrivateListen/PrivateListen/ArtworkImageValidator.swift \
+		ios/PrivateListen/Shared/InboxDrop.swift \
 		ios/PrivateListen/PrivateListenTests/PointListenChecks.swift && \
 		/tmp/point-listen-checks; \
 	fi

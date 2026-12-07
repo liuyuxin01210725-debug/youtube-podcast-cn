@@ -2,6 +2,35 @@ import XCTest
 
 @MainActor
 final class ListenPicksAndFollowUITests: XCTestCase {
+    func testGuideClickRejectsMovedSentenceAndKeepsNeighborCallbackAvailable() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-PointListenPreview", "-PointListenGuideCallbackFixture"]
+        app.launch()
+
+        let a = app.buttons["point-listen-A"]
+        let b = app.buttons["point-listen-B"]
+        let count = app.staticTexts["guide.fixture.callbackCount"]
+        let start = app.staticTexts["guide.fixture.lastStart"]
+        XCTAssertTrue(a.waitForExistence(timeout: 10))
+        let enabled = NSPredicate(format: "enabled == true")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: a)], timeout: 10), .completed)
+        XCTAssertTrue(b.isEnabled)
+        XCTAssertEqual(count.label, "0")
+
+        app.buttons["guide.fixture.moveA"].tap()
+        XCTAssertTrue(a.isEnabled, "A must still be actionable from the old guide snapshot")
+        a.tap()
+        XCTAssertTrue(app.staticTexts["成片已变化或无法定位，请重新打开本集核对。"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["本条未绑定成片译稿句子"].exists)
+        XCTAssertEqual(count.label, "0")
+        XCTAssertFalse(a.isEnabled)
+        XCTAssertTrue(b.isEnabled)
+
+        b.tap()
+        XCTAssertEqual(count.label, "1")
+        XCTAssertEqual(start.label, "18.0")
+    }
+
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
@@ -176,7 +205,7 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         app.launch()
 
         // 等待字幕加载完成
-        XCTAssertTrue(app.staticTexts["player.reading.paragraph.0"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["player.reading.paragraph.0"].waitForExistence(timeout: 15))
         // 无真实分段时不露出精选卡片，也不露出「本集尚无精选」空壳
         XCTAssertFalse(app.staticTexts["player.picks.empty"].exists)
         XCTAssertFalse(app.buttons["player.picks.dismiss"].exists)

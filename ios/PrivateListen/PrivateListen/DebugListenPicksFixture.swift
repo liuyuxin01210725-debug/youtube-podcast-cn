@@ -115,10 +115,12 @@ struct DebugListenPicksFixtureRoute: Hashable {
 
         case .validMultiPick, .fakeTimeline:
             let epID = mode == .validMultiPick ? validEpisodeID : fakeTimelineEpisodeID
+            let sentenceWindows: [Int: (Double, Double)] = [
+                3: (10, 22), 4: (18, 30), 9: (40, 55), 20: (95, 110), 27: (130, 140),
+            ]
             var segments: [[String: Any]] = []
             for idx in 1...32 {
-                let start = Double(idx - 1) * 5.0
-                let end = Double(idx) * 5.0
+                let (start, end) = sentenceWindows[idx] ?? (Double(idx - 1) * 5, Double(idx) * 5)
                 segments.append([
                     "id": "seg-\(idx)",
                     "t_start": start,
@@ -128,6 +130,7 @@ struct DebugListenPicksFixtureRoute: Hashable {
             }
             let transcriptObject: [String: Any] = [
                 "audio_sha256": audioSHA,
+                "timeline": "output.mp3.seconds",
                 "segments": segments,
             ]
             let transcriptData = try JSONSerialization.data(
@@ -144,11 +147,11 @@ struct DebugListenPicksFixtureRoute: Hashable {
 
             let packetID = "synthetic-picks-packet-\(mode == .validMultiPick ? "valid" : "fake")"
             let claims: [[String: Any]] = [
-                ["id": "claim-A", "text": "合成观点 A：先厘清音频时间轴绑定边界", "span": "先厘清音频时间轴绑定边界的译稿原文依据片段", "t_start": 10.0, "t_end": 22.0, "confidence": 0.85, "status": "candidate"],
-                ["id": "claim-B", "text": "合成观点 B：局部重叠区间不重复占据精选", "span": "局部重叠区间不重复占据精选的译稿原文依据片段", "t_start": 18.0, "t_end": 30.0, "confidence": 0.85, "status": "candidate"],
-                ["id": "claim-C", "text": "合成观点 C：中段精选验证准确跳听与随播高亮", "span": "中段精选验证准确跳听与随播高亮的译稿原文依据片段", "t_start": 40.0, "t_end": 55.0, "confidence": 0.85, "status": "candidate"],
-                ["id": "claim-D", "text": "合成观点 D：后半段候选用于验证优先级分散挑选", "span": "后半段候选用于验证优先级分散挑选的译稿原文依据片段", "t_start": 95.0, "t_end": 110.0, "confidence": 0.85, "status": "candidate"],
-                ["id": "claim-E", "text": "合成观点 E：已确认观点优先进入精选并按时间排序", "span": "已确认观点优先进入精选并按时间排序的译稿原文依据片段", "t_start": 130.0, "t_end": 140.0, "confidence": 0.85, "status": "confirmed"],
+                ["id": "claim-A", "text": "合成观点 A：先厘清音频时间轴绑定边界", "span": "这是第 3 段合成中文译稿内容", "t_start": 10.0, "t_end": 22.0, "confidence": 0.85, "status": "candidate"],
+                ["id": "claim-B", "text": "合成观点 B：局部重叠区间不重复占据精选", "span": "这是第 4 段合成中文译稿内容", "t_start": 18.0, "t_end": 30.0, "confidence": 0.85, "status": "candidate"],
+                ["id": "claim-C", "text": "合成观点 C：中段精选验证准确跳听与随播高亮", "span": "这是第 9 段合成中文译稿内容", "t_start": 40.0, "t_end": 55.0, "confidence": 0.85, "status": "candidate"],
+                ["id": "claim-D", "text": "合成观点 D：后半段候选用于验证优先级分散挑选", "span": "这是第 20 段合成中文译稿内容", "t_start": 95.0, "t_end": 110.0, "confidence": 0.85, "status": "candidate"],
+                ["id": "claim-E", "text": "合成观点 E：已确认观点优先进入精选并按时间排序", "span": "这是第 27 段合成中文译稿内容", "t_start": 130.0, "t_end": 140.0, "confidence": 0.85, "status": "confirmed"],
             ]
             let extractObject: [String: Any] = [
                 "packet_id": packetID,
@@ -180,11 +183,11 @@ struct DebugListenPicksFixtureRoute: Hashable {
                 "output_version": "1",
                 "timeline": timeline,
                 "viewpoints": [
-                    ["id": "A", "viewpoint_text": "合成观点 A：先厘清音频时间轴绑定边界", "span": "先厘清音频时间轴绑定边界的译稿原文依据片段", "t_start": 10.0, "t_end": 22.0, "index_include": true, "source_kind": "claim", "source_point_id": "claim-A"],
-                    ["id": "B", "viewpoint_text": "合成观点 B：局部重叠区间不重复占据精选", "span": "局部重叠区间不重复占据精选的译稿原文依据片段", "t_start": 18.0, "t_end": 30.0, "index_include": true, "source_kind": "claim", "source_point_id": "claim-B"],
-                    ["id": "C", "viewpoint_text": "合成观点 C：中段精选验证准确跳听与随播高亮", "span": "中段精选验证准确跳听与随播高亮的译稿原文依据片段", "t_start": 40.0, "t_end": 55.0, "index_include": true, "source_kind": "claim", "source_point_id": "claim-C"],
-                    ["id": "D", "viewpoint_text": "合成观点 D：后半段候选用于验证优先级分散挑选", "span": "后半段候选用于验证优先级分散挑选的译稿原文依据片段", "t_start": 95.0, "t_end": 110.0, "index_include": true, "source_kind": "claim", "source_point_id": "claim-D"],
-                    ["id": "E", "viewpoint_text": "合成观点 E：已确认观点优先进入精选并按时间排序", "span": "已确认观点优先进入精选并按时间排序的译稿原文依据片段", "t_start": 130.0, "t_end": 140.0, "index_include": true, "source_kind": "claim", "source_point_id": "claim-E"],
+                    ["id": "A", "viewpoint_text": "合成观点 A：先厘清音频时间轴绑定边界", "span": "这是第 3 段合成中文译稿内容", "t_start": 10.0, "t_end": 22.0, "index_include": true, "source_kind": "claim", "source_point_id": "claim-A"],
+                    ["id": "B", "viewpoint_text": "合成观点 B：局部重叠区间不重复占据精选", "span": "这是第 4 段合成中文译稿内容", "t_start": 18.0, "t_end": 30.0, "index_include": true, "source_kind": "claim", "source_point_id": "claim-B"],
+                    ["id": "C", "viewpoint_text": "合成观点 C：中段精选验证准确跳听与随播高亮", "span": "这是第 9 段合成中文译稿内容", "t_start": 40.0, "t_end": 55.0, "index_include": true, "source_kind": "claim", "source_point_id": "claim-C"],
+                    ["id": "D", "viewpoint_text": "合成观点 D：后半段候选用于验证优先级分散挑选", "span": "这是第 20 段合成中文译稿内容", "t_start": 95.0, "t_end": 110.0, "index_include": true, "source_kind": "claim", "source_point_id": "claim-D"],
+                    ["id": "E", "viewpoint_text": "合成观点 E：已确认观点优先进入精选并按时间排序", "span": "这是第 27 段合成中文译稿内容", "t_start": 130.0, "t_end": 140.0, "index_include": true, "source_kind": "claim", "source_point_id": "claim-E"],
                 ],
             ]
             let pointListenData = try JSONSerialization.data(

@@ -125,7 +125,9 @@ struct PointListenPreview: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                if let episode = library.episodes.first(where: { $0.id == "point-listen-isolated" }) {
+                if ProcessInfo.processInfo.arguments.contains("-PointListenGuideCallbackFixture") {
+                    PointListenGuideCallbackFixture()
+                } else if let episode = library.episodes.first(where: { $0.id == "point-listen-isolated" }) {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("隔离样包 · 测试音").font(.caption).foregroundStyle(.secondary)
                         ExtractDetailSection(episode: episode, extracts: extracts)
@@ -138,6 +140,67 @@ struct PointListenPreview: View {
             }
             .navigationTitle("声间")
         }
+    }
+}
+
+/// Exercises the actual guide buttons while recording their callback, with all files in temp storage.
+private struct PointListenGuideCallbackFixture: View {
+    @EnvironmentObject private var extracts: ExtractStore
+    @State private var episode: Episode?
+    @State private var callbackCount = 0
+    @State private var lastStart: Double?
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if let episode {
+                Button("移动 A 的译稿时间") {
+                    try? setStart(11, end: 23, segment: 2, episode: episode)
+                }
+                .accessibilityIdentifier("guide.fixture.moveA")
+
+                Text(String(callbackCount)).accessibilityIdentifier("guide.fixture.callbackCount")
+                Text(lastStart.map { String($0) } ?? "–").accessibilityIdentifier("guide.fixture.lastStart")
+                ExtractDetailSection(episode: episode, extracts: extracts, onJumpViewpoint: { row in
+                    callbackCount += 1
+                    lastStart = row.tStart
+                })
+            }
+        }
+        .padding()
+        .task {
+            guard episode == nil else { return }
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            guard var sample = try? DebugListenPicksFixtureRoute.prepareEpisode(mode: .validMultiPick, in: directory),
+                  let path = sample.publishedAsset("extract.json"),
+                  var packet = try? JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any] else { return }
+            sample.id = "guide-callback-\(UUID().uuidString)"
+            packet["work_id"] = sample.id
+            do {
+                try JSONSerialization.data(withJSONObject: packet).write(to: path, options: .atomic)
+                guard let indexURL = sample.publishedAsset(PointListening.indexFileName) else { return }
+                var index = try JSONDecoder().decode(PointListenIndex.self, from: Data(contentsOf: indexURL))
+                index.workId = sample.id
+                try JSONEncoder().encode(index).write(to: indexURL, options: .atomic)
+                // A valid B may differ by 0.03 from its sentence. The callback must still receive 18.
+                try setStart(18.03, end: 30, segment: 3, episode: sample)
+                extracts.load(episode: sample)
+                episode = sample
+            } catch {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
+    }
+
+    private func setStart(_ start: Double, end: Double, segment: Int, episode: Episode) throws {
+        guard let url = episode.publishedAsset("transcript_zh.json"),
+              var transcript = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any],
+              var segments = transcript["segments"] as? [[String: Any]] else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        segments[segment]["t_start"] = start
+        segments[segment]["t_end"] = end
+        transcript["segments"] = segments
+        try JSONSerialization.data(withJSONObject: transcript).write(to: url, options: .atomic)
     }
 }
 #endif

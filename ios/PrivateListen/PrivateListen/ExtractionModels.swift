@@ -27,6 +27,10 @@ enum TranscriptFingerprint {
         return text.isEmpty ? nil : text
     }
 
+    static func removingPythonWhitespace(_ value: String) -> String {
+        String(String.UnicodeScalarView(value.unicodeScalars.filter { !pythonWhitespace.contains($0) }))
+    }
+
     static func splitDisplayLines(_ text: String) -> [String] {
         // Splitting CRLF into adjacent boundaries has the same result after empty lines are dropped.
         text.unicodeScalars.split(whereSeparator: pythonLineBreaks.contains)

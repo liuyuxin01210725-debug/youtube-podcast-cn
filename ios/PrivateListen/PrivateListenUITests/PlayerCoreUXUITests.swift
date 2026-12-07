@@ -181,7 +181,7 @@ final class PlayerCoreUXUITests: XCTestCase {
 
         let originalHint = app.staticTexts["player.reading.originalHint"]
         XCTAssertTrue(originalHint.waitForExistence(timeout: 10))
-        let firstParagraph = app.staticTexts["player.reading.paragraph.0"]
+        let firstParagraph = app.buttons["player.reading.paragraph.0"]
         XCTAssertTrue(scrollToElement(firstParagraph, in: app))
         firstParagraph.press(forDuration: 0.8)
 
@@ -193,7 +193,7 @@ final class PlayerCoreUXUITests: XCTestCase {
         captureAcceptanceScreenshot("core-ux-original-peek-bilingual")
         app.buttons["player.sentence.sheet.close"].tap()
 
-        let secondParagraph = app.staticTexts["player.reading.paragraph.1"]
+        let secondParagraph = app.buttons["player.reading.paragraph.1"]
         XCTAssertTrue(scrollToElement(secondParagraph, in: app))
         secondParagraph.press(forDuration: 0.8)
         openOriginalInSentenceSheet(in: app)
