@@ -15,7 +15,9 @@ struct ExtractDetailSection: View {
             PointListenTimeline(
                 episode: episode,
                 packet: packet,
+                transcriptHash: extracts.lastObservedTranscriptHash(for: episode),
                 filterStarredOnly: $filterStarredOnly,
+                onRefusedJump: { extracts.load(episode: episode) },
                 onJumpViewpoint: onJumpViewpoint
             )
         } else if !hasSummaryLine {
@@ -40,7 +42,9 @@ struct ExtractDetailSection: View {
 private struct PointListenTimeline: View {
     let episode: Episode
     let packet: ExtractionPacket
+    let transcriptHash: String?
     @Binding var filterStarredOnly: Bool
+    let onRefusedJump: () -> Void
     var onJumpViewpoint: ((ListenViewpoint) -> Void)? = nil
 
     @EnvironmentObject private var player: PlayerModel
@@ -69,6 +73,12 @@ private struct PointListenTimeline: View {
                     Text("\(allRows.count)")
                         .font(.system(size: 13).monospacedDigit())
                         .foregroundStyle(WarmPaperColor.inkTertiary)
+
+                    if packet.status == .stale {
+                        Text(ExtractDisplay.detailStatusLabel(packet))
+                            .font(.system(size: 12))
+                            .foregroundStyle(WarmPaperColor.inkTertiary)
+                    }
 
                     Spacer(minLength: 0)
 
@@ -120,7 +130,9 @@ private struct PointListenTimeline: View {
                     .padding(.top, 36)
             }
         }
-        .task(id: Source(packet: packet, url: episode.audioURL, indexURL: indexURL)) { await verify() }
+        .task(id: Source(packet: packet, url: episode.audioURL,
+                         indexVersion: PlayerReading.assetVersion(PointListening.indexFileName, for: episode),
+                         transcriptHash: transcriptHash)) { await verify() }
     }
 
     private func timelineItem(_ row: ListenViewpoint) -> some View {
@@ -168,16 +180,21 @@ private struct PointListenTimeline: View {
 
                 Button {
                     guard let audio, let index else { return }
-                    if let onJumpViewpoint,
-                       PointListening.refusal(
-                           row: row, index: index, packet: packet,
-                           episodeID: episode.id, audioHash: audio.sha256, duration: audio.duration
-                       ) == nil,
-                       audio.isCurrent {
-                        onJumpViewpoint(row)
-                    } else if !player.jumpContinue(episode: episode, row: row, index: index, packet: packet, audio: audio) {
+                    let didJump: Bool
+                    if let onJumpViewpoint {
+                        didJump = PointListening.currentRefusal(
+                            row: row, index: index, packet: packet, episode: episode,
+                            audio: audio, knownTranscriptHash: transcriptHash
+                        ) == nil
+                        if didJump { onJumpViewpoint(row) }
+                    } else {
+                        didJump = player.jumpContinue(episode: episode, row: row, index: index, packet: packet,
+                                                      audio: audio, currentTranscriptHash: transcriptHash)
+                    }
+                    if !didJump {
                         self.audio = nil
                         verificationError = "成片已变化或无法定位，请重新打开本集核对。"
+                        onRefusedJump()
                     }
                 } label: {
                     Text(row.viewpointText)
@@ -200,7 +217,8 @@ private struct PointListenTimeline: View {
     private struct Source: Hashable {
         let packet: ExtractionPacket
         let url: URL
-        let indexURL: URL?
+        let indexVersion: PlayerReading.AssetVersion?
+        let transcriptHash: String?
     }
 
     private var indexURL: URL? {
@@ -213,7 +231,7 @@ private struct PointListenTimeline: View {
         guard indexURL != nil else { return "尚无成片绑定索引" }
         if let audio, !audio.isCurrent { return "成片已变化，请重新打开本集核对" }
         return PointListening.refusal(row: row, index: index, packet: packet, episodeID: episode.id,
-            audioHash: audio?.sha256, duration: audio?.duration ?? 0)
+            audioHash: audio?.sha256, duration: audio?.duration ?? 0, currentTranscriptHash: transcriptHash)
     }
 
     @MainActor
@@ -229,9 +247,20 @@ private struct PointListenTimeline: View {
         do {
             let loaded = try JSONDecoder().decode(PointListenIndex.self, from: Data(contentsOf: url))
             index = loaded
+            guard packet.status == .ready else { return }
+            let source = PlayerReading.transcriptVersion(for: episode)
             guard LocalAudio.isPlayable(episode.audioURL) else { throw CocoaError(.fileReadNoSuchFile) }
             let verified = try await PointListenAudio.load(episode.audioURL)
             guard !Task.isCancelled else { return }
+            guard source == PlayerReading.transcriptVersion(for: episode) else {
+                onRefusedJump()
+                return
+            }
+            let current = ExtractStore.transcriptBodyFingerprint(for: episode) ?? transcriptHash
+            guard ExtractDisplay.reconcileTranscriptFingerprint(packet, currentTranscriptHash: current).status == .ready else {
+                onRefusedJump()
+                return
+            }
             audio = verified
         } catch {
             guard !Task.isCancelled else { return }

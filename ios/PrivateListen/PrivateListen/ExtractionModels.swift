@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Extract producers use either a short fingerprint or full SHA-256.
@@ -8,6 +9,44 @@ enum TranscriptFingerprint {
         guard [16, 64].contains(lower.count),
               lower.allSatisfy({ "0123456789abcdef".contains($0) }) else { return nil }
         return String(lower.prefix(16))
+    }
+
+    // Python str.strip includes the four C0 separators and excludes U+200B.
+    private static let pythonWhitespace = CharacterSet(
+        charactersIn: "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{001C}\u{001D}\u{001E}\u{001F} "
+            + "\u{0085}\u{00A0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200A}"
+            + "\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}"
+    )
+    private static let pythonLineBreaks: Set<Unicode.Scalar> = [
+        "\n", "\r", "\u{000B}", "\u{000C}", "\u{001C}", "\u{001D}", "\u{001E}", "\u{0085}", "\u{2028}", "\u{2029}"
+    ]
+
+    static func stripped(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let text = value.trimmingCharacters(in: pythonWhitespace)
+        return text.isEmpty ? nil : text
+    }
+
+    static func splitDisplayLines(_ text: String) -> [String] {
+        // Splitting CRLF into adjacent boundaries has the same result after empty lines are dropped.
+        text.unicodeScalars.split(whereSeparator: pythonLineBreaks.contains)
+            .compactMap { stripped(String($0)) }
+    }
+
+    static func bodyHash(fromTranscriptData data: Data) -> String? {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        return bodyHash(fromTranscriptObject: object)
+    }
+
+    static func bodyHash(fromTranscriptObject object: [String: Any]) -> String? {
+        let segments = (object["segments"] as? [Any] ?? []).compactMap { item -> String? in
+            guard let segment = item as? [String: Any] else { return nil }
+            return stripped(segment["zh"] as? String) ?? stripped(segment["text"] as? String)
+        }
+        let lines = segments.isEmpty ? splitDisplayLines(object["text"] as? String ?? "") : segments
+        guard !lines.isEmpty else { return nil }
+        return SHA256.hash(data: Data(lines.joined(separator: "\n").utf8))
+            .prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 }
 

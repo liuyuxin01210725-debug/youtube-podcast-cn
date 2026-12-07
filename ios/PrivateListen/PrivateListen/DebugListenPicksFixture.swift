@@ -135,7 +135,9 @@ struct DebugListenPicksFixtureRoute: Hashable {
                 options: [.prettyPrinted, .sortedKeys]
             )
             try transcriptData.write(to: folder.appendingPathComponent("transcript_zh.json"), options: .atomic)
-            let transcriptHash = LibrarySnapshot.digest(transcriptData)
+            guard let transcriptHash = TranscriptFingerprint.bodyHash(fromTranscriptData: transcriptData) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
 
             let renderIdentity = Data("{\"schema\":\"render-identity.v1\"}\n".utf8)
             try renderIdentity.write(to: folder.appendingPathComponent("render-identity.json"), options: .atomic)

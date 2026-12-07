@@ -5,6 +5,7 @@ struct ListenAlongSection: View {
     @ObservedObject var player: PlayerModel
     let reading: PlayerReading?
     let onJumpToSeconds: (Double) -> Void
+    let onJumpToPoint: (ListenViewpoint, PlayerReading) -> Void
     let onScrollToListenNote: () -> Void
 
     @EnvironmentObject private var listenAlongNotes: ListenAlongNoteStore
@@ -173,9 +174,10 @@ struct ListenAlongSection: View {
     @ViewBuilder
     private func linkRow(_ link: ListenAlongLink) -> some View {
         switch link {
-        case let .point(_, text, tStart, reason):
+        case let .point(id, text, _, reason):
             Button {
-                onJumpToSeconds(tStart)
+                guard let reading, let node = reading.nodes.first(where: { $0.id == id }) else { return }
+                onJumpToPoint(node, reading)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(text)

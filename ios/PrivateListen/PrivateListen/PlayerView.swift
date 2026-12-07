@@ -21,6 +21,7 @@ struct PlayerView: View {
     @State private var pendingSentenceQuote: EpisodeSentenceQuoteDraft?
     @State private var sentenceSheet: EpisodeSentenceTarget?
     @State private var sentenceSheetSourceLine: PlayerReading.Line?
+    @State private var sentenceSheetSourceNode: ListenViewpoint?
     @State private var tapGuard = EpisodeSentenceTapGuard()
     @State private var pickRefusalMessage: String?
     @State private var picksDismissed = false
@@ -78,6 +79,8 @@ struct PlayerView: View {
         var episode: Episode
         var files: Set<String>?
         var unavailable: Episode.UnavailableReason?
+        var pending: PendingTranscriptReference?
+        var packetStatus: PacketStatus?
     }
 
     var body: some View {
@@ -286,12 +289,10 @@ struct PlayerView: View {
                 library.acknowledgeContinue(episode)
             }
             openEpisode()
-            extracts.load(episode: episode)
         }
-        .task(id: ReadingSource(episode: episode, files: episode.revisionFiles, unavailable: episode.unavailableReason)) {
-            reading = nil
-            let loaded = await PlayerReading.load(episode)
-            if !Task.isCancelled { reading = loaded }
+        .task(id: ReadingSource(episode: episode, files: episode.revisionFiles, unavailable: episode.unavailableReason,
+                                pending: episode.pendingTranscript, packetStatus: extracts.packet(for: episode.mediaKey)?.status)) {
+            await watchReading(for: episode)
         }
         .onDisappear {
             viewActive = false
@@ -306,16 +307,18 @@ struct PlayerView: View {
             EpisodeSentenceSheetView(
                 target: target,
                 canWriteListenNote: !listenNotes.isReadOnly,
-                onPlayFromHere: { seconds in
-                    if target.sentenceID.hasPrefix("paragraph-") {
+                onPlayFromHere: { _ in
+                    if let node = sentenceSheetSourceNode {
+                        guard let reading, reading.nodes.contains(node),
+                              let seconds = node.tStart, canJumpPoint(node, in: reading) else { return }
+                        performPolicySeek(to: seconds, intent: .explicitPlayFromHere, ignoreScrollLock: true)
+                    } else {
                         guard let reading,
                               canSeekLines(in: reading),
                               let lineSeconds = sentenceSheetSourceLine?.seekSeconds else {
                             return
                         }
                         performPolicySeek(to: lineSeconds, intent: .explicitPlayFromHere, ignoreScrollLock: true)
-                    } else {
-                        performPolicySeek(to: seconds, intent: .explicitPlayFromHere, ignoreScrollLock: true)
                     }
                 },
                 onStartNote: { selected in
@@ -419,22 +422,7 @@ struct PlayerView: View {
 
     private func jumpToPick(_ pick: ListenPick, in reading: PlayerReading) {
         guard !tapGuard.shouldSuppressTap(sheetPresented: sentenceSheet != nil) else { return }
-        guard episode.unavailableReason == nil,
-              episode.pendingTranscript == nil,
-              episode.isPlayableNow,
-              player.isCurrent(episode),
-              let audio = reading.audio,
-              audio.isCurrent,
-              audio.url == episode.audioURL,
-              let packet = reading.packet,
-              PointListening.refusal(
-                  row: pick.node,
-                  index: reading.index,
-                  packet: packet,
-                  episodeID: episode.id,
-                  audioHash: audio.sha256,
-                  duration: audio.duration
-              ) == nil else {
+        guard canJumpPoint(pick.node, in: reading) else {
             pickRefusalMessage = "成片已变化，无法跳到该精选"
             return
         }
@@ -459,10 +447,22 @@ struct PlayerView: View {
     }
 
     private func jumpNode(_ node: ListenViewpoint, in reading: PlayerReading, ignoreScrollLock: Bool) {
-        guard player.isCurrent(episode),
-              canSeekEpisodeRuntime(in: reading),
+        guard canJumpPoint(node, in: reading),
               let seconds = node.tStart else { return }
         performPolicySeek(to: seconds, intent: .tapJump, ignoreScrollLock: ignoreScrollLock)
+    }
+
+    private func canJumpPoint(_ node: ListenViewpoint, in reading: PlayerReading) -> Bool {
+        guard player.isCurrent(episode), let audio = reading.audio, let packet = reading.packet,
+              extracts.packet(for: episode.mediaKey)?.status != .stale else { return false }
+        let refusal = PointListening.currentRefusal(
+            row: node, index: reading.index, packet: packet, episode: episode, audio: audio,
+            knownTranscriptHash: extracts.lastObservedTranscriptHash(for: episode) ?? reading.transcriptBodyHash
+        )
+        if refusal != nil {
+            extracts.load(episode: episode)
+        }
+        return refusal == nil
     }
 
     private func jumpLine(_ line: PlayerReading.Line, in reading: PlayerReading, ignoreScrollLock: Bool) {
@@ -569,7 +569,8 @@ struct PlayerView: View {
             tapGuard.recordLongPress()
         }
         sentenceSheetSourceLine = nil
-        let canPlay = canSeekEpisodeRuntime(in: reading) && node.tStart != nil
+        sentenceSheetSourceNode = node
+        let canPlay = node.tStart != nil && canJumpPoint(node, in: reading)
         sentenceSheet = EpisodeSentenceTarget(
             sentenceID: node.id,
             text: node.viewpointText,
@@ -581,6 +582,7 @@ struct PlayerView: View {
 
     private func openLineSentenceSheet(index: Int, line: PlayerReading.Line, in reading: PlayerReading) {
         tapGuard.recordLongPress()
+        sentenceSheetSourceNode = nil
         let validSeconds = canSeekLines(in: reading) ? line.seekSeconds : nil
         sentenceSheetSourceLine = (validSeconds != nil) ? line : nil
         sentenceSheet = EpisodeSentenceTarget(
@@ -590,6 +592,34 @@ struct PlayerView: View {
             originalText: line.originalText,
             canPlayFromHere: validSeconds != nil
         )
+    }
+
+    private func watchReading(for episode: Episode) async {
+        func versions() -> [PlayerReading.AssetVersion?] {
+            [PlayerReading.transcriptVersion(for: episode)]
+                + [PointListening.indexFileName, "extract.json", "extract.live.json"].map {
+                    PlayerReading.assetVersion($0, for: episode)
+                }
+        }
+        var previous: [PlayerReading.AssetVersion?] = []
+        while !Task.isCancelled {
+            let snapshot = versions()
+            if snapshot != previous {
+                previous = snapshot
+                reading = nil
+                if sentenceSheetSourceNode != nil { sentenceSheet = nil }
+                extracts.load(episode: episode)
+                var loaded = await PlayerReading.load(episode, knownTranscriptHash: extracts.lastObservedTranscriptHash(for: episode))
+                guard !Task.isCancelled else { return }
+                guard snapshot == versions() else { continue }
+                if extracts.packet(for: episode.mediaKey)?.status == .stale {
+                    loaded.nodes = []
+                    loaded.picks = []
+                }
+                reading = loaded
+            }
+            try? await Task.sleep(for: .seconds(1))
+        }
     }
 
     private func openEpisode(force: Bool = false) {
@@ -775,7 +805,8 @@ private struct EpisodeCaptionsPane: View {
                             episode: episode,
                             player: player,
                             reading: reading,
-                            onJumpToSeconds: onJumpSeconds
+                            onJumpToSeconds: onJumpSeconds,
+                            onJumpToPoint: onJumpNode
                         ) {
                             withAnimation {
                                 scroll.scrollTo(ListenNoteSection.editorScrollID, anchor: .top)

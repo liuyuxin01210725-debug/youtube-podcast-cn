@@ -31,17 +31,42 @@ enum ExtractDisplay {
         MockExtractor.isFixturePacket(packet)
     }
 
+    static func reconcileTranscriptFingerprint(
+        _ packet: ExtractionPacket, currentTranscriptHash: String?
+    ) -> ExtractionPacket {
+        guard currentTranscriptHash != nil, packet.mode != .light,
+              packet.status == .ready, !isPlaceholderDeep(packet) else { return packet }
+        if let current = TranscriptFingerprint.normalized(currentTranscriptHash),
+           TranscriptFingerprint.normalized(packet.transcriptHash) == current {
+            return packet
+        }
+        var stale = packet
+        stale.status = .stale
+        stale.pendingConfirmCount = 0
+        return stale
+    }
+
     /// 磁盘、内存、上次成功包。有要点的正式 deep 优先于轻摘和排队/失败壳。
     /// 占位 mock 不参与竞选；只剩它时改成失败壳，不把四条交出去。
     /// 磁盘上新的可展示 deep 优先于更旧的内存包。
     static func merge(
         disk: ExtractionPacket?,
         memory: ExtractionPacket?,
-        lkg: ExtractionPacket?
+        lkg: ExtractionPacket?,
+        currentTranscriptHash: String? = nil
     ) -> ExtractionPacket? {
-        let raw = [disk, memory, lkg].compactMap { $0 }
+        let raw = [disk, memory, lkg].compactMap { $0 }.map {
+            reconcileTranscriptFingerprint($0, currentTranscriptHash: currentTranscriptHash)
+        }
         let official = raw.filter { !isPlaceholderDeep($0) }
-        if let deep = official.first(where: { $0.mode != .light && isShowable($0) }) {
+        let deepPackets = official.filter { $0.mode != .light && isShowable($0) }
+        if let deep = deepPackets.first {
+            // An aligned, explicitly stale local packet still takes precedence during re-extraction.
+            if let current = TranscriptFingerprint.normalized(currentTranscriptHash),
+               TranscriptFingerprint.normalized(deep.transcriptHash) != current,
+               let aligned = deepPackets.first(where: { $0.status == .ready }) {
+                return aligned
+            }
             return deep
         }
         if let light = official.first(where: { isShowable($0) }) {
@@ -60,6 +85,7 @@ enum ExtractDisplay {
     struct DiskRead {
         var id: String
         var packet: ExtractionPacket?
+        var transcriptHash: String? = nil
     }
 
     /// 清单里没出现的 id 保留内存包。出现了但读失败时，用内存或 LKG，不用空状态替换就绪包。
@@ -70,7 +96,10 @@ enum ExtractDisplay {
     ) -> [String: ExtractionPacket] {
         var next = previous
         for read in reads {
-            let merged = merge(disk: read.packet, memory: previous[read.id], lkg: lkg[read.id])
+            let merged = merge(
+                disk: read.packet, memory: previous[read.id], lkg: lkg[read.id],
+                currentTranscriptHash: read.transcriptHash
+            )
             if let merged {
                 next[read.id] = merged
             }

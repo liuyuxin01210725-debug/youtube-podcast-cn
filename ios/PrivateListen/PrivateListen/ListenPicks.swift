@@ -52,7 +52,8 @@ enum ListenPicks {
         packet: ExtractionPacket?,
         episode: Episode,
         audioHash: String?,
-        duration: Double
+        duration: Double,
+        currentTranscriptHash: String? = nil
     ) -> [ListenPick] {
         guard episode.unavailableReason == nil,
               episode.pendingTranscript == nil,
@@ -72,7 +73,8 @@ enum ListenPicks {
                 packet: packet,
                 episodeID: episode.id,
                 audioHash: audioHash,
-                duration: duration
+                duration: duration,
+                currentTranscriptHash: currentTranscriptHash
             ) == nil else {
                 continue
             }
