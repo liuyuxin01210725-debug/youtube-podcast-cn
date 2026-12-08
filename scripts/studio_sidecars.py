@@ -1249,8 +1249,8 @@ def build_point_listen_from_bound_segments(
     return candidate
 
 
-# 第二十二关：再发布 / 补绑不得用「非可展示」导读顶替库里已就绪（或已展示）的深度导读。
-# 对齐 App ExtractDisplay.shouldReplaceFile / isShowable 的语义（Python 侧只用仓内字段）。
+# 第二十二 / 二十三关：再发布 / 补绑不得用「非可展示」导读顶替库里已可展示的深度导读。
+# 对齐 App ExtractDisplay.shouldReplaceFile / isShowable（Python 侧只用仓内字段）。
 _EXTRACT_POINT_LISTS = ('claims', 'methods', 'entities', 'quotes', 'open_questions')
 _EXTRACT_NON_SHOWABLE_STATUSES = ('queued', 'running', 'failed')
 
@@ -1267,25 +1267,43 @@ def _extract_visible_point_count(packet: dict) -> int:
     return count
 
 
-def extract_packet_downgrades_showable_deep(existing: dict | None, incoming: dict | None) -> bool:
-    """True when `existing` (库里当前导读) 是可展示深度，而 `incoming`（任务/补绑带来的）是
-    非可展示导读：排队 / 运行中 / 失败壳、轻摘（mode=light）或占位 mock。
+def extract_packet_is_showable(packet: dict | None) -> bool:
+    """Mirror App ExtractDisplay.isShowable for on-disk extract packets.
 
-    此时调用方应保留 `existing` 的字节，而不是写入 `incoming`。
-    任务导读本身 stale、或 ready deep 但观点清空（旁证 J / K）不在本关范围，返回 False。
+    排队 / 运行中 / 失败、占位 mock、以及 deep 但可见观点为 0 的 ready/stale，都不可展示。
+    听完轻摘（mode=light）在 ready/stale 时算可展示，但不得盖掉可展示深度（见 downgrades helper）。
+    """
+    if not isinstance(packet, dict):
+        return False
+    if is_placeholder_deep_packet(packet):
+        return False
+    if packet.get('status') not in ('ready', 'stale'):
+        return False
+    if packet.get('mode') == 'light':
+        return True
+    return _extract_visible_point_count(packet) > 0
+
+
+def extract_packet_downgrades_showable_deep(existing: dict | None, incoming: dict | None) -> bool:
+    """True when `existing` 是可展示深度，而 `incoming` 按 App shouldReplaceFile 不得盖掉它。
+
+    App 规则：库里已是可展示深度时，仅当 incoming 也是「非 light 且 isShowable」才允许替换。
+    因此下列 incoming 都会触发保留库里字节：
+    - 排队 / 运行中 / 失败壳、轻摘、占位 mock（第二十二关）
+    - ready / stale deep 但可见观点 = 0 的空深度包（第二十三关）
+
+    带可见观点的 ready/stale 更新（可增减条目）返回 False，允许照写。
     """
     if not isinstance(existing, dict) or not isinstance(incoming, dict):
         return False
     existing_showable_deep = (
         existing.get('mode') != 'light'
-        and not is_placeholder_deep_packet(existing)
-        and existing.get('status') in ('ready', 'stale')
-        and _extract_visible_point_count(existing) > 0
+        and extract_packet_is_showable(existing)
     )
     if not existing_showable_deep:
         return False
-    return (
-        incoming.get('mode') == 'light'
-        or incoming.get('status') in _EXTRACT_NON_SHOWABLE_STATUSES
-        or is_placeholder_deep_packet(incoming)
+    incoming_can_replace = (
+        incoming.get('mode') != 'light'
+        and extract_packet_is_showable(incoming)
     )
+    return not incoming_can_replace
