@@ -1,0 +1,33 @@
+{
+  "voice": "zh-CN-YunyangNeural",
+  "backend": "edge-tts",
+  "note": "kin-mini fixture measured duration 3.0s",
+  "total_duration_seconds": 3.0,
+  "total_mmss": "00:03",
+  "chapters": [
+    {
+      "id": "01-opening",
+      "title": "开场",
+      "start_seconds": 0.0,
+      "duration_seconds": 1.0,
+      "start_mmss": "00:00",
+      "path": "audio/fragments/01-opening.mp3"
+    },
+    {
+      "id": "02-what-is-orca",
+      "title": "Orca 是什么",
+      "start_seconds": 1.0,
+      "duration_seconds": 1.0,
+      "start_mmss": "00:01",
+      "path": "audio/fragments/02-what-is-orca.mp3"
+    },
+    {
+      "id": "03-install",
+      "title": "第一步：下载安装",
+      "start_seconds": 2.0,
+      "duration_seconds": 1.0,
+      "start_mmss": "00:02",
+      "path": "audio/fragments/03-install.mp3"
+    }
+  ]
+}
