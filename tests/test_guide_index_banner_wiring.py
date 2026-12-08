@@ -1068,3 +1068,55 @@ class ListenNoteLibraryHitOpenViewWordsSeventyFourth(unittest.TestCase):
         player = self.PLAYER_VIEW.read_text(encoding="utf-8")
         self.assertIn("autoplay: !library.isFinished(episode) && !isPassiveOpen", player)
         self.assertIn("private var isPassiveOpen: Bool { opensPaused || episode.pendingTranscript != nil }", player)
+
+
+class ListenNoteClearFlashWordsSeventyFifth(unittest.TestCase):
+    """第七十五关（软口径）：清除听后感成功后的闪示由「已保存至本机」改为「已清除」。
+    旧：确认框「清除」成功后调用 flashSaved()，标题行右侧约 1.4 秒显示「已保存至本机」（反馈措辞不准；
+    post72 Neon D 可选下一轴 2；t134u 按合理默认开刀）。
+    新：flashSaved(cleared: Bool = false)；清除分支传 cleared: true → 显示「已清除」、
+    无障碍「听后感已清除」。保存路径（结束编辑 commitNow、句级草稿保存、「写下」给后续）仍是默认 false →
+    「已保存至本机」。清除逻辑、确认框文案、闪示时长不变。"""
+
+    NOTE_SECTION = APP / "ListenNoteSection.swift"
+
+    FLASH_TEXT = 'Text(flashCleared ? "已清除" : "已保存至本机")'
+    FLASH_A11Y = '.accessibilityLabel(flashCleared ? "听后感已清除" : "听后感已保存")'
+
+    def _src(self) -> str:
+        return self.NOTE_SECTION.read_text(encoding="utf-8")
+
+    def _clear_branch(self) -> str:
+        src = self._src()
+        start = src.index('            Button("清除", role: .destructive) {')
+        return src[start:src.index('            Button("取消", role: .cancel) {}', start)]
+
+    def test_flash_text_switches_on_cleared(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count(self.FLASH_TEXT), 1)
+        self.assertEqual(src.count(self.FLASH_A11Y), 1)
+        self.assertNotIn('Text("已保存至本机")', src)
+        self.assertIn("@State private var flashCleared = false", src)
+
+    def test_clear_success_flashes_cleared(self) -> None:
+        branch = self._clear_branch()
+        self.assertIn("guard listenNotes.clear(episodeId: episodeId) else {", branch)
+        self.assertIn("flashSaved(cleared: true)", branch)
+        # 清除成功分支不再调用默认（保存）闪示
+        self.assertNotRegex(branch, r"flashSaved\(\)")
+
+    def test_save_paths_still_flash_saved(self) -> None:
+        src = self._src()
+        self.assertIn("private func flashSaved(cleared: Bool = false) {", src)
+        self.assertIn("        flashCleared = cleared\n", src)
+        # 全部调用：清除 1 处 cleared: true；保存 2 处默认
+        self.assertEqual(len(re.findall(r"flashSaved\(cleared: true\)", src)), 1)
+        self.assertEqual(len(re.findall(r"flashSaved\(\)", src)), 2)
+
+    def test_clear_logic_and_flash_duration_unchanged(self) -> None:
+        branch = self._clear_branch()
+        self.assertIn("commitTask?.cancel()", branch)
+        self.assertIn('UIEventLog.note("listen_note_clear", episodeId: episodeId)', branch)
+        src = self._src()
+        self.assertIn('            Text("仅本机删除这期听后感。")', src)
+        self.assertIn("try? await Task.sleep(nanoseconds: 1_400_000_000)", src)
