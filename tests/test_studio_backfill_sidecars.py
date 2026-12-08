@@ -765,3 +765,95 @@ def test_c37_backfill_rebinds_point_listen_when_extract_packet_id_changes_withou
     assert staged['packet_id'] != old_pid
     assert staged['packet_id'] in set(new_pids.values())
     assert [row.get('viewpoint_text') for row in staged['viewpoints']] == zh_texts
+
+
+def _c39_remove_library_point_listen(library: Path, ep_id: str) -> Path:
+    """Move the episode to a new CAS object that truly has no point-listen.json."""
+    import shutil
+    import tempfile
+
+    cur = _c22_current(library, ep_id)
+    listing = library / 'library.json'
+    data = json.loads(listing.read_text(encoding='utf-8'))
+    row = next(r for r in data['episodes'] if r.get('id') == ep_id)
+    old_rev = row['media_revision']
+    with tempfile.TemporaryDirectory(prefix='.c39-nopl-', dir=library) as tmp:
+        stage = Path(tmp)
+        for entry in cur.iterdir():
+            if entry.name == 'point-listen.json':
+                continue
+            shutil.copy2(entry, stage / entry.name)
+        files = {entry.name: original_pending.file_digest(entry) for entry in sorted(stage.iterdir())}
+        new_sha = original_pending.digest(original_pending.json_bytes(files))
+        final = library / 'objects' / new_sha
+        if final.exists():
+            raise AssertionError(f'unexpected existing object {new_sha}')
+        stage.rename(final)
+        stage.mkdir()
+    row['media_revision'] = {
+        **old_rev,
+        'sha256': new_sha,
+        'path': f'objects/{new_sha}',
+        'previous_path': old_rev.get('path') or '',
+        'files': files,
+    }
+    _write_json(listing, data)
+    assert not (final / 'point-listen.json').exists()
+    return final
+
+
+def test_c39_backfill_skips_english_point_listen_when_library_has_none(tmp_path, monkeypatch):
+    """第三十九关：库里无点段时，补绑纯英文点段不得写入。"""
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c25_published_library_with_rich_pl(tmp_path)
+    cur0 = _c39_remove_library_point_listen(library, ep_id)
+    assert not (cur0 / 'point-listen.json').exists()
+    zh_claim = json.loads((cur0 / 'extract.json').read_text(encoding='utf-8'))['claims'][0]['text']
+    assert any('\u4e00' <= ch <= '\u9fff' for ch in zh_claim)
+
+    incoming = json.loads(published['point-listen.json'])
+    for row in incoming['viewpoints']:
+        row['viewpoint_text'] = 'English viewpoint text long enough for the point listen row'
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={
+            ep_id: {
+                'point-listen.json': (json.dumps(incoming, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+            }
+        },
+    )
+    cur = _c22_current(library, ep_id)
+    assert not (cur / 'point-listen.json').exists()
+    assert json.loads((cur / 'extract.json').read_text(encoding='utf-8'))['claims'][0]['text'] == zh_claim
+
+
+def test_c40_backfill_restores_chinese_extract_body_when_no_point_listen(tmp_path, monkeypatch):
+    """第四十关：无中文点段主路径时，补绑不得把 extract 正文整份换成纯英文。"""
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c25_published_library_with_rich_pl(tmp_path)
+    cur0 = _c39_remove_library_point_listen(library, ep_id)
+    zh_claim = json.loads(published['extract.json'])['claims'][0]['text']
+    zh_method = json.loads(published['extract.json'])['methods'][0]['title']
+    assert any('\u4e00' <= ch <= '\u9fff' for ch in zh_claim)
+
+    targets = {}
+    for name in ('extract.json', 'extract.live.json'):
+        pkt = json.loads(published[name])
+        for claim in pkt.get('claims') or []:
+            claim['text'] = 'English claim text about the topic that is long enough to be comparable'
+        for method in pkt.get('methods') or []:
+            method['title'] = 'English method title long enough to compare'
+            method['steps'] = ['English step content that is long enough to compare here']
+        targets[name] = (json.dumps(pkt, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: targets},
+    )
+    cur = _c22_current(library, ep_id)
+    after = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert after['claims'][0]['text'] == zh_claim
+    assert after['methods'][0]['title'] == zh_method
+    assert not (cur / 'point-listen.json').exists()

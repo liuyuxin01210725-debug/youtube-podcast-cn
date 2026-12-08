@@ -61,6 +61,9 @@ from studio_sidecars import (
     transcript_loses_published_chinese,
     restore_published_summary_line,
     restore_published_point_listen_chinese,
+    restore_published_extract_body_chinese,
+    published_has_chinese_point_listen,
+    should_skip_english_point_listen_when_absent,
     rebind_point_listen_to_ready_deep,
 )
 from studio_speakers import validate_speaker_voices
@@ -1636,6 +1639,62 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                     staged_ext.unlink(missing_ok=True)
                     original_pending.write_bytes(staged_ext, restored)
 
+        # 第四十关：无中文点段主路径时，同音频再发布不得把 extract 正文整份换成纯英文。
+        # 有中文 point-listen 时不触发（用户仍看点段中文，见第三十六关结论）。
+        if existing and not first_publish and not audio_changed:
+            published_pl_for_body = None
+            if (current / POINT_LISTEN_FILE).is_file() and not (current / POINT_LISTEN_FILE).is_symlink():
+                try:
+                    published_pl_for_body = decode_json_strict(
+                        original_pending.read_bytes(current / POINT_LISTEN_FILE),
+                    )
+                except SidecarError:
+                    published_pl_for_body = None
+            elif same_audio_legacy and (same_audio_legacy / POINT_LISTEN_FILE).is_file() \
+                    and not (same_audio_legacy / POINT_LISTEN_FILE).is_symlink():
+                try:
+                    published_pl_for_body = decode_json_strict(
+                        original_pending.read_bytes(same_audio_legacy / POINT_LISTEN_FILE),
+                    )
+                except SidecarError:
+                    published_pl_for_body = None
+            if not published_has_chinese_point_listen(
+                published_pl_for_body if isinstance(published_pl_for_body, dict) else None,
+            ):
+                for ext_name in EXTRACT_FILES:
+                    staged_ext = stage / ext_name
+                    if not (staged_ext.is_file() and not staged_ext.is_symlink()):
+                        continue
+                    published_ext = _published_extract_source(current, same_audio_legacy, ext_name)
+                    if published_ext is None:
+                        continue
+                    try:
+                        restored_body = restore_published_extract_body_chinese(
+                            original_pending.read_bytes(staged_ext),
+                            original_pending.read_bytes(published_ext),
+                        )
+                    except OSError:
+                        restored_body = None
+                    if restored_body is not None:
+                        staged_ext.unlink(missing_ok=True)
+                        original_pending.write_bytes(staged_ext, restored_body)
+                # 正文恢复后刷新 stage 包列表，供后续自动生成点段使用中文正文。
+                refreshed_packets: list[dict] = []
+                for ext_name in EXTRACT_FILES:
+                    staged_ext = stage / ext_name
+                    if not (staged_ext.is_file() and not staged_ext.is_symlink()):
+                        continue
+                    try:
+                        refreshed_packets.append(
+                            validate_extract_packet(
+                                original_pending.read_bytes(staged_ext), episode_id=job_id,
+                            )['packet']
+                        )
+                    except SidecarError:
+                        continue
+                if refreshed_packets:
+                    stage_extract_packets = refreshed_packets
+
         # Stage / validate / strip point-listen.json.
         pl_built_this_publish = False
         job_pl = job / POINT_LISTEN_FILE
@@ -1681,6 +1740,36 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                     )
                 except OSError:
                     restored_pl = None
+            skip_english_pl = False
+            if (
+                not keep_published_pl
+                and restored_pl is None
+                and published_pl_src is None
+                and existing and not first_publish and not audio_changed
+            ):
+                # 第三十九关：库里无点段，任务点段整份无中文，库里 extract 仍有中文正文 → 不写入纯英文点段。
+                try:
+                    incoming_pl_for_skip = decode_json_strict(job_pl_raw)
+                except SidecarError:
+                    incoming_pl_for_skip = None
+                published_extracts_for_skip: list[dict] = []
+                for ext_name in EXTRACT_FILES:
+                    published_ext = _published_extract_source(current, same_audio_legacy, ext_name)
+                    if published_ext is None:
+                        continue
+                    try:
+                        published_extracts_for_skip.append(
+                            validate_extract_packet(
+                                original_pending.read_bytes(published_ext), episode_id=job_id,
+                            )['packet']
+                        )
+                    except (SidecarError, OSError):
+                        continue
+                skip_english_pl = should_skip_english_point_listen_when_absent(
+                    incoming_pl_for_skip if isinstance(incoming_pl_for_skip, dict) else None,
+                    published_pl_present=False,
+                    published_extract_packets=published_extracts_for_skip,
+                )
             if keep_published_pl:
                 # 第二十五 / 三十二关：任务点段条数更少或等量但文案更短 → 保留库里那份。
                 original_pending.write_bytes(
@@ -1688,6 +1777,9 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                 )
             elif restored_pl is not None:
                 original_pending.write_bytes(stage / POINT_LISTEN_FILE, restored_pl)
+            elif skip_english_pl:
+                # 第三十九关：跳过写入；若 stage 仍无点段，下方可用中文 extract 自动生成。
+                pass
             else:
                 original_pending.write_bytes(stage / POINT_LISTEN_FILE, job_pl_raw)
         elif existing:
@@ -1726,8 +1818,11 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                             stage / POINT_LISTEN_FILE,
                             (json.dumps(rebound, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
                         )
-        if not (stage / POINT_LISTEN_FILE).exists() and job_deep_packets and tr_summary.get('timeline') == 'output.mp3.seconds':
-            for pkt in job_deep_packets:
+        packets_for_generated_pl = (
+            stage_extract_packets if (existing and stage_extract_packets) else job_deep_packets
+        )
+        if not (stage / POINT_LISTEN_FILE).exists() and packets_for_generated_pl and tr_summary.get('timeline') == 'output.mp3.seconds':
+            for pkt in packets_for_generated_pl:
                 generated_pl = build_point_listen_from_bound_segments(
                     episode_id=job_id,
                     audio_sha256=new_audio_sha,
