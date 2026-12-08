@@ -246,6 +246,19 @@ def should_retain_published_chinese_title(
     return True
 
 
+def should_retain_published_duration(published_duration: object, incoming_duration: object) -> bool:
+    """True when rebuild would clear a known duration with a missing disk duration.
+
+    第三十一关：重建资料库清单时，磁盘 episode.json 缺时长不得把目录里已有有效时长盖成空。
+    双方都有数值时照写磁盘（允许刷新）；目录本无有效时长则不保留。
+    """
+    if isinstance(published_duration, bool) or not isinstance(published_duration, (int, float)):
+        return False
+    if isinstance(incoming_duration, bool) or not isinstance(incoming_duration, (int, float)):
+        return True
+    return False
+
+
 def require_first_publish_chinese_title(title: object, *, allowed: bool = False) -> None:
     if not isinstance(title, str) or not title.strip() or looks_like_url_title(title):
         raise PublishError(FIRST_PUBLISH_URL_TITLE_ERROR if allowed else FIRST_PUBLISH_CHINESE_TITLE_ERROR)
@@ -735,6 +748,23 @@ def _episode_record(episode_dir: Path, previous: dict) -> dict | None:
     if isinstance(artwork, str) and artwork in ('cover.jpg', 'cover.png', 'cover.webp') and kind in ('provided', 'thumbnail', 'title', 'placeholder'):
         record['artwork'] = artwork
         record['artwork_kind'] = kind
+    # 第三十一关：重建清单合并磁盘 episode.json 时，不得用更薄展示字段盖掉目录已有更好字段。
+    # （有 media_revision 的集在 _rebuild_library_locked 里跳过本函数，不受影响。）
+    if should_retain_published_chinese_title(previous.get('title'), record.get('title')):
+        record['title'] = previous['title']
+    if should_retain_published_artwork(previous.get('artwork_kind'), record.get('artwork_kind')):
+        old_art = previous.get('artwork')
+        old_kind = previous.get('artwork_kind')
+        if (
+            isinstance(old_art, str)
+            and old_art in ('cover.jpg', 'cover.png', 'cover.webp')
+            and isinstance(old_kind, str)
+            and old_kind in ('provided', 'thumbnail', 'title', 'placeholder')
+        ):
+            record['artwork'] = old_art
+            record['artwork_kind'] = old_kind
+    if should_retain_published_duration(previous.get('duration_sec'), record.get('duration_sec')):
+        record['duration_sec'] = previous['duration_sec']
     # Keep catalog annotations when the episode file also supplies an extension.
     disk_fields = {'id', 'title', 'created_at', 'duration_sec', 'source_job_id', 'file',
                    'youtube_id', 'artwork', 'artwork_kind'}
