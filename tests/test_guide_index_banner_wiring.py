@@ -1585,3 +1585,48 @@ class CaptionsSearchHitUnplayableGateEightyFifth(unittest.TestCase):
         self.assertIn("LongPressGesture(minimumDuration: 0.45)", body)
         self.assertIn("onOpenNodeSheet(node, reading, true)", body)
         self.assertIn("onOpenLineSheet(index, line, reading)", body)
+
+
+class ListenPicksDisabledWhenUnplayableEightySixth(unittest.TestCase):
+    """第八十六关（交互）：「先听这几段」条目在不可播时置灰禁用。
+    旧：条目照常可点；`jumpToPick` → `performPolicySeek` 在不可播时可能直接 return（或先拒绝提示）；
+    卡片显示闸不含 isPlayableNow，下载中等态仍可能露出条目。
+    新：每条 `.disabled(不可用 || !isPlayableNow || errorText || !isCurrent)` + opacity 0.35。
+    撤掉按钮、卡片显示策略、jumpToPick 逻辑不变。"""
+
+    PLAYER = APP / "PlayerView.swift"
+
+    def _picks_card(self) -> str:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("    private func listenPicksCard(reading: PlayerReading) -> some View {")
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_pick_rows_disabled_when_unplayable(self) -> None:
+        body = self._picks_card()
+        self.assertIn("onJumpPick(pick, reading)", body)
+        self.assertIn(".disabled(", body)
+        self.assertIn("episode.unavailableReason != nil", body)
+        self.assertIn("!episode.isPlayableNow", body)
+        self.assertIn("player.errorText != nil", body)
+        self.assertIn("!player.isCurrent(episode)", body)
+        self.assertIn(".opacity(", body)
+
+    def test_dismiss_unchanged(self) -> None:
+        body = self._picks_card()
+        self.assertIn("Button(action: onDismissPicks)", body)
+        self.assertIn('Text("先听这几段")', body)
+        dismiss = body[body.index("Button(action: onDismissPicks)"): body.index('accessibilityIdentifier("player.picks.dismiss")')]
+        self.assertNotIn(".disabled(", dismiss)
+
+    def test_show_policy_unchanged(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        self.assertIn("isUnavailable: episode.unavailableReason != nil", src)
+        policy = (APP / "EpisodePresentationPolicy.swift").read_text(encoding="utf-8")
+        self.assertIn("guard !isUnavailable, !isPendingTranscript, !isDismissed else { return false }", policy)
+
+    def test_jump_to_pick_logic_unchanged(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("    private func jumpToPick(_ pick: ListenPick, in reading: PlayerReading) {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("guard canJumpPoint(pick.node, in: reading) else {", body)
+        self.assertIn("pickRefusalMessage = PointListening.changedFinalAudioCannotJumpHere", body)

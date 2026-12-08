@@ -1153,6 +1153,21 @@ private struct EpisodeCaptionsPane: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    // 第八十六关：不可播时 jumpToPick → performPolicySeek 可能空返 → 置灰禁用。
+                    .disabled(
+                        episode.unavailableReason != nil
+                            || !episode.isPlayableNow
+                            || player.errorText != nil
+                            || !player.isCurrent(episode)
+                    )
+                    .opacity(
+                        (
+                            episode.unavailableReason == nil
+                                && episode.isPlayableNow
+                                && player.errorText == nil
+                                && player.isCurrent(episode)
+                        ) ? 1 : 0.35
+                    )
                     .simultaneousGesture(
                         LongPressGesture(minimumDuration: 0.45).onEnded { _ in
                             onOpenNodeSheet(pick.node, reading, true)
