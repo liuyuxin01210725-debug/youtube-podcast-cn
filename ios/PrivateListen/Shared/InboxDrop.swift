@@ -15,7 +15,7 @@ struct InboxEntry: Identifiable, Hashable {
         case "failed": return "转换失败"
         case "duplicate": return "已经收过"
         case "published": return "已发布"
-        default: return "等待 Mac"
+        default: return "等待电脑"
         }
     }
 
