@@ -42,6 +42,7 @@ from studio_sidecars import (
     decode_json_strict,
     extract_packet_downgrades_showable_deep,
     point_listen_thins_published,
+    transcript_loses_published_chinese,
     normalize_transcript_hash,
     validate_extract_packet,
     validate_point_listen,
@@ -328,6 +329,21 @@ def apply_incremental_backfill(
                     if isinstance(tr_summary, dict)
                     else None
                 )
+                # 第三十三关：补绑的译稿显示行完全没有中文、而库里译稿含中文 → 保留库里那份译稿字节。
+                # 补绑不改音频（上方已核对音频 SHA），所以库里译稿仍绑定当前成片。
+                if wrote_transcript and isinstance(tr_summary, dict):
+                    old_tr_path = old_dir / TRANSCRIPT_FILE
+                    if old_tr_path.is_file() and not old_tr_path.is_symlink():
+                        try:
+                            old_tr_raw = original_pending.read_bytes(old_tr_path)
+                            old_tr_summary = validate_transcript_zh(old_tr_raw)
+                        except (SidecarError, OSError, OverflowError):
+                            old_tr_raw = old_tr_summary = None
+                        if old_tr_raw is not None and transcript_loses_published_chinese(old_tr_summary, tr_summary):
+                            (stage / TRANSCRIPT_FILE).unlink(missing_ok=True)
+                            original_pending.write_bytes(stage / TRANSCRIPT_FILE, old_tr_raw)
+                            tr_summary = old_tr_summary
+                            staged_transcript_hash = normalize_transcript_hash(tr_summary.get('transcript_hash'))
 
                 from studio_extract import preserve_extract_on_republish
 

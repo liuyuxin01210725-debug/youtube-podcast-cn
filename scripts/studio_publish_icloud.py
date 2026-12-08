@@ -58,6 +58,7 @@ from studio_sidecars import (
     validate_extract_packet,
     validate_point_listen,
     validate_transcript_zh,
+    transcript_loses_published_chinese,
 )
 from studio_speakers import validate_speaker_voices
 from temporary_audio import sha256_file
@@ -1525,6 +1526,24 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
             if first_publish:
                 raise PublishError(FIRST_PUBLISH_TIMING_ERROR) from error
             raise
+        # 第三十三关：同音频再发布时，库里译稿显示行含中文、任务译稿显示行完全没有中文
+        # → 保留库里那份译稿字节；其后的导读 preserve / 点段保留都按库里译稿哈希判断。
+        if (
+            not first_publish
+            and not audio_changed
+            and prior_transcript is not None
+            and prior_transcript.parent in (current, same_audio_legacy)
+        ):
+            try:
+                prior_tr_raw = original_pending.read_bytes(prior_transcript)
+                prior_tr_summary = validate_transcript_zh(prior_tr_raw)
+            except (SidecarError, OSError, OverflowError):
+                prior_tr_summary = None
+                prior_tr_raw = None
+            if prior_tr_raw is not None and transcript_loses_published_chinese(prior_tr_summary, tr_summary):
+                staged_transcript.unlink(missing_ok=True)
+                original_pending.write_bytes(staged_transcript, prior_tr_raw)
+                tr_summary = prior_tr_summary
         new_transcript_hash = tr_summary['transcript_hash']
 
         # Stage extract.json / extract.live.json and apply preserve/stale rules.

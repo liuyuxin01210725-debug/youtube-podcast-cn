@@ -1461,3 +1461,32 @@ def point_listen_thins_published(
         return False
     # Equal qualified count: 第三十二关比 viewpoint_text 总长。
     return _qualified_viewpoint_text_len(incoming_rows) < _qualified_viewpoint_text_len(published_rows)
+
+
+def transcript_lines_contain_cjk(transcript_summary: dict | None) -> bool:
+    """True when any displayed transcript line (zh, else text) contains a CJK character."""
+    if not isinstance(transcript_summary, dict):
+        return False
+    lines = transcript_summary.get('lines')
+    if not isinstance(lines, list):
+        return False
+    for line in lines:
+        text = line.get('display_text') if isinstance(line, dict) else None
+        if isinstance(text, str) and any('\u4e00' <= char <= '\u9fff' for char in text):
+            return True
+    return False
+
+
+def transcript_loses_published_chinese(
+    published_summary: dict | None,
+    incoming_summary: dict | None,
+) -> bool:
+    """True when a republish / backfill would replace a Chinese transcript with an all non-Chinese one.
+
+    第三十三关：库里已发布译稿的显示行含中文，而任务 / 补绑带来的译稿显示行完全没有中文
+    （例如 chinese/zh 被英文原文顶掉）→ 保留库里那份译稿。调用方只在同音频时使用。
+    任一侧无法解析 → False（交给既有校验）。
+    """
+    if not isinstance(published_summary, dict) or not isinstance(incoming_summary, dict):
+        return False
+    return transcript_lines_contain_cjk(published_summary) and not transcript_lines_contain_cjk(incoming_summary)

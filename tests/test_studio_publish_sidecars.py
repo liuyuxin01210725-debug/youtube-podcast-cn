@@ -1166,3 +1166,72 @@ def test_c30_helper_shorter_visible_text_is_downgrade():
     # 第二十七关邻居：条数更薄仍为降级。
     thinner_count = _rich_deep_packet('ep-h', th, methods=1)
     assert extract_packet_downgrades_showable_deep(rich, thinner_count) is True
+
+
+# ---------------------------------------------------------------------------
+# 第三十三关：同音频再发布时，任务译稿显示行完全没有中文，不得顶掉库里中文译稿。
+# ---------------------------------------------------------------------------
+
+
+def _rewrite_job_transcript_zh(job: Path, new_zh) -> None:
+    if (job / 'transcript_zh.json').is_file():
+        tr = json.loads((job / 'transcript_zh.json').read_text(encoding='utf-8'))
+        for i, seg in enumerate(tr['segments']):
+            seg['zh'] = new_zh(i, seg['zh'])
+        _write_json(job / 'transcript_zh.json', tr)
+    doc = json.loads((job / 'document.json').read_text(encoding='utf-8'))
+    j = 0
+    for seg in doc['segments']:
+        if seg.get('is_ad'):
+            continue
+        seg['chinese'] = new_zh(j, seg['chinese'])
+        j += 1
+    _write_json(job / 'document.json', doc)
+    ri = json.loads((job / 'render-identity.json').read_text(encoding='utf-8'))
+    ri['document_sha256'] = fingerprint(doc)
+    _write_json(job / 'render-identity.json', ri)
+    for name in ('extract.json', 'extract.live.json', 'point-listen.json'):
+        (job / name).unlink(missing_ok=True)
+
+
+def _zh_lines(folder: Path) -> list[str]:
+    tr = json.loads((folder / 'transcript_zh.json').read_text(encoding='utf-8'))
+    return [seg.get('zh') for seg in tr['segments']]
+
+
+def test_c33_revision_republish_keeps_chinese_transcript_when_job_all_english(tmp_path):
+    library, job, first_dir, _pl = _published_revision_with_rich_point_listen(tmp_path)
+    tr_bytes = (first_dir / 'transcript_zh.json').read_bytes()
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    extract_status = json.loads((first_dir / 'extract.json').read_text(encoding='utf-8'))['status']
+    assert extract_status == 'ready'
+
+    _rewrite_job_transcript_zh(job, lambda i, z: 'English only sentence here long')
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'transcript_zh.json').read_bytes() == tr_bytes
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+    assert json.loads((cur / 'extract.json').read_text(encoding='utf-8'))['status'] == 'ready'
+
+
+def test_c33_revision_republish_allows_chinese_retranslation(tmp_path):
+    library, job, first_dir, _pl = _published_revision_with_rich_point_listen(tmp_path)
+    _rewrite_job_transcript_zh(job, lambda i, z: z + '，重新翻译补充')
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert all(line.endswith('，重新翻译补充') for line in _zh_lines(cur))
+
+
+def test_c33_helper_chinese_to_all_english_is_loss():
+    from studio_sidecars import transcript_loses_published_chinese
+    zh = validate_transcript_zh(json.dumps({'segments': [{'id': 'a', 'zh': '中文译稿内容'}]}).encode())
+    en = validate_transcript_zh(json.dumps({'segments': [{'id': 'a', 'zh': 'English only'}]}).encode())
+    mixed = validate_transcript_zh(json.dumps({'segments': [
+        {'id': 'a', 'zh': '中文译稿内容'}, {'id': 'b', 'zh': 'English only'}]}).encode())
+    assert transcript_loses_published_chinese(zh, en) is True
+    assert transcript_loses_published_chinese(zh, zh) is False
+    assert transcript_loses_published_chinese(en, zh) is False
+    # 部分句变英文：任务仍有中文行 → 本关不拦（留给产品口径）
+    assert transcript_loses_published_chinese(zh, mixed) is False
+    assert transcript_loses_published_chinese(None, en) is False
