@@ -1,5 +1,7 @@
 import SwiftUI
 
+/// 第五十六关：字幕页「待核稿」区三句改人话（去掉「校验 / 绑定」）。只换字：读取、失败分类与重试逻辑不变。
+/// 旧字：「正在校验稿件与音频…」/「稿件与本集音频的绑定校验失败。」/「重新校验」。
 struct PendingTranscriptSection: View {
     let episodeID: String
     let audioURL: URL
@@ -16,14 +18,14 @@ struct PendingTranscriptSection: View {
                 .foregroundStyle(WarmPaperColor.inkPrimary)
             switch result {
             case nil:
-                Text("正在校验稿件与音频…")
+                Text("正在读取待核稿…")
                     .font(.system(size: 14))
                     .foregroundStyle(WarmPaperColor.inkSecondary)
             case .failure(let reason):
-                Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "稿件与本集音频的绑定校验失败。")
+                Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "待核稿与本集音频对不上，暂时无法显示。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                Button("重新校验") { attempt += 1 }
+                Button("重新读取") { attempt += 1 }
                     .font(.subheadline)
             case .success(let transcript):
                 Text("\(transcript.segments.count) 段 · \(range(transcript.start, transcript.end))")
