@@ -179,7 +179,7 @@ enum ListenNoteDownstream {
                 score += 12
             }
             guard score >= 10, !matched.isEmpty else { continue }
-            let rationale = "听后感提到「\(matched.prefix(3).joined(separator: "、"))」；库内本集标题/透镜/嘉宾有重合"
+            let rationale = "听后感提到「\(matched.prefix(3).joined(separator: "、"))」；和这期的标题、主题或嘉宾有重合"
             let hit = LibraryHit(
                 episodeId: ep.id,
                 title: ep.title,
