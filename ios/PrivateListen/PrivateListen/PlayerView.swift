@@ -314,6 +314,11 @@ struct PlayerView: View {
             EpisodeSentenceSheetView(
                 target: target,
                 canWriteListenNote: !listenNotes.isReadOnly,
+                canPlayFromHere: episode.unavailableReason == nil
+                    && episode.isPlayableNow
+                    && player.errorText == nil
+                    && player.isCurrent(episode),
+                playFromHereBlockedReason: episode.unavailableReason?.rawValue ?? player.errorText,
                 onPlayFromHere: { _ in
                     if let node = sentenceSheetSourceNode {
                         guard let reading, reading.nodes.contains(node),
