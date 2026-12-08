@@ -1300,10 +1300,14 @@ private struct EpisodeCaptionsPane: View {
                     .font(.system(size: 15.5, weight: .medium))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .multilineTextAlignment(.center)
-                Text("音频可以正常收听，随时点右上角记一句听后感")
-                    .font(.system(size: 13))
-                    .foregroundStyle(WarmPaperColor.inkTertiary)
-                    .multilineTextAlignment(.center)
+                // 第七十二关：上方播放器错误区在显示（本集不可用 / iCloud 下载中 / 音频打不开等）时，
+                // 不再说「音频可以正常收听」，避免同屏矛盾。句子本身不变；正常可播、只是没有字幕的集照旧显示。
+                if episode.unavailableReason == nil && player.errorText == nil {
+                    Text("音频可以正常收听，随时点右上角记一句听后感")
+                        .font(.system(size: 13))
+                        .foregroundStyle(WarmPaperColor.inkTertiary)
+                        .multilineTextAlignment(.center)
+                }
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 44)
