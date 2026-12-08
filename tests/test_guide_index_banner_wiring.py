@@ -1389,3 +1389,53 @@ class MiniPlayerTransportDisabledEightieth(unittest.TestCase):
         start = model.index("    func resume() {")
         body = model[start:model.index("\n    }\n", start)]
         self.assertIn("guard errorText == nil, let item = player.currentItem else { return }", body)
+
+
+class SentencePlayFromHereDisabledEightyFirst(unittest.TestCase):
+    """第八十一关（交互 · 第七十六关同款）：句级底栏「从这里播放」在不可播时置灰禁用。
+    旧：按钮照常可点；关闭底栏后 `onPlayFromHere` → `performPolicySeek` / `canSeekLines` 在不可用、
+    音频未落地、播放器错误时直接 return → 点了无反应（t136u 按合理默认置灰/禁用）。
+    新：`EpisodeSentenceSheetView` 加 `canPlayFromHere` / `playFromHereBlockedReason`；播放页传入
+    `unavailableReason == nil && isPlayableNow && errorText == nil && isCurrent`；按钮禁用并置灰；
+    无障碍禁用时读既有不可用原因 / errorText。播放逻辑、其它动作（留一句 / 复制）不变。"""
+
+    SHEET = APP / "EpisodeSentenceSheetView.swift"
+    PLAYER = APP / "PlayerView.swift"
+
+    def test_sheet_disables_play_from_here_when_unplayable(self) -> None:
+        src = self.SHEET.read_text(encoding="utf-8")
+        self.assertIn("var canPlayFromHere: Bool = true", src)
+        self.assertIn("var playFromHereBlockedReason: String? = nil", src)
+        row = src[src.index("        case .playFromHere:"): src.index("        case .copy:")]
+        self.assertIn(".disabled(!canPlayFromHere)", row)
+        self.assertIn(".opacity(canPlayFromHere ? 1 : 0.35)", row)
+        self.assertIn('Label("从这里播放", systemImage: "play.fill")', row)
+
+    def test_player_passes_playability_gate(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        call = re.search(
+            r"EpisodeSentenceSheetView\(\s*"
+            r"target: target,\s*"
+            r"canWriteListenNote: !listenNotes\.isReadOnly,\s*"
+            r"canPlayFromHere: episode\.unavailableReason == nil\s*"
+            r"&& episode\.isPlayableNow\s*"
+            r"&& player\.errorText == nil\s*"
+            r"&& player\.isCurrent\(episode\),\s*"
+            r"playFromHereBlockedReason: episode\.unavailableReason\?\.rawValue \?\? player\.errorText,\s*"
+            r"onPlayFromHere:",
+            src,
+        )
+        self.assertIsNotNone(call, "播放页应按不可播闸传入 canPlayFromHere")
+
+    def test_seek_guard_still_present(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("    private func performPolicySeek(")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("        guard episode.unavailableReason == nil,", body)
+        self.assertIn("              episode.isPlayableNow,", body)
+
+    def test_other_actions_not_gated(self) -> None:
+        src = self.SHEET.read_text(encoding="utf-8")
+        note = src[src.index("        case .note:"): src.index("        case .playFromHere:")]
+        self.assertNotIn(".disabled(", note)
+        self.assertIn('Label("对这句留一句", systemImage: "square.and.pencil")', note)

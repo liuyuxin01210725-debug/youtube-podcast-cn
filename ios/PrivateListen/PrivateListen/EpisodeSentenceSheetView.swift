@@ -6,6 +6,10 @@ import UIKit
 struct EpisodeSentenceSheetView: View {
     let target: EpisodeSentenceTarget
     let canWriteListenNote: Bool
+    /// 第八十一关：不可播时禁用「从这里播放」（与 performPolicySeek 闸对齐）。
+    var canPlayFromHere: Bool = true
+    /// 禁用时无障碍读既有不可用原因 / errorText（不新造指路）。
+    var playFromHereBlockedReason: String? = nil
     let onPlayFromHere: (Double) -> Void
     let onStartNote: (EpisodeSentenceTarget) -> Void
     let onClose: () -> Void
@@ -106,6 +110,14 @@ struct EpisodeSentenceSheetView: View {
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(WarmPaperColor.cardBorder, lineWidth: 0.75))
                 }
                 .buttonStyle(.plain)
+                // 第八十一关：performPolicySeek / canSeekLines 在不可播时直接 return → 置灰禁用；播放逻辑不变。
+                .disabled(!canPlayFromHere)
+                .opacity(canPlayFromHere ? 1 : 0.35)
+                .accessibilityLabel(
+                    canPlayFromHere
+                        ? "从这里播放"
+                        : (playFromHereBlockedReason ?? "从这里播放")
+                )
                 .accessibilityIdentifier("player.sentence.action.playFromHere")
             }
 
