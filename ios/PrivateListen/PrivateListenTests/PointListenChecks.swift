@@ -50,7 +50,7 @@ struct PointListenChecks {
         }
         precondition(currentRefusal() == nil)
         try FileManager.default.removeItem(at: root.appendingPathComponent("transcript_zh.json"))
-        precondition(currentRefusal() == "暂无可核对的成片译稿句轴")
+        precondition(currentRefusal() == "本集暂不支持跳听")
         print("ok  0.5s node allowed with a verified sentence; missing JSON denied despite known body hash")
 
         // Production packets carry full SHA-256; navigation uses its 16-hex fingerprint.

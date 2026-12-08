@@ -108,5 +108,54 @@ class GuideIndexBannerWiring(unittest.TestCase):
         self.assertTrue(all(not isinstance(v.get("index_include"), str) for v in good["viewpoints"]))
 
 
+OLD_TECHNICAL_LABELS = [
+    "提炼尚未就绪或已过期", "索引不属于当前提炼包", "索引译稿版本已过期", "索引不是中文成片秒轴",
+    "索引条目标识无效", "成片音频绑定未通过", "成片时长尚未核实", "本条暂无成片起点", "本条起点无效",
+    "本条起点超出成片", "本条时间范围无效", "本条终点超出成片", "暂无可核对的成片译稿句轴",
+    "本条未绑定成片译稿句子",
+]
+
+
+def refusal_body(src: str) -> str:
+    start = src.index("    static func refusal(\n")
+    end = src.index("    private static func isHex(", start)
+    return src[start:end]
+
+
+class GuideRowLabelPlainWordsFiftieth(unittest.TestCase):
+    """第五十关：导读页条目小标签其余 refusal 分支按「整集 / 单条」两套人话口径。"""
+
+    def test_constants(self) -> None:
+        src = POINT_LISTENING.read_text(encoding="utf-8")
+        self.assertIn('static let episodeNotJumpableLabel = "本集暂不支持跳听"', src)
+        self.assertIn('static let rowNotJumpableLabel = "本条暂不支持跳听"', src)
+
+    def test_refusal_returns_only_plain_labels(self) -> None:
+        body = refusal_body(POINT_LISTENING.read_text(encoding="utf-8"))
+        returned = re.findall(r"return ([A-Za-z]+|\"[^\"]*\")", body)
+        # 只允许 nil、四十九的「尚无可用点段索引」、第五十的整集 / 单条两句。
+        allowed = {"nil", "noReadablePointsLabel", "episodeNotJumpableLabel", "rowNotJumpableLabel"}
+        self.assertTrue(returned, "refusal 没有 return？")
+        self.assertEqual(set(returned) - allowed, set(), f"refusal 仍返回其它字符串: {returned}")
+        # 分支数不变（只换字，不增删判定）。
+        self.assertEqual(body.count("guard "), 16)
+
+    def test_old_technical_labels_gone_from_app_sources(self) -> None:
+        # 只看 App 源码；测试文件里保留旧词是为了断言它们不再出现。
+        ios = APP
+        hits = []
+        for p in ios.rglob("*.swift"):
+            text = p.read_text(encoding="utf-8")
+            for w in OLD_TECHNICAL_LABELS:
+                if f'"{w}"' in text:
+                    hits.append((str(p.relative_to(REPO_ROOT)), w))
+        self.assertEqual(hits, [], f"旧技术口吻小标签仍被引用: {hits}")
+
+    def test_display_site_unchanged(self) -> None:
+        # 小标签仍只在导读页条目上方由 refusal 决定（四十九已核）；本关不动显示位置。
+        src = DETAIL.read_text(encoding="utf-8")
+        self.assertIn("let reason = refusal(row)", src)
+
+
 if __name__ == "__main__":
     unittest.main()

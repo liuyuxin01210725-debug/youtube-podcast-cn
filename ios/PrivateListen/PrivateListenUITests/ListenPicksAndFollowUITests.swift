@@ -21,7 +21,7 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         XCTAssertTrue(a.isEnabled, "A must still be actionable from the old guide snapshot")
         a.tap()
         XCTAssertTrue(app.staticTexts["成片已变化或无法定位，请重新打开本集核对。"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["本条未绑定成片译稿句子"].exists)
+        XCTAssertTrue(app.staticTexts["本条暂不支持跳听"].exists)
         XCTAssertEqual(count.label, "0")
         XCTAssertFalse(a.isEnabled)
         XCTAssertTrue(b.isEnabled)

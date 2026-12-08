@@ -119,17 +119,106 @@ struct GuideIndexBannerChecks {
               PointListening.noReadablePointsLabel == label
                 && !(absentLabels + unreadableLabels).contains("尚无成片绑定索引"))
 
-        // 提炼包未就绪时，refusal 先返回「提炼尚未就绪或已过期」（不是本关要改的口径）。
+        // 提炼包未就绪时，refusal 先于 index 判断；第五十关起该分支小标签为「本集暂不支持跳听」。
         if var stale = loadPacket(root.appendingPathComponent("absent")) {
             stale.status = .stale
             let rows = PointListening.rows(packet: stale, index: nil)
-            check("absent + 提炼包 stale → 小标签仍为「提炼尚未就绪或已过期」",
+            check("absent + 提炼包 stale → 小标签为「本集暂不支持跳听」（第五十关）",
                   !rows.isEmpty && rows.allSatisfy {
                       PointListening.refusal(row: $0, index: nil, packet: stale, episodeID: stale.workId,
-                                             audioHash: nil, duration: 0, seekableLines: []) == "提炼尚未就绪或已过期"
+                                             audioHash: nil, duration: 0, seekableLines: []) == "本集暂不支持跳听"
                   })
         } else {
             check("absent 导读包可解码", false)
+        }
+
+        // 第五十关：导读页条目小标签其余 refusal 分支按「整集 / 单条」两套人话口径。
+        // 用 readable 夹具（点段 + 导读包一致）+ 与点段句轴对齐的可 seek 译稿句，逐个分支改坏一个条件。
+        do {
+            let dir = root.appendingPathComponent("readable")
+            let packet0 = loadPacket(dir)!
+            let (_, index0) = GuideIndexBanner.readIndex(at: dir.appendingPathComponent(PointListening.indexFileName))
+            let index0u = index0!
+            let rows0 = PointListening.rows(packet: packet0, index: index0u)
+            let lines: [PlayerReading.Line] = index0u.viewpoints.compactMap { vp in
+                guard let span = vp.span, let a = vp.tStart, let b = vp.tEnd else { return nil }
+                return PlayerReading.Line(id: vp.id, displayText: span, originalText: nil, start: a, end: b, isSeekable: true)
+            }
+            let audio = index0u.audioSHA256
+            let dur = 90.0
+            func label(_ row: ListenViewpoint, index: PointListenIndex? = nil, useNilIndex: Bool = false,
+                       packet: ExtractionPacket? = nil, audioHash: String? = nil, duration: Double? = nil,
+                       seekable: [PlayerReading.Line]? = nil, current: String? = nil) -> String? {
+                PointListening.refusal(row: row, index: useNilIndex ? nil : (index ?? index0u),
+                                       packet: packet ?? packet0, episodeID: packet0.workId,
+                                       audioHash: audioHash ?? audio, duration: duration ?? dur,
+                                       seekableLines: seekable ?? lines, currentTranscriptHash: current)
+            }
+            let ep = PointListening.episodeNotJumpableLabel
+            let one = PointListening.rowNotJumpableLabel
+            let r0 = rows0[0]
+            check("第五十关 对照：readable + 对齐句轴 + 成片哈希 → 首条可跳（小标签为 ▶ 时间）", label(r0) == nil)
+            check("第五十关 对照：readable 所有条目可跳", rows0.allSatisfy { label($0) == nil })
+
+            // 整集类
+            var stale = packet0; stale.status = .stale
+            check("第五十关 1 提炼包 stale → 整集「\(ep)」", label(r0, packet: stale) == ep)
+            check("第五十关 2 index == nil → 仍「尚无可用点段索引」（四十九，不变）",
+                  label(r0, useNilIndex: true) == "尚无可用点段索引")
+            var otherPacket = index0u; otherPacket.packetId = "some-other-packet"
+            check("第五十关 3 点段不属于当前提炼包 → 整集「\(ep)」", label(r0, index: otherPacket) == ep)
+            var oldHash = index0u; oldHash.transcriptHash = "0000000000000000"
+            check("第五十关 4 点段译稿版本 ≠ 提炼包 → 整集「\(ep)」", label(r0, index: oldHash) == ep)
+            check("第五十关 4b 点段译稿版本 ≠ 当前译稿 → 整集「\(ep)」",
+                  label(r0, current: "1111111111111111") == ep)
+            var axis = index0u; axis.timeline = "source.seconds"
+            check("第五十关 5 点段不是中文成片秒轴 → 整集「\(ep)」", label(r0, index: axis) == ep)
+            var dup = index0u; dup.viewpoints[1].id = dup.viewpoints[0].id
+            check("第五十关 6 点段条目标识重复 → 整集「\(ep)」", label(r0, index: dup) == ep)
+            check("第五十关 7 成片音频哈希不同 → 整集「\(ep)」",
+                  label(r0, audioHash: String(repeating: "a", count: 64)) == ep)
+            check("第五十关 8 成片时长无效 → 整集「\(ep)」", label(r0, duration: 0) == ep)
+            check("第五十关 12 无可 seek 译稿句 → 整集「\(ep)」", label(r0, seekable: []) == ep)
+
+            // 单条类：同一集其它条目仍可跳
+            var noStart = index0u
+            let i0 = noStart.viewpoints.firstIndex(of: r0)!
+            noStart.viewpoints[i0].tStart = nil
+            let noStartRow = noStart.viewpoints[i0]
+            check("第五十关 9 本条无起点 → 单条「\(one)」", label(noStartRow, index: noStart) == one)
+            var badStart = index0u; badStart.viewpoints[i0].tStart = -1
+            check("第五十关 10a 本条起点无效 → 单条「\(one)」",
+                  label(badStart.viewpoints[i0], index: badStart) == one)
+            check("第五十关 10b 本条起点超出成片 → 单条「\(one)」", label(r0, duration: 1) == one)
+            var badRange = index0u; badRange.viewpoints[i0].tEnd = badRange.viewpoints[i0].tStart
+            check("第五十关 11a 本条时间范围无效 → 单条「\(one)」",
+                  label(badRange.viewpoints[i0], index: badRange) == one)
+            var endOver = index0u; endOver.viewpoints[i0].tEnd = 200
+            check("第五十关 11b 本条终点超出成片 → 单条「\(one)」",
+                  label(endOver.viewpoints[i0], index: endOver) == one)
+            // 首条对应的译稿句整体后移 5 秒（同 id 行）；PlayerReading.Line 起止为 fileprivate，故重建。
+            let movedLines: [PlayerReading.Line] = index0u.viewpoints.compactMap { vp in
+                guard let span = vp.span, let a = vp.tStart, let b = vp.tEnd else { return nil }
+                let shift = vp.id == r0.id ? 5.0 : 0.0
+                return PlayerReading.Line(id: vp.id, displayText: span, originalText: nil,
+                                          start: a + shift, end: b + shift, isSeekable: true)
+            }
+            check("第五十关 13 本条对不上成片译稿句（句子被挪走）→ 单条「\(one)」",
+                  label(r0, seekable: movedLines) == one)
+            check("第五十关 13 同集其它条目仍可跳",
+                  rows0.dropFirst().allSatisfy { label($0, seekable: movedLines) == nil })
+
+            // 旧技术口吻不再由 refusal 返回
+            let oldWords = ["提炼尚未就绪或已过期", "索引不属于当前提炼包", "索引译稿版本已过期",
+                            "索引不是中文成片秒轴", "索引条目标识无效", "成片音频绑定未通过",
+                            "成片时长尚未核实", "本条暂无成片起点", "本条起点无效", "本条起点超出成片",
+                            "本条时间范围无效", "本条终点超出成片", "暂无可核对的成片译稿句轴",
+                            "本条未绑定成片译稿句子"]
+            check("第五十关 新小标签是人话：不含 索引/绑定/提炼包/秒轴/句轴/校验",
+                  [ep, one].allSatisfy { t in
+                      ["索引", "绑定", "提炼包", "秒轴", "句轴", "校验"].allSatisfy { !t.contains($0) } })
+            check("第五十关 新小标签 = 「本集暂不支持跳听」/「本条暂不支持跳听」",
+                  ep == "本集暂不支持跳听" && one == "本条暂不支持跳听" && !oldWords.contains(ep))
         }
 
         if failures.isEmpty {

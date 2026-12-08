@@ -141,44 +141,51 @@ enum PointListening {
         rows.filter { refusal($0) == nil }.count
     }
 
+    /// 第五十关：导读页每条目前的小标签，其余 refusal 分支按「整集 / 单条」两套口径归并为人话
+    /// （Neon post49 裁定）。只换字：分支顺序、返回 nil（可跳）与非 nil（不可跳）的判定一律不变。
+    /// 整集类：提炼包 / 点段 / 成片 / 译稿层面的原因，同一集所有条目都会显示同一句。
+    static let episodeNotJumpableLabel = "本集暂不支持跳听"
+    /// 单条类：只有这一条自己没有可用起点 / 时间范围 / 对不上成片译稿句。
+    static let rowNotJumpableLabel = "本条暂不支持跳听"
+
     static func refusal(
         row: ListenViewpoint, index: PointListenIndex?, packet: ExtractionPacket,
         episodeID: String, audioHash: String?, duration: Double,
         seekableLines: [PlayerReading.Line], currentTranscriptHash: String? = nil
     ) -> String? {
         guard packet.status == .ready, packet.mode != .light,
-              !ExtractDisplay.isPlaceholderDeep(packet) else { return "提炼尚未就绪或已过期" }
+              !ExtractDisplay.isPlaceholderDeep(packet) else { return episodeNotJumpableLabel }
         guard let index else { return noReadablePointsLabel }
         guard index.workId == episodeID, packet.workId == episodeID,
-              !index.packetId.isEmpty, index.packetId == packet.packetId else { return "索引不属于当前提炼包" }
+              !index.packetId.isEmpty, index.packetId == packet.packetId else { return episodeNotJumpableLabel }
         guard let fingerprint = TranscriptFingerprint.normalized(index.transcriptHash),
-              fingerprint == TranscriptFingerprint.normalized(packet.transcriptHash) else { return "索引译稿版本已过期" }
+              fingerprint == TranscriptFingerprint.normalized(packet.transcriptHash) else { return episodeNotJumpableLabel }
         if let currentTranscriptHash, fingerprint != TranscriptFingerprint.normalized(currentTranscriptHash) {
-            return "索引译稿版本已过期"
+            return episodeNotJumpableLabel
         }
-        guard index.timeline == "output.mp3.seconds" else { return "索引不是中文成片秒轴" }
+        guard index.timeline == "output.mp3.seconds" else { return episodeNotJumpableLabel }
         guard Set(index.viewpoints.map(\.id)).count == index.viewpoints.count,
-              index.viewpoints.allSatisfy({ !$0.id.isEmpty }) else { return "索引条目标识无效" }
+              index.viewpoints.allSatisfy({ !$0.id.isEmpty }) else { return episodeNotJumpableLabel }
         guard isHex(index.audioSHA256, count: 64), let audioHash,
-              index.audioSHA256 == audioHash else { return "成片音频绑定未通过" }
-        guard duration.isFinite, duration > 0 else { return "成片时长尚未核实" }
+              index.audioSHA256 == audioHash else { return episodeNotJumpableLabel }
+        guard duration.isFinite, duration > 0 else { return episodeNotJumpableLabel }
         guard row.indexInclude != false, index.viewpoints.contains(row),
-              let start = row.tStart else { return "本条暂无成片起点" }
-        guard start.isFinite, start >= 0 else { return "本条起点无效" }
-        guard start < duration else { return "本条起点超出成片" }
+              let start = row.tStart else { return rowNotJumpableLabel }
+        guard start.isFinite, start >= 0 else { return rowNotJumpableLabel }
+        guard start < duration else { return rowNotJumpableLabel }
         if let end = row.tEnd {
-            guard end.isFinite, end > start else { return "本条时间范围无效" }
-            guard end <= duration else { return "本条终点超出成片" }
+            guard end.isFinite, end > start else { return rowNotJumpableLabel }
+            guard end <= duration else { return rowNotJumpableLabel }
         }
-        guard seekableLines.contains(where: \.isSeekable) else { return "暂无可核对的成片译稿句轴" }
+        guard seekableLines.contains(where: \.isSeekable) else { return episodeNotJumpableLabel }
         guard let end = row.tEnd, let span = row.span,
               let window = PlayerReading.pointListenWindow(start: start, end: end) else {
-            return "本条未绑定成片译稿句子"
+            return rowNotJumpableLabel
         }
         let needle = Data(TranscriptFingerprint.removingPythonWhitespace(span).utf8)
         guard !needle.isEmpty, seekableLines.contains(where: {
             $0.matchesPointListen(needle: needle, start: window.start, end: window.end)
-        }) else { return "本条未绑定成片译稿句子" }
+        }) else { return rowNotJumpableLabel }
         return nil
     }
 
