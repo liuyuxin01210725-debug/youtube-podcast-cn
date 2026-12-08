@@ -44,7 +44,7 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         let status = app.staticTexts["player.contentStatus"]
         XCTAssertTrue(status.waitForExistence(timeout: 15))
         XCTAssertEqual(status.label, "中文成片")
-        XCTAssertTrue(app.staticTexts["player.contentStatus.review"].label.contains("未人审"))
+        XCTAssertTrue(app.staticTexts["player.contentStatus.review"].label.contains("尚未人工核对"))
 
         // 第一期仅露出字幕与导读，不露出精读与问答
         XCTAssertTrue(app.buttons["player.tabs.captions"].exists)
@@ -220,7 +220,7 @@ final class ListenPicksAndFollowUITests: XCTestCase {
 
         let pendingStatus = app.staticTexts["player.contentStatus"]
         XCTAssertTrue(pendingStatus.waitForExistence(timeout: 15))
-        XCTAssertEqual(pendingStatus.label, "待核听样")
+        XCTAssertEqual(pendingStatus.label, "试听稿")
         XCTAssertTrue(app.staticTexts["player.pendingTranscript.label"].exists)
         XCTAssertFalse(app.buttons["player.picks.dismiss"].exists)
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "player.picks.item.")).firstMatch.exists)
@@ -231,8 +231,8 @@ final class ListenPicksAndFollowUITests: XCTestCase {
 
         let unverifiedStatus = app.staticTexts["player.contentStatus"]
         XCTAssertTrue(unverifiedStatus.waitForExistence(timeout: 15))
-        XCTAssertEqual(unverifiedStatus.label, "来源待核")
-        XCTAssertTrue(app.staticTexts["player.contentStatus.review"].label.contains("未人审"))
+        XCTAssertEqual(unverifiedStatus.label, "来源未确认")
+        XCTAssertTrue(app.staticTexts["player.contentStatus.review"].label.contains("尚未人工核对"))
         XCTAssertTrue(app.staticTexts["player.reading.empty"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["player.picks.empty"].exists)
         XCTAssertFalse(app.buttons["player.picks.dismiss"].exists)

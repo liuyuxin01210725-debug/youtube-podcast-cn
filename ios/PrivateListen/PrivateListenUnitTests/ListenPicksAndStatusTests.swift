@@ -271,28 +271,28 @@ final class ListenPicksAndStatusTests: XCTestCase {
         let masterStatus = EpisodeContentStatus.resolve(episode: masterEp)
         XCTAssertEqual(masterStatus.kind, .chineseMaster)
         XCTAssertEqual(masterStatus.humanReview, .pending)
-        XCTAssertEqual(masterStatus.reviewLabel, "未人审")
+        XCTAssertEqual(masterStatus.reviewLabel, "尚未人工核对")
         XCTAssertNil(masterStatus.listBadgeLabel)
 
-        // 仅有 output.mp3（缺侧车、缺 mediaRevision、缺 audioKind）-> 保守来源待核
+        // 仅有 output.mp3（缺侧车、缺 mediaRevision、缺 audioKind）-> 保守来源未确认
         let (bareEp, _, _) = try makeAudioEpisode(audioKind: nil, hasChineseRenderSidecar: false)
         let bareStatus = EpisodeContentStatus.resolve(episode: bareEp)
         XCTAssertEqual(bareStatus.kind, .unverifiedAudio)
-        XCTAssertEqual(bareStatus.primaryLabel, "来源待核")
-        XCTAssertEqual(bareStatus.listBadgeLabel, "来源待核")
+        XCTAssertEqual(bareStatus.primaryLabel, "来源未确认")
+        XCTAssertEqual(bareStatus.listBadgeLabel, "来源未确认")
 
-        // 待核听样
+        // 试听稿
         let (pendingEp, _, _) = try makeAudioEpisode(audioKind: "original_audio", pending: .package(id: "ep-180", duration: 180, count: 2), hasChineseRenderSidecar: false)
         XCTAssertEqual(EpisodeContentStatus.resolve(episode: pendingEp).kind, .pendingSample)
-        XCTAssertEqual(EpisodeContentStatus.resolve(episode: pendingEp).listBadgeLabel, "待核听样")
+        XCTAssertEqual(EpisodeContentStatus.resolve(episode: pendingEp).listBadgeLabel, "试听稿")
 
         // 不可用音频
         let (unavailEp, _, _) = try makeAudioEpisode(unavailable: .audio)
         XCTAssertEqual(EpisodeContentStatus.resolve(episode: unavailEp).kind, .unavailableAudio)
 
         // 列表芯片上限不挤占原有 3 枚徽章
-        XCTAssertNil(LibraryShelf.appendedStatusChip(existingCount: 3, statusLabel: "来源待核"))
-        XCTAssertEqual(LibraryShelf.appendedStatusChip(existingCount: 2, statusLabel: "待核听样"), "待核听样")
+        XCTAssertNil(LibraryShelf.appendedStatusChip(existingCount: 3, statusLabel: "来源未确认"))
+        XCTAssertEqual(LibraryShelf.appendedStatusChip(existingCount: 2, statusLabel: "试听稿"), "试听稿")
         XCTAssertNil(LibraryShelf.appendedStatusChip(existingCount: 1, statusLabel: masterStatus.listBadgeLabel))
     }
 
