@@ -592,3 +592,203 @@ class RestoreEmptySidecarGateTests(unittest.TestCase):
             report = restore(snap, library=library)
             self.assertTrue(report.get('ok'))
             self.assertEqual((library / 'episodes' / 'a' / 'transcript_zh.json').read_bytes(), old_tr)
+
+
+class RestoreManifestIntegrityGateTests(unittest.TestCase):
+    """Class 21: snapshot restore must match its own manifest fingerprints."""
+
+    def _v2_catalog(self, ids, generation=75):
+        return {
+            'schema': 'private-listen.library.v2',
+            'generation': generation,
+            'updated_at': '2026-12-01T00:00:00+00:00',
+            'episodes': [
+                {'id': eid, 'title': eid, 'created_at': '2026-01-01T00:00:00Z', 'pending': {'state': 'ready'}}
+                for eid in ids
+            ],
+        }
+
+    def _write_catalog(self, library, ids, generation=75):
+        payload = (json.dumps(self._v2_catalog(ids, generation), ensure_ascii=False) + '\n').encode('utf-8')
+        (library / 'library.json').write_bytes(payload)
+        return payload
+
+    def test_restore_refuses_truncated_transcript_mismatch(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            catalog_bytes = self._write_catalog(library, ['a', 'b'], 75)
+            live_tr = library / 'episodes' / 'a' / 'transcript_zh.json'
+            live_tr.write_text(
+                '{"timeline":"output.mp3.seconds","segments":[{"id":"s1","zh":"第一段中文译稿内容足够长","t_start":0,"t_end":1}]}',
+                encoding='utf-8',
+            )
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='with-transcript')
+            for path in (snap / 'roots').rglob('transcript_zh.json'):
+                data = path.read_bytes()
+                path.write_bytes(data[: max(1, len(data) // 2)])
+            live_before = live_tr.read_bytes()
+            with self.assertRaises(SnapshotError) as ctx:
+                restore(snap, library=library)
+            msg = str(ctx.exception)
+            self.assertTrue('manifest' in msg or '不符' in msg)
+            self.assertEqual(live_tr.read_bytes(), live_before)
+            self.assertEqual((library / 'library.json').read_bytes(), catalog_bytes)
+
+    def test_restore_refuses_deleted_point_listen_still_in_manifest(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            self._write_catalog(library, ['a'], 75)
+            live_pl = library / 'episodes' / 'a' / 'point-listen.json'
+            live_ex = library / 'episodes' / 'a' / 'extract.json'
+            live_pl.write_text('{"schema_version":1,"viewpoints":[{"id":"v1"}]}', encoding='utf-8')
+            live_ex.write_text('{"status":"ready","mode":"deep","summary":"导读"}', encoding='utf-8')
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='with-pl-ex')
+            for name in ('point-listen.json', 'extract.json'):
+                for path in (snap / 'roots').rglob(name):
+                    path.unlink()
+            pl_before = live_pl.read_bytes()
+            ex_before = live_ex.read_bytes()
+            with self.assertRaises(SnapshotError) as ctx:
+                restore(snap, library=library)
+            self.assertIn('拒绝恢复', str(ctx.exception))
+            self.assertEqual(live_pl.read_bytes(), pl_before)
+            self.assertEqual(live_ex.read_bytes(), ex_before)
+
+    def test_restore_refuses_sidecar_swapped_for_symlink(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            self._write_catalog(library, ['a'], 75)
+            live_tr = library / 'episodes' / 'a' / 'transcript_zh.json'
+            live_tr.write_text('{"timeline":"output.mp3.seconds","text":"成片轴"}', encoding='utf-8')
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='with-tr')
+            for path in (snap / 'roots').rglob('transcript_zh.json'):
+                path.unlink()
+                path.symlink_to('missing-target-does-not-exist')
+            live_before = live_tr.read_bytes()
+            with self.assertRaises(SnapshotError) as ctx:
+                restore(snap, library=library)
+            self.assertIn('拒绝恢复', str(ctx.exception))
+            self.assertEqual(live_tr.read_bytes(), live_before)
+            self.assertTrue(live_tr.is_file() and not live_tr.is_symlink())
+
+    def test_restore_refuses_documents_root_lost_while_manifest_records(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            documents = root / 'documents'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            documents.mkdir()
+            self._write_catalog(library, ['a'], 75)
+            (documents / 'listen_notes.json').write_text(
+                json.dumps({'a': {'body': '听后感'}}, ensure_ascii=False), encoding='utf-8'
+            )
+            (documents / 'user-state.json').write_text(
+                json.dumps({'progress': {'a': {'seconds': 1}}}, ensure_ascii=False), encoding='utf-8'
+            )
+            snap = root / 'snap'
+            snapshot(snap, library=library, documents=documents, label='with-docs')
+            shutil.rmtree(snap / 'roots' / 'documents')
+            notes_before = (documents / 'listen_notes.json').read_bytes()
+            state_before = (documents / 'user-state.json').read_bytes()
+            with self.assertRaises(SnapshotError) as ctx:
+                restore(snap, library=library, documents=documents)
+            self.assertIn('拒绝恢复', str(ctx.exception))
+            self.assertEqual((documents / 'listen_notes.json').read_bytes(), notes_before)
+            self.assertEqual((documents / 'user-state.json').read_bytes(), state_before)
+
+    def test_restore_refuses_extra_file_not_in_manifest(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            self._write_catalog(library, ['a'], 75)
+            # Snapshot without extract; later live has real extract, snap sprouts unrecorded {}.
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='no-extra')
+            live_ex = library / 'episodes' / 'a' / 'extract.json'
+            live_ex.write_text('{"status":"ready","mode":"deep","summary":"真导读"}', encoding='utf-8')
+            extra = snap / 'roots' / 'library' / 'episodes' / 'a' / 'extract.json'
+            extra.parent.mkdir(parents=True, exist_ok=True)
+            extra.write_text('{}', encoding='utf-8')
+            live_before = live_ex.read_bytes()
+            with self.assertRaises(SnapshotError) as ctx:
+                restore(snap, library=library)
+            self.assertIn('未记录', str(ctx.exception))
+            self.assertEqual(live_ex.read_bytes(), live_before)
+
+    def test_publish_rollback_also_refuses_manifest_mismatch(self):
+        import studio_publish_icloud as publisher
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'old-ep').mkdir(parents=True)
+            (library / 'episodes' / 'old-ep' / 'output.mp3').write_bytes(b'OLD-AUDIO')
+            self._write_catalog(library, ['old-ep'], 75)
+            live_tr = library / 'episodes' / 'old-ep' / 'transcript_zh.json'
+            live_pl = library / 'episodes' / 'old-ep' / 'point-listen.json'
+            live_tr.write_text('{"timeline":"output.mp3.seconds","text":"成片轴"}', encoding='utf-8')
+            live_pl.write_text('{"segments":[1]}', encoding='utf-8')
+            snap = publisher._snapshot_library_or_refuse(library)
+            for path in Path(snap).rglob('point-listen.json'):
+                if 'roots' in path.parts:
+                    path.unlink()
+            for path in Path(snap).rglob('transcript_zh.json'):
+                if 'roots' in path.parts:
+                    data = path.read_bytes()
+                    path.write_bytes(data[:10])
+            tr_before = live_tr.read_bytes()
+            pl_before = live_pl.read_bytes()
+            with self.assertRaises(SnapshotError) as ctx:
+                publisher._restore_library_snapshot(snap, library)
+            self.assertIn('拒绝恢复', str(ctx.exception))
+            self.assertEqual(live_tr.read_bytes(), tr_before)
+            self.assertEqual(live_pl.read_bytes(), pl_before)
+            self.assertEqual((library / 'episodes' / 'old-ep' / 'output.mp3').read_bytes(), b'OLD-AUDIO')
+
+    def test_restore_allows_intact_snapshot(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            documents = root / 'documents'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            documents.mkdir()
+            self._write_catalog(library, ['a'], 75)
+            tr = b'{"timeline":"output.mp3.seconds","rev":"ok"}'
+            (library / 'episodes' / 'a' / 'transcript_zh.json').write_bytes(tr)
+            (documents / 'listen_notes.json').write_text('{"a":{"body":"听后感"}}', encoding='utf-8')
+            snap = root / 'snap'
+            snapshot(snap, library=library, documents=documents, label='intact')
+            (library / 'episodes' / 'a' / 'transcript_zh.json').write_bytes(b'{"rev":"newer"}')
+            report = restore(snap, library=library, documents=documents)
+            self.assertTrue(report.get('ok'))
+            self.assertEqual((library / 'episodes' / 'a' / 'transcript_zh.json').read_bytes(), tr)
+
+    def test_restore_allows_designed_absent_time_travel(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            documents = root / 'documents'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            documents.mkdir()
+            self._write_catalog(library, ['a'], 75)
+            snap = root / 'snap'
+            # No transcript / no listen_notes at snapshot time.
+            snapshot(snap, library=library, documents=documents, label='absent')
+            (library / 'episodes' / 'a' / 'transcript_zh.json').write_text(
+                '{"timeline":"output.mp3.seconds","rev":"later"}', encoding='utf-8'
+            )
+            (documents / 'listen_notes.json').write_text('{"a":{"body":"后来写的"}}', encoding='utf-8')
+            report = restore(snap, library=library, documents=documents)
+            self.assertTrue(report.get('ok'))
+            self.assertFalse((library / 'episodes' / 'a' / 'transcript_zh.json').exists())
+            self.assertFalse((documents / 'listen_notes.json').exists())
