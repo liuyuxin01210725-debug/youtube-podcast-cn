@@ -128,14 +128,103 @@ def test_rebuild_limits_metadata_to_the_identified_valid_episode(tmp_path):
         ]
     }
     write_json(library / 'library.json', catalog)
+
+    # Partial episodes/ must not drop catalog neighbors. Disk refresh overlays
+    # core fields for kept/other; missing/linked/invalid-record stay listed.
+    payload = publisher.rebuild_library(library)
+    listed = listed_episodes(library)
+    assert set(listed) >= {'kept', 'other', 'missing', 'linked', 'invalid-record'}
+    assert listed['kept']['show'] == '只属于 kept'
+    assert listed['kept']['title'] == '目录中的节目'
+    assert listed['missing']['show'] == '已删除'
+    assert len(payload['episodes']) >= 5
+
+
+def _simulate_old_flat_scan_rebuild(library):
+    """Historical Desktop behavior: scan episodes/ only → flat catalog."""
+    episodes = []
+    root = library / 'episodes'
+    if root.is_dir():
+        for episode_dir in root.iterdir():
+            if not episode_dir.is_dir() or episode_dir.is_symlink():
+                continue
+            record = publisher._episode_record(episode_dir, {})
+            if record is not None:
+                episodes.append(record)
+    episodes.sort(key=lambda item: (item.get('created_at') or '', item.get('id') or ''), reverse=True)
+    return {'updated_at': '2026-12-07T15:05:00+00:00', 'episodes': episodes}
+
+
+def test_rebuild_preserves_v2_when_episodes_dir_incomplete(tmp_path):
+    """L-1130-01 / t94: N-in-catalog + M<N on disk must not flatten or shrink."""
+    library = tmp_path / 'library'
+    root = library / 'episodes'
+    root.mkdir(parents=True)
+    episodes = []
+    for i in range(5):
+        ident = f'ep{i}'
+        row = {
+            'id': ident,
+            'title': f'Title {i}',
+            'created_at': f'2026-12-0{i + 1}T00:00:00+00:00',
+            'source_job_id': ident,
+            'file': 'output.mp3',
+        }
+        if i < 3:
+            row['media_revision'] = {
+                'path': f'objects/{"a" * 64}/',
+                'files': {'output.mp3': 'b' * 64},
+            }
+        episodes.append(row)
+    for i in (0, 1):
+        episode = root / f'ep{i}'
+        episode.mkdir()
+        write_json(episode / 'episode.json', {
+            'id': f'ep{i}',
+            'title': f'Disk {i}',
+            'created_at': episodes[i]['created_at'],
+            'file': 'output.mp3',
+        })
+    catalog = {
+        'schema': publisher.LIBRARY_SCHEMA,
+        'generation': 31,
+        'parent': 'p' * 64,
+        'transactions': {
+            't-l1130': {
+                'request_digest': 'r' * 64,
+                'generation': 31,
+                'result_digest': 's' * 64,
+            }
+        },
+        'updated_at': '2026-12-07T15:00:00+00:00',
+        'episodes': episodes,
+    }
+    write_json(library / 'library.json', catalog)
     before = (library / 'library.json').read_bytes()
 
-    # Rebuild would drop missing/invalid rows and shrink 5→2. That is no
-    # longer allowed: there is no authorized shrink entry, and a partial
-    # episodes/ tree must not rewrite a shorter catalog.
-    with pytest.raises(publisher.PublishError, match='少于'):
-        publisher.rebuild_library(library)
-    assert (library / 'library.json').read_bytes() == before
+    old_flat = _simulate_old_flat_scan_rebuild(library)
+    assert len(old_flat['episodes']) == 2
+    assert 'schema' not in old_flat
+    assert 'generation' not in old_flat
+    assert 'transactions' not in old_flat
+
+    payload = publisher.rebuild_library(library)
+    assert payload.get('schema') == publisher.LIBRARY_SCHEMA
+    assert type(payload.get('generation')) is int and payload['generation'] == 32
+    assert 'transactions' in payload
+    assert len(payload['episodes']) >= 5
+    ids = {row['id'] for row in payload['episodes']}
+    assert ids >= {f'ep{i}' for i in range(5)}
+    # media_revision rows were not demoted by a partial disk scan
+    by_id = {row['id']: row for row in payload['episodes']}
+    assert 'media_revision' in by_id['ep0']
+    assert 'media_revision' in by_id['ep2']
+    assert by_id['ep3']['title'] == 'Title 3'
+    # Must not match the destructive flat rewrite
+    after = (library / 'library.json').read_bytes()
+    assert after != before
+    assert b'"schema"' in after
+    assert b'"generation"' in after
 
 
 @pytest.mark.parametrize('prior', [

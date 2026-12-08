@@ -733,6 +733,13 @@ def _read_library_index(listing: Path) -> tuple[dict, dict[str, dict], bytes | N
 
 
 def rebuild_library(library: Path) -> dict:
+    """Refresh catalog rows from episodes/ without destructive flat replace.
+
+    Merges into the existing library.json (preserving v2 schema/generation/
+    transactions and all prior episode ids). Partial episodes/ never authorizes
+    shrinking or writing flat-only. Rebuild mode is merge-preserve-prior — not
+    a destructive scan rewrite (L-1130-01 / t94).
+    """
     try:
         ensure_no_evicted_library_placeholder(library)
     except CatalogWriteGuardError as error:
@@ -743,6 +750,12 @@ def rebuild_library(library: Path) -> dict:
 
 
 def _rebuild_library_locked(library: Path) -> dict:
+    """Merge disk episode metadata into the authoritative catalog.
+
+    Never replace library.json with a scan-only flat list. A partial
+    episodes/ tree (iCloud not fully present) must not drop existing rows
+    or demote a v2 catalog — L-1130-01 / t94 flat-episodes-only.
+    """
     listing = library / 'library.json'
     baseline = _read_library_baseline(listing)
     if baseline.old_index is None:
@@ -752,14 +765,11 @@ def _rebuild_library_locked(library: Path) -> dict:
         _, prior_by_id = decode_catalog_bytes(baseline.old_index, id_pattern=_JOB_ID)
         old_index = baseline.old_index
     root = library / 'episodes'
-    pending_id = original_pending.EPISODE_ID
-    pending_dir = root / pending_id
-    # During a pending-package rebuild, neighboring rows can still be in transit.
-    keep_neighbors = pending_id in prior_by_id or (not pending_dir.is_symlink() and pending_dir.is_dir())
-    records = prior_by_id.copy() if keep_neighbors else {
-        ident: row for ident, row in prior_by_id.items() if 'media_revision' in row
-    }
-    records.pop(pending_id, None)
+    # Always start from the authoritative catalog. The old keep_neighbors=False
+    # path kept only media_revision rows and rebuilt the rest from disk; when
+    # episodes/ was incomplete that shrank N→M and (on older Desktop code)
+    # wrote flat-only before push.
+    records = prior_by_id.copy()
     if root.is_dir():
         for episode_dir in root.iterdir():
             if not episode_dir.is_dir() or episode_dir.is_symlink():
@@ -770,6 +780,16 @@ def _rebuild_library_locked(library: Path) -> dict:
             record = _episode_record(episode_dir, prior_by_id.get(ident, {}))
             if record is not None:
                 records[ident] = record
+    if prior_by_id and len(records) < len(prior_by_id):
+        raise PublishError(
+            f'拒绝重建资料库清单：候选集数（{len(records)}）少于现有目录（{len(prior_by_id)}）；'
+            'episodes/ 可能未同步完整，禁止用目录扫描覆盖权威 library.json'
+        )
+    prior_is_v2 = prior.get('schema') == LIBRARY_SCHEMA or type(prior.get('generation')) is int
+    if prior_is_v2 and prior_by_id and not records:
+        raise PublishError(
+            '拒绝重建资料库清单：现有 v2 目录非空，但候选为空；禁止写成 flat 空清单'
+        )
     return _write_snapshot(listing, prior, records, old_index=old_index, baseline=baseline)
 
 
