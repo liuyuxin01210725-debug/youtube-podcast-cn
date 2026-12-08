@@ -1231,3 +1231,54 @@ class ListenNoteClearFailedWordsSeventySeventh(unittest.TestCase):
         branch = self._clear_branch()
         self.assertIn("draftText = \"\"", branch)
         self.assertIn("flashSaved(cleared: true)", branch)
+
+
+class GuideEmptyListenAudioClaimGateSeventyEighth(unittest.TestCase):
+    """第七十八关（软口径）：导读页空态第二行「可以先切回「字幕」或直接听音频」沿用第七十二关同款窄显示闸：
+    只在 `episode.unavailableReason == nil && player.errorText == nil` 时显示原句；否则收成「可以先切回「字幕」。」。
+    不可用集在导读页同样走这个空态（无导读包、无一句话导读），那时音频听不了；iCloud 下载中 / 音频打不开同理。
+    导读页经根视图注入的 `@EnvironmentObject player`（同文件 PointListenTimeline 已用）拿到 errorText。
+    第一行「这期暂未整理导读与点段」、试听稿空态句、分支顺序不变。"""
+
+    DETAIL = APP / "ExtractDetailSection.swift"
+    APP_ENTRY = APP / "PrivateListenApp.swift"
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+    FULL = '"可以先切回「字幕」或直接听音频"'
+    SHORT = '"可以先切回「字幕」。"'
+    GATE = "episode.unavailableReason == nil && player.errorText == nil"
+
+    def _empty_block(self) -> str:
+        src = self.DETAIL.read_text(encoding="utf-8")
+        start = src.index('Text("这期暂未整理导读与点段")')
+        return src[start:src.index('.accessibilityIdentifier("player.guide.empty")', start)]
+
+    def test_empty_subtitle_gated(self) -> None:
+        block = self._empty_block()
+        gated = re.search(
+            r"Text\(\s*" + re.escape(self.GATE) + r"\s*\?\s*" + re.escape(self.FULL)
+            + r"\s*:\s*" + re.escape(self.SHORT) + r"\s*\)",
+            block,
+        )
+        self.assertIsNotNone(gated, "导读页空态第二行应按可播且无播放器错误切换")
+        # 块里原句只出现在闸的 true 分支
+        self.assertEqual(block.count(self.FULL), 1)
+
+    def test_no_unconditional_listen_audio_claim(self) -> None:
+        src = self.DETAIL.read_text(encoding="utf-8")
+        self.assertNotIn("Text(" + self.FULL + ")", src)
+
+    def test_player_error_available_via_environment(self) -> None:
+        src = self.DETAIL.read_text(encoding="utf-8")
+        section = src[src.index("struct ExtractDetailSection: View {"):src.index("private struct PointListenTimeline")]
+        self.assertIn("@EnvironmentObject private var player: PlayerModel", section)
+        app = self.APP_ENTRY.read_text(encoding="utf-8")
+        self.assertIn(".environmentObject(player)", app)
+
+    def test_first_line_and_pending_wording_unchanged(self) -> None:
+        src = self.DETAIL.read_text(encoding="utf-8")
+        # 第一行在导读页空态出现一次；PointListenTimeline 无行时另有一处同样第一行（无第二行），本关不动
+        self.assertIn('Text("这期暂未整理导读与点段")', self._empty_block())
+        player_view = (APP / "PlayerView.swift").read_text(encoding="utf-8")
+        self.assertEqual(player_view.count('Text("试听稿暂时没有导读，可切回「字幕」查看试听稿。")'), 1)
+        chrome = self.CHROME.read_text(encoding="utf-8")
+        self.assertIn("player.errorText != nil || episode.unavailableReason != nil", chrome)
