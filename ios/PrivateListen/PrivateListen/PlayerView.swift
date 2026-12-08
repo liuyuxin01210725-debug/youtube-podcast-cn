@@ -423,7 +423,7 @@ struct PlayerView: View {
     private func jumpToPick(_ pick: ListenPick, in reading: PlayerReading) {
         guard !tapGuard.shouldSuppressTap(sheetPresented: sentenceSheet != nil) else { return }
         guard canJumpPoint(pick.node, in: reading) else {
-            pickRefusalMessage = "成片已变化，无法跳到该精选"
+            pickRefusalMessage = PointListening.changedFinalAudioCannotJumpHere
             return
         }
         pickRefusalMessage = nil
