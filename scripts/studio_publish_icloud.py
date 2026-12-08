@@ -196,6 +196,34 @@ def contains_cjk(text: str) -> bool:
 
 
 
+
+_ARTWORK_KIND_RANK = {
+    'provided': 3,
+    'thumbnail': 2,
+    'title': 1,
+    'placeholder': 0,
+}
+
+
+def artwork_kind_rank(kind: object) -> int | None:
+    if not isinstance(kind, str):
+        return None
+    return _ARTWORK_KIND_RANK.get(kind)
+
+
+def should_retain_published_artwork(published_kind: object, incoming_kind: object) -> bool:
+    """True when republish would replace library artwork with a strictly worse kind.
+
+    第二十八关：库里已是 provided / thumbnail（或 title）时，任务落到更低阶的
+    title / placeholder 不得顶掉；等阶或升级照写。首发不走此闸。
+    """
+    published_rank = artwork_kind_rank(published_kind)
+    incoming_rank = artwork_kind_rank(incoming_kind)
+    if published_rank is None or incoming_rank is None:
+        return False
+    return incoming_rank < published_rank
+
+
 def should_retain_published_chinese_title(
     published_title: object,
     incoming_title: object,
@@ -1636,7 +1664,14 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
             if used_untranslated_escape:
                 record['title_status'] = 'untranslated'
 
-        _stage_cover(job, stage, record)
+        _stage_cover(
+            job,
+            stage,
+            record,
+            first_publish=first_publish,
+            published_record=old_record if existing else None,
+            published_dir=current if existing else None,
+        )
         atomic_write_json(stage / 'episode.json', record)
         if has_render or (existing and has_revision):
             episode_dir, row = _publish_revision(
@@ -1684,7 +1719,15 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
     return legacy, record, used_untranslated_escape
 
 
-def _stage_cover(job, episode_dir, record):
+def _stage_cover(
+    job,
+    episode_dir,
+    record,
+    *,
+    first_publish: bool = True,
+    published_record: dict | None = None,
+    published_dir: Path | None = None,
+):
     try:
         from studio_artwork import attach_cover
         thumbnail = _metadata_dict(job).get('thumbnail_url')
@@ -1692,9 +1735,45 @@ def _stage_cover(job, episode_dir, record):
                              thumbnail_url=thumbnail if isinstance(thumbnail, str) else None)
     except Exception:
         cover = None
-    if isinstance(cover, dict) and cover.get('file') in ('cover.jpg', 'cover.png', 'cover.webp') and cover.get('kind') in ('provided', 'thumbnail', 'title', 'placeholder'):
-        record['artwork'] = cover['file']
-        record['artwork_kind'] = cover['kind']
+    if not (
+        isinstance(cover, dict)
+        and cover.get('file') in ('cover.jpg', 'cover.png', 'cover.webp')
+        and cover.get('kind') in ('provided', 'thumbnail', 'title', 'placeholder')
+    ):
+        return
+    # 第二十八关：再发布不得用更低阶封面顶掉库里更好封面。
+    if (
+        not first_publish
+        and isinstance(published_record, dict)
+        and published_dir is not None
+        and should_retain_published_artwork(published_record.get('artwork_kind'), cover.get('kind'))
+    ):
+        old_file = published_record.get('artwork')
+        old_kind = published_record.get('artwork_kind')
+        if (
+            isinstance(old_file, str)
+            and old_file in ('cover.jpg', 'cover.png', 'cover.webp')
+            and isinstance(old_kind, str)
+            and old_kind in ('provided', 'thumbnail', 'title', 'placeholder')
+        ):
+            src = published_dir / old_file
+            if src.is_file() and not src.is_symlink():
+                new_file = cover['file']
+                if new_file != old_file:
+                    (episode_dir / new_file).unlink(missing_ok=True)
+                raw = original_pending.read_bytes(src)
+                dst = episode_dir / old_file
+                if dst.exists() or dst.is_symlink():
+                    if not (dst.is_file() and not dst.is_symlink() and dst.read_bytes() == raw):
+                        dst.unlink(missing_ok=True)
+                        original_pending.write_bytes(dst, raw)
+                else:
+                    original_pending.write_bytes(dst, raw)
+                record['artwork'] = old_file
+                record['artwork_kind'] = old_kind
+                return
+    record['artwork'] = cover['file']
+    record['artwork_kind'] = cover['kind']
 
 
 def publish_original_pending(package_dir, *, library_root, expected_catalog_sha256, confirm_episode):
