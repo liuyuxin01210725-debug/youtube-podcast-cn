@@ -439,3 +439,30 @@ def test_c22_backfill_new_ready_deep_extract_still_written(tmp_path, monkeypatch
     assert (cur / 'extract.json').read_bytes() == incoming
     assert (cur / 'extract.live.json').read_bytes() == published['extract.live.json']
     assert (cur / 'point-listen.json').read_bytes() == published['point-listen.json']
+
+
+@pytest.mark.parametrize('status', ['ready', 'stale'])
+def test_c23_backfill_does_not_replace_published_deep_with_empty_extract(tmp_path, monkeypatch, status):
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c22_published_library(tmp_path)
+    listing_before = (library / 'library.json').read_bytes()
+    packet = json.loads(published['extract.json'])
+    packet['status'] = status
+    packet['claims'] = []
+    packet['methods'] = []
+    packet['entities'] = []
+    packet['quotes'] = []
+    packet['open_questions'] = []
+    incoming = (json.dumps(packet, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+    result = backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest(listing_before),
+        target_sidecars={ep_id: {'extract.json': incoming}},
+    )
+    assert result['changed'] is False
+    assert result['skipped_ids'] == [ep_id]
+    assert (library / 'library.json').read_bytes() == listing_before
+    cur = _c22_current(library, ep_id)
+    for name, raw in published.items():
+        assert (cur / name).read_bytes() == raw

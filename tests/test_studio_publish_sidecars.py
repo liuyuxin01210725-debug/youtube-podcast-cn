@@ -573,3 +573,62 @@ def test_c22_transcript_or_audio_change_still_marks_stale_and_strips_point_liste
         assert extract['status'] == 'stale', job_extract
         assert extract['stale_reason'] == reason, job_extract
         assert not (cur / 'point-listen.json').exists(), job_extract
+
+
+@pytest.mark.parametrize('status', ['ready', 'stale'])
+def test_c23_revision_republish_keeps_published_deep_when_job_extract_empty(tmp_path, status):
+    """第二十三关：任务 ready/stale deep 但 0 可见观点，不得顶掉库里可展示深度；点段保留。"""
+    library, job, published, pl_bytes = _published_revision_with_deep_extract(tmp_path)
+    th = compute_transcript_hash(_TR_TEXT)
+    for name, pid in (('extract.json', 'pkt-deep-1'), ('extract.live.json', 'pkt-live')):
+        empty = _deep_packet(job.name, th, packet_id=pid)
+        empty['status'] = status
+        empty['claims'] = []
+        empty['methods'] = []
+        empty['entities'] = []
+        empty['quotes'] = []
+        empty['open_questions'] = []
+        _write_json(job / name, empty)
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    for name, raw in published.items():
+        assert (cur / name).read_bytes() == raw
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c23_legacy_in_place_refresh_keeps_published_deep_when_job_extract_empty(tmp_path):
+    library, job, pkt, _ = _legacy_published(tmp_path)
+    legacy = library / 'episodes' / job.name
+    published_extract = (legacy / 'extract.json').read_bytes()
+    pl_bytes = (legacy / 'point-listen.json').read_bytes()
+
+    (job / 'point-listen.json').unlink()
+    empty = json.loads(json.dumps(pkt))
+    empty['claims'] = []
+    empty['methods'] = []
+    empty['entities'] = []
+    empty['quotes'] = []
+    empty['open_questions'] = []
+    _write_json(job / 'extract.json', empty)
+    publisher.publish_job(job, library)
+
+    assert (legacy / 'extract.json').read_bytes() == published_extract
+    assert (legacy / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c23_revision_republish_still_writes_ready_deep_with_visible_points(tmp_path):
+    """对照：仍有可见观点的 ready deep（哪怕 claims 变少）照写。"""
+    library, job, published, pl_bytes = _published_revision_with_deep_extract(tmp_path)
+    th = compute_transcript_hash(_TR_TEXT)
+    slim = _deep_packet(job.name, th)
+    slim['claims'] = []  # methods 仍保留 → 可见观点 > 0
+    _write_json(job / 'extract.json', slim)
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    written = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert written['claims'] == []
+    assert len(written['methods']) == 1
+    assert written['status'] == 'ready'
+    assert (cur / 'extract.json').read_bytes() != published['extract.json']
+    assert (cur / 'point-listen.json').is_file()

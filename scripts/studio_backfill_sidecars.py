@@ -244,7 +244,7 @@ def apply_incremental_backfill(
                         raise BackfillError(f'不允许回填非侧车文件：{fname}')
                     target_path = stage / fname
                     if fname in EXTRACT_FILES and target_path.is_file() and not target_path.is_symlink():
-                        # 第二十二关：补绑带来的排队/失败/轻摘/占位导读不得顶替库里可展示深度导读。
+                        # 第二十二/二十三关：补绑带来的非可展示导读（含空深度）不得顶替库里可展示深度导读。
                         try:
                             existing_info = validate_extract_packet(
                                 original_pending.read_bytes(target_path), episode_id=ep_id,
