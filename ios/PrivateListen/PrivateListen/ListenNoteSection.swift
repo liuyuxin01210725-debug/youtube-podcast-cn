@@ -20,6 +20,8 @@ struct ListenNoteSection: View {
     /// 第七十五关：清除成功后的闪示显示「已清除」，保存成功仍显示「已保存至本机」。
     @State private var flashCleared = false
     @State private var saveFailed = false
+    /// 第七十七关：最近一次失败是清除（显示「听后感清除失败」），否则是保存（「听后感保存失败」）。
+    @State private var clearFailed = false
     @State private var confirmClear = false
     @State private var hideDownstream = false
     @State private var insightSaved = false
@@ -61,7 +63,7 @@ struct ListenNoteSection: View {
                         .font(.system(size: 12))
                         .foregroundStyle(WarmPaperColor.inkSecondary)
                 } else if saveFailed {
-                    Text("听后感保存失败")
+                    Text(clearFailed ? "听后感清除失败" : "听后感保存失败")
                         .font(.system(size: 12))
                         .foregroundStyle(WarmPaperColor.accentPrimary)
                 } else if savedFlash {
@@ -176,9 +178,11 @@ struct ListenNoteSection: View {
                 commitTask?.cancel()
                 guard listenNotes.clear(episodeId: episodeId) else {
                     saveFailed = true
+                    clearFailed = true
                     return
                 }
                 saveFailed = false
+                clearFailed = false
                 draftText = ""
                 tags = []
                 libraryHit = nil
@@ -479,6 +483,7 @@ struct ListenNoteSection: View {
         loadedEpisodeId = episodeId
         editedDraft = false
         saveFailed = false
+        clearFailed = false
         if let n = listenNotes.note(for: episodeId) {
             draftText = ListenNoteDownstream.mergedDisplayText(headline: n.headline, body: n.body)
             tags = n.tags
@@ -528,6 +533,7 @@ struct ListenNoteSection: View {
         guard editedDraft else { return true }
         let saved = listenNotes.saveDraft(episodeId: loadedEpisodeId, text: draftText, tags: tags)
         saveFailed = !saved
+        clearFailed = false
         return saved
     }
 

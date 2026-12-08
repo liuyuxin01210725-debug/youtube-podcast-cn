@@ -1170,3 +1170,64 @@ class LibraryUnavailableRowPlayDisabledSeventySixth(unittest.TestCase):
         self.assertIn("onPlay: playFromLibrary", src)
         # 行左侧仍是进播放页的 NavigationLink
         self.assertIn('.accessibilityIdentifier("library.episode.\\(episode.id)")', src)
+
+
+class ListenNoteClearFailedWordsSeventySeventh(unittest.TestCase):
+    """第七十七关（软口径 · 第七十五关姊妹项）：清除听后感失败时标题行显示「听后感清除失败」。
+    旧：清除分支失败时 `saveFailed = true`，与保存失败共用同一标志 → 显示「听后感保存失败」。
+    新：新增 `clearFailed`，清除失败分支置 true；失败提示 `Text(clearFailed ? "听后感清除失败" : "听后感保存失败")`。
+    真正执行一次保存（commit 里 saveDraft）后、或重新载入本集时 clearFailed 复位；保存失败仍显示「听后感保存失败」。
+    saveFailed 的赋值与清除 / 保存逻辑、句级草稿 `if !saveFailed` 不变。"""
+
+    NOTE_SECTION = APP / "ListenNoteSection.swift"
+    FAIL_TEXT = 'Text(clearFailed ? "听后感清除失败" : "听后感保存失败")'
+
+    def _src(self) -> str:
+        return self.NOTE_SECTION.read_text(encoding="utf-8")
+
+    def _clear_branch(self) -> str:
+        src = self._src()
+        start = src.index('            Button("清除", role: .destructive) {')
+        return src[start:src.index('            Button("取消", role: .cancel) {}', start)]
+
+    def _commit(self) -> str:
+        src = self._src()
+        start = src.index("    private func commit() -> Bool {")
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_failure_text_switches_on_clear_failed(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count(self.FAIL_TEXT), 1)
+        self.assertNotIn('Text("听后感保存失败")', src)
+        self.assertIn("@State private var clearFailed = false", src)
+
+    def test_clear_failure_marks_clear_failed(self) -> None:
+        branch = self._clear_branch()
+        failed = re.search(
+            r"guard listenNotes\.clear\(episodeId: episodeId\) else \{\s*"
+            r"saveFailed = true\s*clearFailed = true\s*return\s*\}",
+            branch,
+        )
+        self.assertIsNotNone(failed, "清除失败分支应同时置 clearFailed = true")
+
+    def test_save_attempt_and_reload_reset_clear_failed(self) -> None:
+        commit = self._commit()
+        self.assertIn(
+            "        let saved = listenNotes.saveDraft(episodeId: loadedEpisodeId, text: draftText, tags: tags)\n"
+            "        saveFailed = !saved\n"
+            "        clearFailed = false\n",
+            commit,
+        )
+        src = self._src()
+        self.assertIn(
+            "        editedDraft = false\n        saveFailed = false\n        clearFailed = false\n",
+            src,
+        )
+
+    def test_save_failed_flag_and_logic_unchanged(self) -> None:
+        src = self._src()
+        self.assertIn("} else if saveFailed {", src)
+        self.assertIn("        if !saveFailed {", src)
+        branch = self._clear_branch()
+        self.assertIn("draftText = \"\"", branch)
+        self.assertIn("flashSaved(cleared: true)", branch)
