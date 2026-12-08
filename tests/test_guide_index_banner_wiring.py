@@ -479,7 +479,7 @@ class NonArticleInboxReceiptPlainWordsFiftyEighth(unittest.TestCase):
 class GuidePendingEmptyPlainWordsFiftyNinth(unittest.TestCase):
     """第五十九关：导读页待核听样空态说明改人话，去掉「成片导读」；与同块标题「本集导读尚未生成」同说「导读」。"""
 
-    NEW = "待核听样暂时没有导读，可切回「字幕」查看待核稿。"
+    NEW = "试听稿暂时没有导读，可切回「字幕」查看试听稿。"  # 第六十六关：与六十四关同词「试听稿」
     OLD = "待核听样暂不提供成片导读，可切回「字幕」查看待核稿。"
 
     def test_new_words_and_title(self) -> None:
@@ -701,3 +701,41 @@ class DiscoverLensPlainWordsSixtyFifth(unittest.TestCase):
         self.assertIn("selected = DiscoverCatalog.lenses.first", src)
         self.assertIn("lensDetail(lens)", src)
 
+
+class GuidePendingEmptyShitingPlainWordsSixtySixth(unittest.TestCase):
+    """第六十六关：导读页试听稿空态说明去掉「待核听样 / 待核稿」，与第六十四关「试听稿」同词；只换字，不改切回字幕与显示条件。"""
+
+    NEW = "试听稿暂时没有导读，可切回「字幕」查看试听稿。"
+    OLD = "待核听样暂时没有导读，可切回「字幕」查看待核稿。"
+
+    def test_new_words_and_title(self) -> None:
+        src = (APP / "PlayerView.swift").read_text(encoding="utf-8")
+        self.assertEqual(src.count(f'Text("{self.NEW}")'), 1)
+        self.assertIn('Text("本集导读尚未生成")', src)
+
+    def test_no_daihe_in_guide_pending_block(self) -> None:
+        src = (APP / "PlayerView.swift").read_text(encoding="utf-8")
+        start = src.index('Text("本集导读尚未生成")')
+        end = src.index('.accessibilityIdentifier("player.guide.pending")', start)
+        block = src[start:end]
+        for line in block.splitlines():
+            if line.lstrip().startswith("//"):
+                continue
+            self.assertNotIn("待核", line, line.strip())
+
+    def test_pending_branch_unchanged(self) -> None:
+        src = (APP / "PlayerView.swift").read_text(encoding="utf-8")
+        start = src.index('Text("本集导读尚未生成")')
+        block = src[start - 200:start + 600]
+        self.assertIn("if episode.pendingTranscript != nil {", block)
+        self.assertIn('.accessibilityIdentifier("player.guide.pending")', block)
+
+    def test_old_wording_gone(self) -> None:
+        hits = []
+        for p in (REPO_ROOT / "ios").rglob("*.swift"):
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("//"):
+                    continue
+                if self.OLD in line or "待核听样暂时没有导读" in line:
+                    hits.append(str(p.relative_to(REPO_ROOT)))
+        self.assertEqual(hits, [], f"旧空态句仍在: {hits}")
