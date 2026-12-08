@@ -20,7 +20,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from library_write_guard import CatalogWriteGuardError, decode_catalog_bytes
+from library_write_guard import (
+    CatalogBaseline,
+    CatalogWriteGuardError,
+    decode_catalog_bytes,
+    verify_catalog_transition,
+)
 
 _LIBRARY_ID_PATTERN = re.compile(r'^[A-Za-z0-9_-]{1,80}$')
 
@@ -187,6 +192,48 @@ def load_manifest(snap: Path):
         raise SnapshotError(f'快照 manifest 不可读，拒绝恢复: {exc}') from exc
 
 
+def _snapshot_has_usable_library_catalog(snap: Path, manifest: dict) -> bool:
+    """True only when snapshot carries a regular, decodable library.json (not iCloud placeholder)."""
+    snap_catalog = snap / 'roots' / 'library' / 'library.json'
+    snap_lib_root = snap / 'roots' / 'library'
+    if snap_lib_root.is_dir():
+        try:
+            names = os.listdir(snap_lib_root)
+        except OSError:
+            names = []
+        if any(name.casefold() == '.library.json.icloud' for name in names) and not (
+            snap_catalog.is_file() and not snap_catalog.is_symlink()
+        ):
+            return False
+    expected_entry = next(
+        (
+            item for item in (manifest.get('files') or [])
+            if isinstance(item, dict) and item.get('root') == 'library' and item.get('rel') == 'library.json'
+        ),
+        None,
+    )
+    if expected_entry is None and not (snap_catalog.exists() or snap_catalog.is_symlink()):
+        return False
+    if expected_entry is not None:
+        if expected_entry.get('symlink') or not snap_catalog.is_file() or snap_catalog.is_symlink():
+            return False
+        expected_sha = expected_entry.get('sha256')
+        if not isinstance(expected_sha, str):
+            return False
+        try:
+            if _sha256(snap_catalog) != expected_sha:
+                return False
+        except OSError:
+            return False
+    if snap_catalog.is_symlink() or not snap_catalog.is_file():
+        return False
+    try:
+        decode_catalog_bytes(snap_catalog.read_bytes(), id_pattern=_LIBRARY_ID_PATTERN)
+    except (OSError, CatalogWriteGuardError):
+        return False
+    return True
+
+
 def _verify_snapshot_library_catalog(snap: Path, manifest: dict) -> None:
     snap_catalog = snap / 'roots' / 'library' / 'library.json'
     expected_entry = next(
@@ -211,12 +258,76 @@ def _verify_snapshot_library_catalog(snap: Path, manifest: dict) -> None:
             raise SnapshotError(f'快照内 library.json 格式无效，拒绝恢复: {exc}') from exc
 
 
-def restore(snap, *, library=None, documents=None, preferences=None, extras=None, measure=True):
+def _assert_live_catalog_restore_allowed(
+    live_library: Path,
+    snap: Path,
+    manifest: dict,
+    *,
+    allow_in_transaction_rollback: bool,
+) -> None:
+    """Before moving live metadata aside: refuse missing snapshot catalog / shrink / v2↓ / gen regress.
+
+    allow_in_transaction_rollback is only for same-lock publish-failure rollback to the
+    start-of-publish snapshot; CLI restore must not pass True.
+    """
+    live_catalog = Path(live_library) / 'library.json'
+    live_has = False
+    try:
+        live_has = live_catalog.is_file() and not live_catalog.is_symlink()
+    except OSError:
+        live_has = False
+    snap_usable = _snapshot_has_usable_library_catalog(snap, manifest)
+    if live_has and not snap_usable:
+        raise SnapshotError(
+            f'快照缺少可用的 library.json（缺失或仅有 iCloud 占位），拒绝恢复以免删掉活库清单: {snap}'
+        )
+    if allow_in_transaction_rollback:
+        return
+    if not live_has:
+        # No live catalog to protect via member discipline; still require usable snap when
+        # restoring a library root that already existed as empty verified elsewhere.
+        return
+    if not snap_usable:
+        raise SnapshotError(f'快照内 library.json 不可用，拒绝恢复: {snap}')
+    try:
+        live_bytes = live_catalog.read_bytes()
+        snap_bytes = (snap / 'roots' / 'library' / 'library.json').read_bytes()
+        prior, by_id = decode_catalog_bytes(live_bytes, id_pattern=_LIBRARY_ID_PATTERN)
+    except (OSError, CatalogWriteGuardError) as exc:
+        raise SnapshotError(f'无法核对活库清单与快照，拒绝恢复: {exc}') from exc
+    baseline = CatalogBaseline(
+        old_index=live_bytes,
+        prior=prior,
+        old_ids=frozenset(by_id),
+        verified_empty=False,
+    )
+    try:
+        verify_catalog_transition(baseline, snap_bytes, id_pattern=_LIBRARY_ID_PATTERN)
+    except CatalogWriteGuardError as exc:
+        raise SnapshotError(f'快照清单相对活库降级（缩集/v2→flat/代数倒退），拒绝恢复: {exc}') from exc
+
+
+def restore(
+    snap,
+    *,
+    library=None,
+    documents=None,
+    preferences=None,
+    extras=None,
+    measure=True,
+    allow_in_transaction_rollback: bool = False,
+):
     snap = Path(snap)
     manifest = load_manifest(snap)
     roots = collect_roots(library=library, documents=documents, preferences=preferences, extras=extras)
     if 'library' in roots:
         _verify_snapshot_library_catalog(snap, manifest)
+        _assert_live_catalog_restore_allowed(
+            Path(library),
+            snap,
+            manifest,
+            allow_in_transaction_rollback=bool(allow_in_transaction_rollback),
+        )
     # Bind restore targets to the same role names used at snapshot time.
     started = time.perf_counter()
     # Stage a complete replacement tree per root, then swap, so gen2 is not

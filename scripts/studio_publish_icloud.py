@@ -1157,10 +1157,15 @@ def _snapshot_library_or_refuse(library):
 
 
 def _restore_library_snapshot(snap, library):
+    """Same-lock publish-failure rollback to the start-of-publish snapshot.
+
+    Passes allow_in_transaction_rollback so member-discipline checks do not block
+    reverting this transaction's own writes. CLI snapshot restore must not use this.
+    """
     if not snap:
         return
     from shengjian_library_snapshot import restore
-    restore(snap, library=library, measure=True)
+    restore(snap, library=library, measure=True, allow_in_transaction_rollback=True)
 
 
 def _discard_library_snapshot(snap):

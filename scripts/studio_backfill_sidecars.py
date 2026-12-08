@@ -11,9 +11,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import studio_original_pending as original_pending
+from library_write_guard import (
+    CatalogBaseline,
+    CatalogWriteGuardError,
+    decode_catalog_bytes,
+    verify_catalog_transition,
+)
 from studio_publish_icloud import (
     AUDIO_NAME,
     LIBRARY_SCHEMA,
+    _JOB_ID,
     _record_identity,
     _revision_files,
     atomic_write_json,
@@ -519,6 +526,24 @@ def rollback_batch(
         }
 
 
+def _assert_restore_catalog_transition(live_bytes: bytes, candidate_bytes: bytes) -> None:
+    """Fail closed: refuse shrink / v2→flat / generation regress before any restore overwrite."""
+    try:
+        prior, by_id = decode_catalog_bytes(live_bytes, id_pattern=_JOB_ID)
+    except CatalogWriteGuardError as error:
+        raise BackfillError(f'应急恢复：无法解析活库清单（{error}）') from None
+    baseline = CatalogBaseline(
+        old_index=live_bytes,
+        prior=prior,
+        old_ids=frozenset(by_id),
+        verified_empty=False,
+    )
+    try:
+        verify_catalog_transition(baseline, candidate_bytes, id_pattern=_JOB_ID)
+    except CatalogWriteGuardError as error:
+        raise BackfillError(f'应急恢复拒绝覆盖：{error}') from None
+
+
 def restore_catalog_from_orig(
     library: Path,
     *,
@@ -537,6 +562,7 @@ def restore_catalog_from_orig(
         if orig_sha != expected_orig_sha256:
             raise BackfillError('冻结副本 SHA-256 与基线不匹配')
         decode_library_index(orig_bytes.decode('utf-8'))
+        _assert_restore_catalog_transition(live_before, orig_bytes)
 
         tmp = library / f'.library.json.restore.{os.getpid()}.tmp'
         try:
