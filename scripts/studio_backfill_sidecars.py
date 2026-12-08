@@ -45,6 +45,9 @@ from studio_sidecars import (
     transcript_loses_published_chinese,
     restore_published_summary_line,
     restore_published_point_listen_chinese,
+    restore_published_extract_body_chinese,
+    published_has_chinese_point_listen,
+    should_skip_english_point_listen_when_absent,
     rebind_point_listen_to_ready_deep,
     normalize_transcript_hash,
     validate_extract_packet,
@@ -318,12 +321,47 @@ def apply_incremental_backfill(
                             )
                         except OSError:
                             restored_pl = None
-                    if not keep_published_pl:
-                        if pl_target.exists() or pl_target.is_symlink():
-                            pl_target.unlink()
-                        original_pending.write_bytes(
-                            pl_target, restored_pl if restored_pl is not None else pending_point_listen_raw,
+                    skip_english_pl = False
+                    if (
+                        not keep_published_pl
+                        and restored_pl is None
+                        and not (pl_target.is_file() and not pl_target.is_symlink())
+                    ):
+                        # 第三十九关：库里无点段，补绑点段整份无中文，库里 extract 仍有中文正文 → 不写入。
+                        try:
+                            incoming_pl_for_skip = decode_json_strict(pending_point_listen_raw)
+                        except SidecarError:
+                            incoming_pl_for_skip = None
+                        published_extracts_for_skip: list[dict] = []
+                        for ext_name in EXTRACT_FILES:
+                            # 查库里旧对象正文（stage 可能已被本轮英文化，不能拿来当「仍有中文」依据）。
+                            ext_path = old_dir / ext_name
+                            if not (ext_path.is_file() and not ext_path.is_symlink()):
+                                continue
+                            try:
+                                published_extracts_for_skip.append(
+                                    validate_extract_packet(
+                                        original_pending.read_bytes(ext_path), episode_id=ep_id,
+                                    )['packet']
+                                )
+                            except (SidecarError, OSError):
+                                continue
+                        skip_english_pl = should_skip_english_point_listen_when_absent(
+                            incoming_pl_for_skip if isinstance(incoming_pl_for_skip, dict) else None,
+                            published_pl_present=False,
+                            published_extract_packets=published_extracts_for_skip,
                         )
+                    if not keep_published_pl:
+                        if skip_english_pl:
+                            # 第三十九关：保持无点段，让 App 回退读中文 extract。
+                            if pl_target.exists() or pl_target.is_symlink():
+                                pl_target.unlink()
+                        else:
+                            if pl_target.exists() or pl_target.is_symlink():
+                                pl_target.unlink()
+                            original_pending.write_bytes(
+                                pl_target, restored_pl if restored_pl is not None else pending_point_listen_raw,
+                            )
                     # else: 第二十五 / 三十二关保留库里更全或等量更长点段
 
                 audio_sha = original_pending.file_digest(stage / AUDIO_NAME)
@@ -519,6 +557,44 @@ def apply_incremental_backfill(
                     if restored is not None:
                         staged_ext.unlink(missing_ok=True)
                         original_pending.write_bytes(staged_ext, restored)
+
+                # 第四十关：无中文点段主路径时，补绑不得把 extract 正文整份换成纯英文。
+                published_pl_for_body = None
+                old_pl_path = old_dir / POINT_LISTEN_FILE
+                # 以「写入后 stage 上的点段」为准：若本轮补绑写入了中文点段，则已有主路径，不触发。
+                stage_pl_path = stage / POINT_LISTEN_FILE
+                pl_path_for_body = (
+                    stage_pl_path
+                    if stage_pl_path.is_file() and not stage_pl_path.is_symlink()
+                    else old_pl_path
+                )
+                if pl_path_for_body.is_file() and not pl_path_for_body.is_symlink():
+                    try:
+                        published_pl_for_body = decode_json_strict(
+                            original_pending.read_bytes(pl_path_for_body),
+                        )
+                    except (SidecarError, OSError):
+                        published_pl_for_body = None
+                if not published_has_chinese_point_listen(
+                    published_pl_for_body if isinstance(published_pl_for_body, dict) else None,
+                ):
+                    for ext_name in EXTRACT_FILES:
+                        staged_ext = stage / ext_name
+                        old_ext = old_dir / ext_name
+                        if not (staged_ext.is_file() and not staged_ext.is_symlink()):
+                            continue
+                        if not (old_ext.is_file() and not old_ext.is_symlink()):
+                            continue
+                        try:
+                            restored_body = restore_published_extract_body_chinese(
+                                original_pending.read_bytes(staged_ext),
+                                original_pending.read_bytes(old_ext),
+                            )
+                        except OSError:
+                            restored_body = None
+                        if restored_body is not None:
+                            staged_ext.unlink(missing_ok=True)
+                            original_pending.write_bytes(staged_ext, restored_body)
 
                 new_files = _revision_files(stage)
                 new_sha = original_pending.digest(original_pending.json_bytes(new_files))

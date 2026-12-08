@@ -1575,3 +1575,278 @@ def test_c38_revision_republish_keeps_chinese_when_some_lines_turn_english(tmp_p
     cur = _current_revision_dir(library, job.name)
     assert (cur / 'transcript_zh.json').read_bytes() == tr_bytes
     assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+
+# ---------------------------------------------------------------------------
+# 第三十九关：库里无点段时，再发布纯英文点段不得写入（extract 仍有中文正文）。
+# 第四十关：无中文点段主路径时，再发布不得把 extract 正文整份换成纯英文。
+# ---------------------------------------------------------------------------
+
+_C39_EN_VP = 'English viewpoint text long enough for the point listen row'
+
+
+def _c39_remove_library_point_listen(library: Path, ep_id: str) -> Path:
+    """Move the episode to a new CAS object that truly has no point-listen.json."""
+    import shutil
+    import tempfile
+
+    cur = _current_revision_dir(library, ep_id)
+    listing = library / 'library.json'
+    data = json.loads(listing.read_text(encoding='utf-8'))
+    row = next(r for r in data['episodes'] if r.get('id') == ep_id)
+    old_rev = row['media_revision']
+    with tempfile.TemporaryDirectory(prefix='.c39-nopl-', dir=library) as tmp:
+        stage = Path(tmp)
+        for entry in cur.iterdir():
+            if entry.name == 'point-listen.json':
+                continue
+            shutil.copy2(entry, stage / entry.name)
+        files = {entry.name: original_pending.file_digest(entry) for entry in sorted(stage.iterdir())}
+        new_sha = original_pending.digest(original_pending.json_bytes(files))
+        final = library / 'objects' / new_sha
+        if final.exists():
+            raise AssertionError(f'unexpected existing object {new_sha}')
+        stage.rename(final)
+        # tempfile cleanup must not remove renamed dir: recreate empty tmp
+        stage.mkdir()
+    row['media_revision'] = {
+        **old_rev,
+        'sha256': new_sha,
+        'path': f'objects/{new_sha}',
+        'previous_path': old_rev.get('path') or '',
+        'files': files,
+    }
+    _write_json(listing, data)
+    assert not (final / 'point-listen.json').exists()
+    return final
+
+
+def _c39_english_pl_from_extract(job: Path, extract_dir: Path) -> dict:
+    pkt = json.loads((extract_dir / 'extract.json').read_text(encoding='utf-8'))
+    audio_sha = sha256_file(extract_dir / 'output.mp3')
+    return {
+        'schema_version': 1,
+        'work_id': job.name,
+        'packet_id': pkt['packet_id'],
+        'transcript_hash': pkt['transcript_hash'],
+        'audio_sha256': audio_sha,
+        'timeline': 'output.mp3.seconds',
+        'viewpoints': [
+            {
+                'id': 'claim-1',
+                'viewpoint_text': _C39_EN_VP,
+                'span': '第一段中文译稿内容足够长',
+                't_start': 0.0,
+                't_end': 1.0,
+                'source_kind': 'claim',
+                'source_point_id': '1',
+            },
+            {
+                'id': 'method-1',
+                'viewpoint_text': _C39_EN_VP + ' method',
+                'span': '第二段中文译稿内容足够长',
+                't_start': 1.0,
+                't_end': 2.0,
+                'source_kind': 'method',
+                'source_point_id': '1',
+            },
+        ],
+    }
+
+
+def _c40_english_extract_body(pkt: dict) -> dict:
+    out = json.loads(json.dumps(pkt))
+    for claim in out.get('claims') or []:
+        if isinstance(claim, dict):
+            claim['text'] = 'English claim text about the topic that is long enough to be comparable'
+    for method in out.get('methods') or []:
+        if isinstance(method, dict):
+            method['title'] = 'English method title long enough to compare'
+            method['steps'] = ['English step content that is long enough to compare here']
+    for question in out.get('open_questions') or []:
+        if isinstance(question, dict):
+            question['text'] = 'English open question text long enough to compare'
+    return out
+
+
+def _c40_body_texts(folder: Path, name: str = 'extract.json') -> list[str]:
+    pkt = json.loads((folder / name).read_text(encoding='utf-8'))
+    texts: list[str] = []
+    for claim in pkt.get('claims') or []:
+        if isinstance(claim, dict) and isinstance(claim.get('text'), str):
+            texts.append(claim['text'])
+    for method in pkt.get('methods') or []:
+        if not isinstance(method, dict):
+            continue
+        if isinstance(method.get('title'), str):
+            texts.append(method['title'])
+        for step in method.get('steps') or []:
+            if isinstance(step, str):
+                texts.append(step)
+    for question in pkt.get('open_questions') or []:
+        if isinstance(question, dict) and isinstance(question.get('text'), str):
+            texts.append(question['text'])
+    return texts
+
+
+def test_c39_revision_republish_skips_english_point_listen_when_library_has_none(tmp_path):
+    library, job, first_dir, _pl = _published_revision_with_rich_point_listen(tmp_path)
+    cur0 = _c39_remove_library_point_listen(library, job.name)
+    zh_claims = json.loads((cur0 / 'extract.json').read_text(encoding='utf-8'))['claims'][0]['text']
+    assert any('\u4e00' <= ch <= '\u9fff' for ch in zh_claims)
+
+    for name in ('extract.json', 'extract.live.json', 'point-listen.json'):
+        (job / name).unlink(missing_ok=True)
+    for name in ('extract.json', 'extract.live.json'):
+        _write_json(job / name, json.loads((cur0 / name).read_text(encoding='utf-8')))
+    _write_json(job / 'point-listen.json', _c39_english_pl_from_extract(job, cur0))
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    if (cur / 'point-listen.json').is_file():
+        texts = [
+            row.get('viewpoint_text')
+            for row in json.loads((cur / 'point-listen.json').read_text(encoding='utf-8')).get('viewpoints') or []
+            if isinstance(row, dict)
+        ]
+        assert any('\u4e00' <= ch <= '\u9fff' for text in texts for ch in (text or ''))
+        assert all(_C39_EN_VP not in (text or '') for text in texts)
+    else:
+        # 无点段 → App 回退读中文 extract
+        assert any('\u4e00' <= ch <= '\u9fff' for ch in zh_claims)
+
+
+def test_c39_revision_republish_writes_chinese_point_listen_when_library_has_none(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    cur0 = _c39_remove_library_point_listen(library, job.name)
+    incoming = json.loads(json.dumps(pl))
+    incoming['viewpoints'][0]['viewpoint_text'] = incoming['viewpoints'][0]['viewpoint_text'] + '（新）'
+    for name in ('extract.json', 'extract.live.json'):
+        _write_json(job / name, json.loads((cur0 / name).read_text(encoding='utf-8')))
+    _write_json(job / 'point-listen.json', incoming)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    staged = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
+    assert staged['viewpoints'][0]['viewpoint_text'].endswith('（新）')
+
+
+def test_c39_helper_skip_english_point_listen_rules():
+    from studio_sidecars import should_skip_english_point_listen_when_absent
+
+    en_pl = {
+        'viewpoints': [
+            {'id': '1', 'viewpoint_text': 'English only viewpoint text'},
+            {'id': '2', 'viewpoint_text': 'Another english viewpoint'},
+        ]
+    }
+    zh_pl = {'viewpoints': [{'id': '1', 'viewpoint_text': '中文点段文案足够长'}]}
+    zh_extract = {
+        'mode': 'deep',
+        'status': 'ready',
+        'claims': [{'id': '1', 'text': '中文观点正文足够长', 'status': 'confirmed'}],
+        'methods': [],
+        'open_questions': [],
+    }
+    en_extract = {
+        'mode': 'deep',
+        'status': 'ready',
+        'claims': [{'id': '1', 'text': 'English claim only', 'status': 'confirmed'}],
+        'methods': [],
+        'open_questions': [],
+    }
+    assert should_skip_english_point_listen_when_absent(
+        en_pl, published_pl_present=False, published_extract_packets=[zh_extract],
+    ) is True
+    assert should_skip_english_point_listen_when_absent(
+        zh_pl, published_pl_present=False, published_extract_packets=[zh_extract],
+    ) is False
+    assert should_skip_english_point_listen_when_absent(
+        en_pl, published_pl_present=True, published_extract_packets=[zh_extract],
+    ) is False
+    assert should_skip_english_point_listen_when_absent(
+        en_pl, published_pl_present=False, published_extract_packets=[en_extract],
+    ) is False
+
+
+def test_c40_revision_republish_restores_chinese_extract_body_when_no_point_listen(tmp_path):
+    library, job, first_dir, _pl = _published_revision_with_rich_point_listen(tmp_path)
+    cur0 = _c39_remove_library_point_listen(library, job.name)
+    zh_body = _c40_body_texts(cur0)
+    assert any('一' <= ch <= '鿿' for text in zh_body for ch in text)
+
+    for name in ('extract.json', 'extract.live.json', 'point-listen.json'):
+        (job / name).unlink(missing_ok=True)
+    for name in ('extract.json', 'extract.live.json'):
+        pkt = json.loads((cur0 / name).read_text(encoding='utf-8'))
+        _write_json(job / name, _c40_english_extract_body(pkt))
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    after = _c40_body_texts(cur)
+    assert any('一' <= ch <= '鿿' for text in after for ch in text)
+    assert 'English claim text about the topic that is long enough to be comparable' not in after
+
+
+def test_c40_revision_republish_allows_english_extract_when_chinese_point_listen_exists(tmp_path):
+    library, job, first_dir, _pl = _published_revision_with_rich_point_listen(tmp_path)
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    for name in ('extract.json', 'extract.live.json', 'point-listen.json'):
+        (job / name).unlink(missing_ok=True)
+    for name in ('extract.json', 'extract.live.json'):
+        pkt = json.loads((first_dir / name).read_text(encoding='utf-8'))
+        _write_json(job / name, _c40_english_extract_body(pkt))
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+    after = _c40_body_texts(cur)
+    assert 'English claim text about the topic that is long enough to be comparable' in after
+
+
+def test_c40_helper_extract_body_chinese_loss_rules():
+    from studio_sidecars import (
+        extract_loses_published_body_chinese,
+        restore_published_extract_body_chinese,
+        published_has_chinese_point_listen,
+    )
+
+    zh = {
+        'packet_id': 'p',
+        'claims': [{'id': '1', 'text': '中文观点正文足够长', 'status': 'confirmed'}],
+        'methods': [{'id': '1', 'title': '中文方法标题', 'steps': ['中文步骤足够长'], 'status': 'candidate'}],
+        'open_questions': [{'id': '1', 'text': '中文开放问题', 'status': 'candidate'}],
+    }
+    en = {
+        'packet_id': 'p2',
+        'claims': [{'id': '1', 'text': 'English claim text', 'status': 'confirmed'}],
+        'methods': [{'id': '1', 'title': 'English method', 'steps': ['English step'], 'status': 'candidate'}],
+        'open_questions': [{'id': '1', 'text': 'English question', 'status': 'candidate'}],
+    }
+    mixed = json.loads(json.dumps(en))
+    mixed['claims'][0]['text'] = '仍有中文的观点'
+    assert extract_loses_published_body_chinese(zh, en) is True
+    assert extract_loses_published_body_chinese(zh, mixed) is False
+    assert extract_loses_published_body_chinese(zh, zh) is False
+    assert extract_loses_published_body_chinese(en, zh) is False
+
+    dump = lambda d: (json.dumps(d, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    restored = json.loads(restore_published_extract_body_chinese(dump(en), dump(zh)))
+    assert restored['packet_id'] == 'p2'
+    assert restored['claims'][0]['text'] == '中文观点正文足够长'
+    assert restored['methods'][0]['title'] == '中文方法标题'
+    assert restored['methods'][0]['steps'] == ['中文步骤足够长']
+    assert restored['open_questions'][0]['text'] == '中文开放问题'
+    assert restore_published_extract_body_chinese(dump(mixed), dump(zh)) is None
+
+    assert published_has_chinese_point_listen(
+        {'viewpoints': [{'id': '1', 'viewpoint_text': '中文点段'}]}
+    ) is True
+    assert published_has_chinese_point_listen(
+        {'viewpoints': [{'id': '1', 'viewpoint_text': 'English only'}]}
+    ) is False
+    assert published_has_chinese_point_listen(None) is False

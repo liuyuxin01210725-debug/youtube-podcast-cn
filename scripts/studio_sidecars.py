@@ -1752,5 +1752,192 @@ def rebind_point_listen_to_ready_deep(
     if pl_pid.strip() in candidates:
         return None
     updated = copy.deepcopy(index)
+
     updated['packet_id'] = candidates[0]
     return updated
+
+
+_EXTRACT_BODY_LISTS = ('claims', 'methods', 'open_questions')
+
+
+def _text_has_chinese(value: object) -> bool:
+    return isinstance(value, str) and any('\u4e00' <= char <= '\u9fff' for char in value)
+
+
+def _extract_displayed_body_texts(packet: dict | None) -> list[str] | None:
+    """User-visible extract body strings from claims / methods / open_questions.
+
+    claims / open_questions → text；methods → title + steps。discarded 条目不计。
+    Returns None when packet is not a dict (caller treats as unread).
+    """
+    if not isinstance(packet, dict):
+        return None
+    texts: list[str] = []
+    for key in _EXTRACT_BODY_LISTS:
+        items = packet.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict) or item.get('status') == 'discarded':
+                continue
+            if key == 'methods':
+                title = item.get('title')
+                if isinstance(title, str) and title.strip():
+                    texts.append(title)
+                steps = item.get('steps')
+                if isinstance(steps, list):
+                    for step in steps:
+                        if isinstance(step, str) and step.strip():
+                            texts.append(step)
+            else:
+                text = item.get('text')
+                if isinstance(text, str) and text.strip():
+                    texts.append(text)
+    return texts
+
+
+def extract_packet_body_has_chinese(packet: dict | None) -> bool:
+    """True when extract claims/methods/open_questions visible body contains Chinese."""
+    texts = _extract_displayed_body_texts(packet)
+    if not texts:
+        return False
+    return any(_text_has_chinese(text) for text in texts)
+
+
+def published_has_chinese_point_listen(published: dict | None) -> bool:
+    """True when library point-listen.json has at least one displayed Chinese viewpoint_text."""
+    texts = _displayed_point_listen_texts(published)
+    if not texts:
+        return False
+    return any(_text_has_chinese(text) for text in texts)
+
+
+def point_listen_incoming_all_non_chinese(incoming: dict | None) -> bool:
+    """True when incoming displayed viewpoint_text rows exist and none contain Chinese."""
+    texts = _displayed_point_listen_texts(incoming)
+    if texts is None or not texts:
+        return False
+    return not any(_text_has_chinese(text) for text in texts)
+
+
+def should_skip_english_point_listen_when_absent(
+    incoming: dict | None,
+    *,
+    published_pl_present: bool,
+    published_extract_packets: list[dict] | None,
+) -> bool:
+    """第三十九关：库里无点段，任务点段可见文案全无中文，库里 extract 仍有中文正文 → 不写入。
+
+    首发 / 音频变化由调用方排除。任务点段含中文 → False（照写）。
+    """
+    if published_pl_present:
+        return False
+    if not point_listen_incoming_all_non_chinese(incoming):
+        return False
+    packets = published_extract_packets or []
+    return any(extract_packet_body_has_chinese(packet) for packet in packets)
+
+
+def extract_loses_published_body_chinese(
+    published: dict | None,
+    incoming: dict | None,
+) -> bool:
+    """True when published extract body has Chinese and incoming body is wholly non-Chinese.
+
+    第四十关（整份）：claims / methods / open_questions 可见正文从中文变成纯英文。
+    部分条仍含中文 → False。任一侧无正文可计 → False。
+    """
+    published_texts = _extract_displayed_body_texts(published)
+    incoming_texts = _extract_displayed_body_texts(incoming)
+    if not published_texts or not incoming_texts:
+        return False
+    published_cjk = any(_text_has_chinese(text) for text in published_texts)
+    incoming_cjk = any(_text_has_chinese(text) for text in incoming_texts)
+    return published_cjk and not incoming_cjk
+
+
+def _extract_body_item_keys(key: str, item: dict) -> list[tuple[str, str]]:
+    keys: list[tuple[str, str]] = []
+    item_id = item.get('id')
+    if item_id is not None and str(item_id).strip():
+        keys.append(('id', str(item_id).strip()))
+    point_type = item.get('point_type')
+    if isinstance(point_type, str) and point_type.strip():
+        keys.append(('point_type', point_type.strip()))
+    return keys
+
+
+def _copy_extract_body_fields(key: str, dest: dict, source: dict) -> None:
+    if key == 'methods':
+        if 'title' in source:
+            dest['title'] = source['title']
+        if 'steps' in source:
+            dest['steps'] = copy.deepcopy(source['steps'])
+        return
+    if 'text' in source:
+        dest['text'] = source['text']
+
+
+def _merge_published_extract_body_texts(staged: dict, published: dict) -> dict | None:
+    """Copy library Chinese body fields into matching incoming extract rows (body only)."""
+    merged = copy.deepcopy(staged)
+    matched_any = False
+    for key in _EXTRACT_BODY_LISTS:
+        staged_items = merged.get(key)
+        published_items = published.get(key)
+        if not isinstance(staged_items, list) or not isinstance(published_items, list):
+            continue
+        published_live = [
+            item for item in published_items
+            if isinstance(item, dict) and item.get('status') != 'discarded'
+        ]
+        staged_live = [
+            item for item in staged_items
+            if isinstance(item, dict) and item.get('status') != 'discarded'
+        ]
+        if not published_live or not staged_live:
+            continue
+        used: set[int] = set()
+        matched = 0
+        for item in staged_live:
+            item_keys = _extract_body_item_keys(key, item)
+            for idx, pub in enumerate(published_live):
+                if idx in used:
+                    continue
+                if any(k in _extract_body_item_keys(key, pub) for k in item_keys):
+                    _copy_extract_body_fields(key, item, pub)
+                    used.add(idx)
+                    matched += 1
+                    break
+        if matched == 0 and len(staged_live) == len(published_live):
+            for item, pub in zip(staged_live, published_live):
+                _copy_extract_body_fields(key, item, pub)
+            matched = len(staged_live)
+        if matched:
+            matched_any = True
+    if not matched_any or not extract_packet_body_has_chinese(merged):
+        return None
+    return merged
+
+
+def restore_published_extract_body_chinese(staged_raw: bytes, published_raw: bytes) -> bytes | None:
+    """Return extract bytes with library Chinese body restored, or None if no change.
+
+    第四十关：库里 extract 正文含中文，任务 / 补绑整份纯英文 → 以 incoming 为底，
+    只把对应条目的正文（claims/open_questions 的 text，methods 的 title+steps）换回库里中文；
+    其余字段（含 summary_line、packet_id、status）跟带来的那份。
+    调用方仅在「无中文点段主路径」时启用（见 published_has_chinese_point_listen）。
+    """
+    try:
+        staged = decode_json_strict(staged_raw)
+        published = decode_json_strict(published_raw)
+    except (SidecarError, ValueError, RecursionError):
+        return None
+    if not isinstance(staged, dict) or not isinstance(published, dict):
+        return None
+    if not extract_loses_published_body_chinese(published, staged):
+        return None
+    merged = _merge_published_extract_body_texts(staged, published)
+    if merged is None:
+        return None
+    return (json.dumps(merged, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
