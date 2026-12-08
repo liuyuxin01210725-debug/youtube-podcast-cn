@@ -1367,6 +1367,7 @@ private struct EpisodeCaptionsPane: View {
             HStack(spacing: 10) {
                 if let anchor = returnAnchor {
                     HStack(spacing: 4) {
+                        // 第八十三关：jumpReturnBack → performPolicySeek 在不可播时直接 return → 置灰禁用。
                         Button(action: onReturnBack) {
                             Label("回到刚才 \(listenClock(anchor.previousSeconds))", systemImage: "arrow.uturn.left")
                                 .font(.subheadline.weight(.medium))
@@ -1374,6 +1375,25 @@ private struct EpisodeCaptionsPane: View {
                                 .padding(.vertical, 8)
                         }
                         .buttonStyle(.plain)
+                        .disabled(
+                            episode.unavailableReason != nil
+                                || !episode.isPlayableNow
+                                || player.errorText != nil
+                                || !player.isCurrent(episode)
+                        )
+                        .opacity(
+                            (
+                                episode.unavailableReason == nil
+                                    && episode.isPlayableNow
+                                    && player.errorText == nil
+                                    && player.isCurrent(episode)
+                            ) ? 1 : 0.35
+                        )
+                        .accessibilityLabel(
+                            episode.unavailableReason?.rawValue
+                                ?? player.errorText
+                                ?? "回到刚才 \(listenClock(anchor.previousSeconds))"
+                        )
                         .accessibilityIdentifier("player.seek.returnBack")
 
                         Button(action: onDismissReturnBack) {

@@ -1439,3 +1439,53 @@ class SentencePlayFromHereDisabledEightyFirst(unittest.TestCase):
         note = src[src.index("        case .note:"): src.index("        case .playFromHere:")]
         self.assertNotIn(".disabled(", note)
         self.assertIn('Label("对这句留一句", systemImage: "square.and.pencil")', note)
+
+
+class ReturnBackDisabledWhenUnplayableEightyThird(unittest.TestCase):
+    """第八十三关（交互 · 第七十六关同款）：字幕页「回到刚才」浮条在不可播时置灰禁用。
+    旧：浮条按钮照常可点；`jumpReturnBack` → `performPolicySeek` 在不可用 / 音频未落地 /
+    非当前集时直接 return（errorText 非空时也常无可用音轨）→ 点了无反应（t137u 继续改）。
+    新：按钮 `.disabled(不可用 || !isPlayableNow || errorText || !isCurrent)` + opacity 0.35；
+    无障碍禁用时读既有不可用原因 / errorText。关闭钮、「回到当前」（仅滚屏）不变。"""
+
+    PLAYER = APP / "PlayerView.swift"
+
+    def _return_back_button(self) -> str:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("private func floatingReturnBar(scroll: ScrollViewProxy) -> some View {")
+        body = src[start:src.index("\n    }\n", start)]
+        b = body.index("Button(action: onReturnBack)")
+        return body[b:body.index('.accessibilityIdentifier("player.seek.returnBack")', b) + len('.accessibilityIdentifier("player.seek.returnBack")')]
+
+    def test_return_back_disabled_when_unplayable(self) -> None:
+        btn = self._return_back_button()
+        self.assertIn("Button(action: onReturnBack)", btn)
+        self.assertIn(".disabled(", btn)
+        self.assertIn("episode.unavailableReason != nil", btn)
+        self.assertIn("!episode.isPlayableNow", btn)
+        self.assertIn("player.errorText != nil", btn)
+        self.assertIn("!player.isCurrent(episode)", btn)
+        self.assertIn(".opacity(", btn)
+
+    def test_a11y_reuses_existing_reason(self) -> None:
+        btn = self._return_back_button()
+        self.assertIn("episode.unavailableReason?.rawValue", btn)
+        self.assertIn("player.errorText", btn)
+
+    def test_dismiss_and_back_to_current_unchanged(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("private func floatingReturnBar(scroll: ScrollViewProxy) -> some View {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn('Button(action: onDismissReturnBack)', body)
+        self.assertIn('.accessibilityIdentifier("player.seek.returnBack.dismiss")', body)
+        self.assertIn('Label("回到当前", systemImage: "arrow.up")', body)
+        # 关闭钮本身无 .disabled
+        dismiss = body[body.index("Button(action: onDismissReturnBack)"): body.index('.accessibilityIdentifier("player.seek.returnBack.dismiss")')]
+        self.assertNotIn(".disabled(", dismiss)
+
+    def test_seek_guard_unchanged(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("    private func performPolicySeek(")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("        guard episode.unavailableReason == nil,", body)
+        self.assertIn("              episode.isPlayableNow,", body)
