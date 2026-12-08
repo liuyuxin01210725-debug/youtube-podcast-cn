@@ -1464,7 +1464,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                             )
                         )
                 if keep_published_extract:
-                    # 第二十二/二十三关：任务导读非可展示（含空深度），库里是可展示深度 → 保留库里那份。
+                    # 第二十二–二十四关：任务导读非可展示（含空深度）或预标 stale，库里是 ready 可展示深度 → 保留库里那份。
                     if not (stage / ext_name).exists():
                         original_pending.write_bytes(
                             stage / ext_name, original_pending.read_bytes(published_ext),
