@@ -341,7 +341,7 @@ struct ListenNoteSection: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(2)
-                            Text("点开即播 · 库内已有")
+                            Text("点开查看 · 库内已有")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
