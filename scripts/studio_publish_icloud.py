@@ -61,6 +61,7 @@ from studio_sidecars import (
     transcript_loses_published_chinese,
     restore_published_summary_line,
     restore_published_point_listen_chinese,
+    rebind_point_listen_to_ready_deep,
 )
 from studio_speakers import validate_speaker_voices
 from temporary_audio import sha256_file
@@ -1706,6 +1707,25 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                 )
                 if audio_changed or not has_ready_deep:
                     (stage / POINT_LISTEN_FILE).unlink(missing_ok=True)
+                elif not audio_changed:
+                    # 第三十七关：任务未带点段、继承库里点段，但导读已换编号 → 改绑而非校验失败。
+                    try:
+                        inherited_pl = decode_json_strict(
+                            original_pending.read_bytes(stage / POINT_LISTEN_FILE),
+                        )
+                    except SidecarError:
+                        inherited_pl = None
+                    rebound = rebind_point_listen_to_ready_deep(
+                        inherited_pl if isinstance(inherited_pl, dict) else None,
+                        ready_deep_packets=stage_extract_packets,
+                        staged_transcript_hash=new_transcript_hash,
+                    )
+                    if rebound is not None:
+                        (stage / POINT_LISTEN_FILE).unlink(missing_ok=True)
+                        original_pending.write_bytes(
+                            stage / POINT_LISTEN_FILE,
+                            (json.dumps(rebound, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+                        )
         if not (stage / POINT_LISTEN_FILE).exists() and job_deep_packets and tr_summary.get('timeline') == 'output.mp3.seconds':
             for pkt in job_deep_packets:
                 generated_pl = build_point_listen_from_bound_segments(

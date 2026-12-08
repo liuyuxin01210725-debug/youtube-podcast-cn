@@ -1478,19 +1478,57 @@ def transcript_lines_contain_cjk(transcript_summary: dict | None) -> bool:
     return False
 
 
+def _transcript_cjk_non_cjk_display_counts(transcript_summary: dict | None) -> tuple[int, int] | None:
+    """Count displayed transcript lines that contain CJK vs those that do not.
+
+    Blank / missing display_text lines are skipped. Returns None when the summary
+    shape cannot be read.
+    """
+    if not isinstance(transcript_summary, dict):
+        return None
+    lines = transcript_summary.get('lines')
+    if not isinstance(lines, list):
+        return None
+    cjk = 0
+    non_cjk = 0
+    for line in lines:
+        text = line.get('display_text') if isinstance(line, dict) else None
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if any(chr(0x4e00) <= char <= chr(0x9fff) for char in text):
+            cjk += 1
+        else:
+            non_cjk += 1
+    return cjk, non_cjk
+
+
 def transcript_loses_published_chinese(
     published_summary: dict | None,
     incoming_summary: dict | None,
 ) -> bool:
-    """True when a republish / backfill would replace a Chinese transcript with an all non-Chinese one.
+    """True when a republish / backfill would lose published Chinese transcript copy.
 
     第三十三关：库里已发布译稿的显示行含中文，而任务 / 补绑带来的译稿显示行完全没有中文
     （例如 chinese/zh 被英文原文顶掉）→ 保留库里那份译稿。调用方只在同音频时使用。
+
+    第三十八关（加严）：库里含中文显示行，任务使「含中文的显示行数量下降」且「纯英文 /
+    无中文显示行数量上升」→ 同样视为丢失中文译稿并保留库里字节。合法中文重译若只是
+    合句 / 精简（中文行变少但没有新增纯英文行）→ False，不误伤。
     任一侧无法解析 → False（交给既有校验）。
     """
     if not isinstance(published_summary, dict) or not isinstance(incoming_summary, dict):
         return False
-    return transcript_lines_contain_cjk(published_summary) and not transcript_lines_contain_cjk(incoming_summary)
+    if transcript_lines_contain_cjk(published_summary) and not transcript_lines_contain_cjk(incoming_summary):
+        return True
+    counts = _transcript_cjk_non_cjk_display_counts(published_summary)
+    incoming_counts = _transcript_cjk_non_cjk_display_counts(incoming_summary)
+    if counts is None or incoming_counts is None:
+        return False
+    published_cjk, published_non = counts
+    incoming_cjk, incoming_non = incoming_counts
+    if published_cjk <= 0:
+        return False
+    return incoming_cjk < published_cjk and incoming_non > published_non
 
 
 def extract_summary_line_text(packet: dict | None) -> str:
@@ -1665,3 +1703,54 @@ def restore_published_point_listen_chinese(staged_raw: bytes, published_raw: byt
     if merged is None:
         return None
     return (json.dumps(merged, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
+def rebind_point_listen_to_ready_deep(
+    index: dict | None,
+    *,
+    ready_deep_packets: list[dict],
+    staged_transcript_hash: str | None,
+) -> dict | None:
+    """Retarget inherited point-listen.packet_id onto a same-hash ready deep extract.
+
+    第三十七关：同音频补绑 / 再发布换了导读编号（extract packet_id），但任务 / 补绑未带
+    point-listen.json 时，不得剥掉库里已有点段；把 packet_id 改绑到与当前译稿哈希对齐的
+    第一条 ready 深度导读，viewpoint_text 等其余字段原样保留。发布 / 补绑仍成功。
+
+    不适用（返回 None）时：
+    - 点段本就已对齐某条 ready deep；
+    - 点段 transcript_hash 与当前译稿不一致（真 stale，交给既有剥除 / 校验）；
+    - 没有可对齐的 ready deep。
+    """
+    if not isinstance(index, dict):
+        return None
+    staged_hash = normalize_transcript_hash(staged_transcript_hash)
+    if not staged_hash:
+        return None
+    pl_pid = index.get('packet_id')
+    if not isinstance(pl_pid, str) or not pl_pid.strip():
+        return None
+    pl_hash = normalize_transcript_hash(index.get('transcript_hash'))
+    if pl_hash != staged_hash:
+        return None
+
+    candidates: list[str] = []
+    for pkt in ready_deep_packets:
+        if not isinstance(pkt, dict):
+            continue
+        if pkt.get('status') != 'ready' or pkt.get('mode') == 'light':
+            continue
+        if is_placeholder_deep_packet(pkt):
+            continue
+        if normalize_transcript_hash(pkt.get('transcript_hash')) != staged_hash:
+            continue
+        pid = pkt.get('packet_id')
+        if isinstance(pid, str) and pid.strip() and pid.strip() not in candidates:
+            candidates.append(pid.strip())
+    if not candidates:
+        return None
+    if pl_pid.strip() in candidates:
+        return None
+    updated = copy.deepcopy(index)
+    updated['packet_id'] = candidates[0]
+    return updated

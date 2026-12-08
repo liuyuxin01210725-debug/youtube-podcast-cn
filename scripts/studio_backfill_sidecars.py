@@ -45,6 +45,7 @@ from studio_sidecars import (
     transcript_loses_published_chinese,
     restore_published_summary_line,
     restore_published_point_listen_chinese,
+    rebind_point_listen_to_ready_deep,
     normalize_transcript_hash,
     validate_extract_packet,
     validate_point_listen,
@@ -422,7 +423,27 @@ def apply_incremental_backfill(
                             )
                         )
                     if not inherited_pl_valid:
-                        (stage / POINT_LISTEN_FILE).unlink(missing_ok=True)
+                        # 第三十七关：换导读编号且未带点段 → 改绑到新 ready deep，而不是剥掉。
+                        rebound = None
+                        if isinstance(inherited_pl_obj, dict) and staged_transcript_hash:
+                            ready_packets = [
+                                info['packet']
+                                for info in extract_infos
+                                if info.get('is_deep_ready')
+                            ]
+                            rebound = rebind_point_listen_to_ready_deep(
+                                inherited_pl_obj,
+                                ready_deep_packets=ready_packets,
+                                staged_transcript_hash=staged_transcript_hash,
+                            )
+                        if rebound is not None:
+                            (stage / POINT_LISTEN_FILE).unlink(missing_ok=True)
+                            original_pending.write_bytes(
+                                stage / POINT_LISTEN_FILE,
+                                (json.dumps(rebound, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+                            )
+                        else:
+                            (stage / POINT_LISTEN_FILE).unlink(missing_ok=True)
 
                 pl_info: dict | None = None
                 if (stage / POINT_LISTEN_FILE).exists():
