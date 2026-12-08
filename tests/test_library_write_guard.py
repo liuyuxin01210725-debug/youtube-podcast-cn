@@ -495,3 +495,65 @@ def test_snapshot_restore_refuses_corrupt_or_mismatched_library_json(tmp_path):
     with pytest.raises(snapshot_mod.SnapshotError, match='校验和不匹配'):
         snapshot_mod.restore(snap_dir, library=library)
     assert (library / 'library.json').read_bytes() == before
+
+
+# ---------------------------------------------------------------------------
+# Class 18: same ID set still refuses v2→flat and generation regression
+# ---------------------------------------------------------------------------
+
+
+def test_guard_refuses_v2_to_flat_when_ids_unchanged(tmp_path):
+    library = tmp_path / 'lib'
+    library.mkdir()
+    live = {
+        'schema': publisher.LIBRARY_SCHEMA,
+        'generation': 75,
+        'episodes': [_ep('ep-a'), _ep('ep-b'), _ep('ep-c')],
+    }
+    raw = _encode(live)
+    (library / 'library.json').write_bytes(raw)
+    baseline = guard.load_local_catalog_baseline(library, id_pattern=publisher._JOB_ID)
+    flat = _encode({'updated_at': '2026-12-07T00:00:00+00:00', 'episodes': [_ep('ep-a'), _ep('ep-b'), _ep('ep-c')]})
+    with pytest.raises(guard.CatalogWriteGuardError) as exc:
+        guard.verify_catalog_transition(baseline, flat, id_pattern=publisher._JOB_ID)
+    assert exc.value.code == 'catalog_v2_downgrade'
+
+
+def test_guard_refuses_generation_regression_when_ids_unchanged(tmp_path):
+    library = tmp_path / 'lib'
+    library.mkdir()
+    live = {
+        'schema': publisher.LIBRARY_SCHEMA,
+        'generation': 75,
+        'episodes': [_ep('ep-a'), _ep('ep-b'), _ep('ep-c')],
+    }
+    (library / 'library.json').write_bytes(_encode(live))
+    baseline = guard.load_local_catalog_baseline(library, id_pattern=publisher._JOB_ID)
+    older = _encode({
+        'schema': publisher.LIBRARY_SCHEMA,
+        'generation': 1,
+        'episodes': [_ep('ep-a'), _ep('ep-b'), _ep('ep-c')],
+    })
+    with pytest.raises(guard.CatalogWriteGuardError) as exc:
+        guard.verify_catalog_transition(baseline, older, id_pattern=publisher._JOB_ID)
+    assert exc.value.code == 'catalog_generation_regress'
+
+
+def test_guard_allows_superset_keeping_v2_and_generation(tmp_path):
+    library = tmp_path / 'lib'
+    library.mkdir()
+    live = {
+        'schema': publisher.LIBRARY_SCHEMA,
+        'generation': 75,
+        'episodes': [_ep('ep-a'), _ep('ep-b')],
+    }
+    (library / 'library.json').write_bytes(_encode(live))
+    baseline = guard.load_local_catalog_baseline(library, id_pattern=publisher._JOB_ID)
+    newer = _encode({
+        'schema': publisher.LIBRARY_SCHEMA,
+        'generation': 75,
+        'episodes': [_ep('ep-a'), _ep('ep-b'), _ep('ep-c')],
+    })
+    prior, by_id = guard.verify_catalog_transition(baseline, newer, id_pattern=publisher._JOB_ID)
+    assert set(by_id) == {'ep-a', 'ep-b', 'ep-c'}
+    assert prior['generation'] == 75

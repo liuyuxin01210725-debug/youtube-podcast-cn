@@ -102,17 +102,27 @@ def test_d3_order_preservation_cas_double_check_and_rollback(tmp_path, monkeypat
     assert json.loads(listing.read_bytes())['episodes'][0]['media_revision'] == rev1
 
     # 10b: emergency single-file restore-catalog preserves inbox/ and episodes/
+    # Class 18: freeze must not shrink IDs / drop v2 / regress generation vs live.
     (library / 'inbox').mkdir()
     (library / 'inbox' / 'new-link.json').write_text('{"url":"https://example.com"}', encoding='utf-8')
     (library / 'episodes' / 'ep-a').mkdir(parents=True)
     (library / 'episodes' / 'ep-a' / 'extra.json').write_text('{}', encoding='utf-8')
+    freeze_bytes = listing.read_bytes()
+    freeze_sha = original_pending.digest(freeze_bytes)
+    freeze_path = tmp_path / 'library.json.freeze-same-gen'
+    freeze_path.write_bytes(freeze_bytes)
+    live_obj = json.loads(freeze_bytes)
+    live_obj['episodes'][0]['title'] = 'TAMPERED-TITLE'
+    tampered = (json.dumps(live_obj, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    listing.write_bytes(tampered)
+    tampered_sha = original_pending.digest(tampered)
     backfill.restore_catalog_from_orig(
         library,
-        orig_path=orig_copy,
-        expected_live_sha256=rb['catalog_sha256'],
-        expected_orig_sha256=orig_sha,
+        orig_path=freeze_path,
+        expected_live_sha256=tampered_sha,
+        expected_orig_sha256=freeze_sha,
     )
-    assert listing.read_bytes() == orig_bytes
+    assert listing.read_bytes() == freeze_bytes
     assert (library / 'inbox' / 'new-link.json').is_file()
     assert (library / 'episodes' / 'ep-a' / 'extra.json').is_file()
 
@@ -131,7 +141,7 @@ def test_d3_order_preservation_cas_double_check_and_rollback(tmp_path, monkeypat
     monkeypatch.setattr(original_pending, 'read_bytes', tampered_read)
     with pytest.raises(backfill.BackfillError, match='已改变'):
         backfill.apply_incremental_backfill(
-            library, expected_catalog_sha256=orig_sha,
+            library, expected_catalog_sha256=freeze_sha,
             target_sidecars={'ep-a': {'transcript_zh.json': tr_bytes}},
         )
 
@@ -227,3 +237,89 @@ def test_batch3_evidence_snapshot_without_mp3_and_source_axis_b_side(tmp_path):
         backfill.verify_evidence_transcript(
             tr_path, playing_audio_sha=playing_sha, extract_packet={'transcript_hash': 'f' * 16},
         )
+
+
+def test_restore_catalog_refuses_shrink_v2_flat_and_gen_regress(tmp_path):
+    """Class 18: emergency restore must not cover a fuller v2 catalog with a flat/shrunk/old-gen copy."""
+    library = tmp_path / 'library'
+    library.mkdir()
+    live = {
+        'schema': publisher.LIBRARY_SCHEMA,
+        'generation': 75,
+        'episodes': [
+            {'id': f'ep-{i}', 'title': f'T{i}', 'created_at': f'2026-12-0{i}T00:00:00+00:00'}
+            for i in range(1, 6)
+        ],
+    }
+    listing = library / 'library.json'
+    _write_json(listing, live)
+    live_bytes = listing.read_bytes()
+    live_sha = original_pending.digest(live_bytes)
+
+    flat_shrink = {
+        'updated_at': '2026-12-07T00:00:00+00:00',
+        'episodes': [
+            {'id': 'ep-1', 'title': 'T1', 'created_at': '2026-12-01T00:00:00+00:00'},
+            {'id': 'ep-2', 'title': 'T2', 'created_at': '2026-12-02T00:00:00+00:00'},
+        ],
+    }
+    bad = tmp_path / 'flat-shrink.json'
+    _write_json(bad, flat_shrink)
+    with pytest.raises(backfill.BackfillError, match='拒绝覆盖'):
+        backfill.restore_catalog_from_orig(
+            library,
+            orig_path=bad,
+            expected_live_sha256=live_sha,
+            expected_orig_sha256=original_pending.digest(bad.read_bytes()),
+        )
+    assert listing.read_bytes() == live_bytes
+
+    same_ids_flat = {
+        'updated_at': '2026-12-07T00:00:00+00:00',
+        'episodes': list(live['episodes']),
+    }
+    bad2 = tmp_path / 'same-ids-flat.json'
+    _write_json(bad2, same_ids_flat)
+    with pytest.raises(backfill.BackfillError, match='拒绝覆盖'):
+        backfill.restore_catalog_from_orig(
+            library,
+            orig_path=bad2,
+            expected_live_sha256=live_sha,
+            expected_orig_sha256=original_pending.digest(bad2.read_bytes()),
+        )
+    assert listing.read_bytes() == live_bytes
+
+    gen_regress = {
+        'schema': publisher.LIBRARY_SCHEMA,
+        'generation': 1,
+        'episodes': list(live['episodes']),
+    }
+    bad3 = tmp_path / 'gen-regress.json'
+    _write_json(bad3, gen_regress)
+    with pytest.raises(backfill.BackfillError, match='拒绝覆盖'):
+        backfill.restore_catalog_from_orig(
+            library,
+            orig_path=bad3,
+            expected_live_sha256=live_sha,
+            expected_orig_sha256=original_pending.digest(bad3.read_bytes()),
+        )
+    assert listing.read_bytes() == live_bytes
+
+    # Superset + keep v2 + generation not lower → allowed
+    good = {
+        'schema': publisher.LIBRARY_SCHEMA,
+        'generation': 75,
+        'episodes': list(live['episodes']) + [
+            {'id': 'ep-6', 'title': 'T6', 'created_at': '2026-12-06T00:00:00+00:00'},
+        ],
+    }
+    good_path = tmp_path / 'superset.json'
+    _write_json(good_path, good)
+    good_bytes = good_path.read_bytes()
+    backfill.restore_catalog_from_orig(
+        library,
+        orig_path=good_path,
+        expected_live_sha256=live_sha,
+        expected_orig_sha256=original_pending.digest(good_bytes),
+    )
+    assert listing.read_bytes() == good_bytes

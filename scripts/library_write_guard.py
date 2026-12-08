@@ -213,13 +213,22 @@ def build_remote_catalog_baseline(
     )
 
 
+LIBRARY_SCHEMA_V2 = 'private-listen.library.v2'
+
+
+def _catalog_is_v2(index: dict) -> bool:
+    return index.get('schema') == LIBRARY_SCHEMA_V2 or type(index.get('generation')) is int
+
+
 def verify_catalog_transition(
     baseline: CatalogBaseline,
     new_bytes: bytes,
     *,
     id_pattern: re.Pattern[str],
 ) -> tuple[dict, dict[str, dict]]:
-    """Enforce Gate 1 (no shrink / no dropped IDs) and Gate 2 (verified baseline)."""
+    """Enforce Gate 1 (no shrink / no dropped IDs), Gate 2 (verified baseline),
+    and Gate 3 (no v2→flat / no generation regression) even when ID set is unchanged.
+    """
     if baseline.old_index is None and not baseline.verified_empty:
         raise CatalogWriteGuardError('缺少现有资料库索引基线，拒绝写入', code='catalog_baseline_missing')
     try:
@@ -237,6 +246,19 @@ def verify_catalog_transition(
         raise CatalogWriteGuardError(
             f'拒绝写入资料库索引：新目录缺少现有节目（缺 {len(missing)} 集）',
             code='catalog_episode_dropped',
+        )
+    old_prior = baseline.prior if isinstance(baseline.prior, dict) else {}
+    if _catalog_is_v2(old_prior) and not _catalog_is_v2(prior):
+        raise CatalogWriteGuardError(
+            '拒绝写入资料库索引：现有目录为 v2，候选丢掉 schema/generation 变成扁平清单',
+            code='catalog_v2_downgrade',
+        )
+    old_gen = old_prior.get('generation')
+    new_gen = prior.get('generation')
+    if type(old_gen) is int and type(new_gen) is int and new_gen < old_gen:
+        raise CatalogWriteGuardError(
+            f'拒绝写入资料库索引：候选 generation（{new_gen}）低于现有（{old_gen}）',
+            code='catalog_generation_regress',
         )
     return prior, new_by_id
 

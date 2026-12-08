@@ -237,3 +237,95 @@ class SnapshotTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RestoreDowngradeGateTests(unittest.TestCase):
+    """Class 18: snapshot restore must not cover a fuller v2 catalog or delete live library.json."""
+
+    def test_restore_refuses_flat_shrink_snapshot(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library, documents = build_library(root)
+            live_before = (library / 'library.json').read_bytes()
+            # Build a weaker flat snapshot by hand (2 ids, no v2 fields).
+            bad_snap = root / 'bad-snap'
+            (bad_snap / 'roots' / 'library').mkdir(parents=True)
+            flat = {
+                'updated_at': '2026-12-01T00:00:00+00:00',
+                'episodes': [{'id': 'ep-keep', 'title': 'only'}],
+            }
+            # Actually shrink: empty episodes relative to live which has ep-keep —
+            # use a different smaller set by removing the only id.
+            flat = {'updated_at': '2026-12-01T00:00:00+00:00', 'episodes': []}
+            catalog_bytes = (json.dumps(flat, ensure_ascii=False) + '\n').encode('utf-8')
+            (bad_snap / 'roots' / 'library' / 'library.json').write_bytes(catalog_bytes)
+            digest = hashlib.sha256(catalog_bytes).hexdigest()
+            manifest = {
+                'roots': {'library': str(library)},
+                'files': [{
+                    'root': 'library',
+                    'rel': 'library.json',
+                    'sha256': digest,
+                    'symlink': False,
+                }],
+                'absent': [],
+            }
+            (bad_snap / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+            with self.assertRaises(SnapshotError):
+                restore(bad_snap, library=library)
+            self.assertEqual((library / 'library.json').read_bytes(), live_before)
+
+    def test_restore_refuses_missing_snapshot_library_when_live_has_catalog(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library, documents = build_library(root)
+            live_before = (library / 'library.json').read_bytes()
+            # Snapshot with only iCloud placeholder, no library.json.
+            bad_snap = root / 'icloud-snap'
+            (bad_snap / 'roots' / 'library').mkdir(parents=True)
+            (bad_snap / 'roots' / 'library' / '.library.json.icloud').write_text('placeholder', encoding='utf-8')
+            (bad_snap / 'roots' / 'library' / 'user-state.json').write_text('{}', encoding='utf-8')
+            user_bytes = (bad_snap / 'roots' / 'library' / 'user-state.json').read_bytes()
+            manifest = {
+                'roots': {'library': str(library)},
+                'files': [{
+                    'root': 'library',
+                    'rel': 'user-state.json',
+                    'sha256': hashlib.sha256(user_bytes).hexdigest(),
+                    'symlink': False,
+                }],
+                'absent': [],
+            }
+            (bad_snap / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+            with self.assertRaises(SnapshotError):
+                restore(bad_snap, library=library)
+            self.assertTrue((library / 'library.json').is_file())
+            self.assertEqual((library / 'library.json').read_bytes(), live_before)
+
+    def test_in_transaction_rollback_allows_restore_to_start_snapshot(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library, documents = build_library(root)
+            snap = root / 'start-snap'
+            snapshot(snap, library=library, label='publish_job')
+            start_bytes = (library / 'library.json').read_bytes()
+            # Simulate mid-publish: richer catalog (extra episode) with higher generation.
+            richer = {
+                'schema': 'private-listen.library.v2',
+                'generation': 99,
+                'episodes': [
+                    {'id': 'ep-keep', 'pending': {'state': 'ready'}, 'revision': 'abc'},
+                    {'id': 'ep-new', 'pending': {'state': 'ready'}, 'revision': 'def'},
+                ],
+            }
+            (library / 'library.json').write_text(json.dumps(richer, ensure_ascii=False), encoding='utf-8')
+            # Default restore must refuse (would shrink / gen-regress).
+            with self.assertRaises(SnapshotError):
+                restore(snap, library=library)
+            self.assertEqual(
+                json.loads((library / 'library.json').read_text(encoding='utf-8'))['generation'],
+                99,
+            )
+            # Same-lock publish rollback escape hatch restores start snapshot.
+            restore(snap, library=library, allow_in_transaction_rollback=True)
+            self.assertEqual((library / 'library.json').read_bytes(), start_bytes)
