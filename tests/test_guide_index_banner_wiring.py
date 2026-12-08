@@ -388,3 +388,36 @@ class ContentStatusPlainWordsFiftyFifth(unittest.TestCase):
                         if f'"{w}' in line:
                             hits.append((str(p.relative_to(REPO_ROOT)), w))
         self.assertEqual(hits, [], f"旧内容状态字仍是字面量: {hits}")
+
+
+PENDING_SECTION = APP / "PendingTranscriptSection.swift"
+
+
+class PendingTranscriptPlainWordsFiftySixth(unittest.TestCase):
+    """第五十六关：字幕页「待核稿」区三句改人话。"""
+
+    def test_new_wording(self) -> None:
+        src = PENDING_SECTION.read_text(encoding="utf-8")
+        self.assertIn('Text("正在读取待核稿…")', src)
+        self.assertIn('Button("重新读取") { attempt += 1 }', src)
+        self.assertIn(
+            'Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "待核稿与本集音频对不上，暂时无法显示。")',
+            src,
+        )
+
+    def test_old_wording_gone_from_app(self) -> None:
+        hits = []
+        for root in (APP, UI_TESTS):
+            for p in root.rglob("*.swift"):
+                for line in p.read_text(encoding="utf-8").splitlines():
+                    if line.lstrip().startswith("//"):
+                        continue
+                    for w in ("正在校验稿件与音频", "绑定校验失败", '"重新校验"'):
+                        if w in line:
+                            hits.append((str(p.relative_to(REPO_ROOT)), w))
+        self.assertEqual(hits, [], f"旧「校验」句仍在: {hits}")
+
+    def test_read_logic_unchanged(self) -> None:
+        src = PENDING_SECTION.read_text(encoding="utf-8")
+        self.assertIn("PendingTranscript.read(id: episodeID, audioURL: audioURL, reference: reference)", src)
+        self.assertIn(".task(id: attempt)", src)
