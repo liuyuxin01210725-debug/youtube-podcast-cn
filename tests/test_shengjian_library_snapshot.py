@@ -329,3 +329,144 @@ class RestoreDowngradeGateTests(unittest.TestCase):
             # Same-lock publish rollback escape hatch restores start snapshot.
             restore(snap, library=library, allow_in_transaction_rollback=True)
             self.assertEqual((library / 'library.json').read_bytes(), start_bytes)
+
+
+class RestoreSidecarPlaceholderGateTests(unittest.TestCase):
+    """Class 19: snapshot restore must not replace live regular sidecars with iCloud placeholders."""
+
+    def _v2_catalog(self, ids, generation=75):
+        return {
+            'schema': 'private-listen.library.v2',
+            'generation': generation,
+            'updated_at': '2026-12-01T00:00:00+00:00',
+            'episodes': [
+                {'id': eid, 'title': eid, 'created_at': '2026-01-01T00:00:00Z', 'pending': {'state': 'ready'}}
+                for eid in ids
+            ],
+        }
+
+    def _write_catalog(self, library, ids, generation=75):
+        payload = (json.dumps(self._v2_catalog(ids, generation), ensure_ascii=False) + '\n').encode('utf-8')
+        (library / 'library.json').write_bytes(payload)
+        return payload
+
+    def test_restore_refuses_transcript_placeholder_over_live_real(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            catalog_bytes = self._write_catalog(library, ['a', 'b'], 75)
+            (library / 'episodes' / 'a' / '.transcript_zh.json.icloud').write_bytes(b'placeholder')
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='during-eviction')
+            (library / 'episodes' / 'a' / '.transcript_zh.json.icloud').unlink()
+            live_tr = library / 'episodes' / 'a' / 'transcript_zh.json'
+            live_tr.write_text('{"timeline":"output.mp3.seconds","text":"成片轴"}', encoding='utf-8')
+            live_before = live_tr.read_bytes()
+            with self.assertRaises(SnapshotError) as ctx:
+                restore(snap, library=library)
+            self.assertIn('占位', str(ctx.exception))
+            self.assertTrue(live_tr.is_file())
+            self.assertEqual(live_tr.read_bytes(), live_before)
+            self.assertFalse((library / 'episodes' / 'a' / '.transcript_zh.json.icloud').exists())
+            self.assertEqual((library / 'library.json').read_bytes(), catalog_bytes)
+
+    def test_restore_refuses_point_listen_placeholder_over_live_real(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            self._write_catalog(library, ['a'], 75)
+            (library / 'episodes' / 'a' / '.point-listen.json.icloud').write_bytes(b'placeholder')
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='during-eviction')
+            (library / 'episodes' / 'a' / '.point-listen.json.icloud').unlink()
+            live_pl = library / 'episodes' / 'a' / 'point-listen.json'
+            live_pl.write_text('{"segments":[1,2]}', encoding='utf-8')
+            live_before = live_pl.read_bytes()
+            with self.assertRaises(SnapshotError):
+                restore(snap, library=library)
+            self.assertEqual(live_pl.read_bytes(), live_before)
+
+    def test_restore_refuses_extract_placeholder_over_live_real(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            self._write_catalog(library, ['a'], 75)
+            (library / 'episodes' / 'a' / '.extract.json.icloud').write_bytes(b'placeholder')
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='during-eviction')
+            (library / 'episodes' / 'a' / '.extract.json.icloud').unlink()
+            live_ex = library / 'episodes' / 'a' / 'extract.json'
+            live_ex.write_text('{"status":"ready","summary":"导读"}', encoding='utf-8')
+            live_before = live_ex.read_bytes()
+            with self.assertRaises(SnapshotError):
+                restore(snap, library=library)
+            self.assertEqual(live_ex.read_bytes(), live_before)
+
+    def test_publish_rollback_also_refuses_sidecar_placeholder(self):
+        """Publish-failure rollback uses allow_in_transaction_rollback; sidecar gate still applies."""
+        import studio_publish_icloud as publisher
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'old-ep').mkdir(parents=True)
+            (library / 'episodes' / 'old-ep' / 'output.mp3').write_bytes(b'OLD-AUDIO')
+            self._write_catalog(library, ['old-ep'], 75)
+            (library / 'episodes' / 'old-ep' / '.transcript_zh.json.icloud').write_bytes(b'ph')
+            (library / 'episodes' / 'old-ep' / '.point-listen.json.icloud').write_bytes(b'ph')
+            snap = publisher._snapshot_library_or_refuse(library)
+            for name in ('.transcript_zh.json.icloud', '.point-listen.json.icloud'):
+                (library / 'episodes' / 'old-ep' / name).unlink()
+            live_tr = library / 'episodes' / 'old-ep' / 'transcript_zh.json'
+            live_pl = library / 'episodes' / 'old-ep' / 'point-listen.json'
+            live_tr.write_text('{"timeline":"output.mp3.seconds"}', encoding='utf-8')
+            live_pl.write_text('{"segments":[1]}', encoding='utf-8')
+            tr_before = live_tr.read_bytes()
+            pl_before = live_pl.read_bytes()
+            with self.assertRaises(SnapshotError):
+                publisher._restore_library_snapshot(snap, library)
+            self.assertEqual(live_tr.read_bytes(), tr_before)
+            self.assertEqual(live_pl.read_bytes(), pl_before)
+            self.assertEqual((library / 'episodes' / 'old-ep' / 'output.mp3').read_bytes(), b'OLD-AUDIO')
+            self.assertFalse((library / 'episodes' / 'old-ep' / '.transcript_zh.json.icloud').exists())
+
+    def test_restore_allows_real_sidecar_time_travel(self):
+        """Snapshot and live both have real sidecars with different bytes — restore (time travel) is allowed."""
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            self._write_catalog(library, ['a'], 75)
+            old_tr = b'{"timeline":"output.mp3.seconds","rev":"old"}'
+            (library / 'episodes' / 'a' / 'transcript_zh.json').write_bytes(old_tr)
+            (library / 'episodes' / 'a' / 'point-listen.json').write_text('{"segments":[0]}', encoding='utf-8')
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='older-real')
+            (library / 'episodes' / 'a' / 'transcript_zh.json').write_text(
+                '{"timeline":"output.mp3.seconds","rev":"newer"}', encoding='utf-8'
+            )
+            (library / 'episodes' / 'a' / 'point-listen.json').write_text('{"segments":[9]}', encoding='utf-8')
+            report = restore(snap, library=library)
+            self.assertTrue(report.get('ok'))
+            self.assertEqual((library / 'episodes' / 'a' / 'transcript_zh.json').read_bytes(), old_tr)
+            self.assertEqual(
+                (library / 'episodes' / 'a' / 'point-listen.json').read_text(encoding='utf-8'),
+                '{"segments":[0]}',
+            )
+
+    def test_absent_listen_along_notes_still_kept_absent_on_restore(self):
+        """Class 19 must not change design-intent time travel for Documents listen_along_notes."""
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library, documents = build_library(root)
+            (documents / 'listen_along_notes.json').unlink()
+            snap = root / 'snap'
+            snapshot(snap, library=library, documents=documents, label='no-along')
+            (documents / 'listen_along_notes.json').write_text(
+                '{"notes": [{"id": "later"}]}', encoding='utf-8'
+            )
+            restore(snap, library=library, documents=documents)
+            self.assertFalse((documents / 'listen_along_notes.json').exists())
