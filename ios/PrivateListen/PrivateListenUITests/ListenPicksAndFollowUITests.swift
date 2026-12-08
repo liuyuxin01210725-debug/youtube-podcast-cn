@@ -20,7 +20,7 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         app.buttons["guide.fixture.moveA"].tap()
         XCTAssertTrue(a.isEnabled, "A must still be actionable from the old guide snapshot")
         a.tap()
-        XCTAssertTrue(app.staticTexts["成片已变化或无法定位，请重新打开本集核对。"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["成片已变化，暂时无法跳到这里"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["本条暂不支持跳听"].exists)
         XCTAssertEqual(count.label, "0")
         XCTAssertFalse(a.isEnabled)

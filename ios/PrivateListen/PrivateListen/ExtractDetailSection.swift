@@ -98,7 +98,7 @@ private struct PointListenTimeline: View {
                     .accessibilityLabel(filterStarredOnly ? "显示全部要点" : "仅看星标要点")
                 }
 
-                if let error = verificationError ?? (jumpRefused ? "成片已变化或无法定位，请重新打开本集核对。" : nil) {
+                if let error = verificationError ?? (jumpRefused ? PointListening.changedFinalAudioCannotJumpHere : nil) {
                     Text(error)
                         .font(.system(size: 12.5))
                         .foregroundStyle(WarmPaperColor.inkSecondary)

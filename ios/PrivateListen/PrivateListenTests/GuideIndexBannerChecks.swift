@@ -253,6 +253,17 @@ struct GuideIndexBannerChecks {
                   GuideIndexBanner.message(index: .decoded) == nil)
         }
 
+        // 第五十二关：导读页跳听被拒顶部提示 与 播放页精选跳转被拒提示，共用 PointListening.changedFinalAudioCannotJumpHere。
+        do {
+            let shared = PointListening.changedFinalAudioCannotJumpHere
+            print("第五十二关 共用「成片已变化」句=\(shared)")
+            check("第五十二关 共用句 = 「成片已变化，暂时无法跳到这里」", shared == "成片已变化，暂时无法跳到这里")
+            check("第五十二关 共用句不再说「或无法定位」/「请重新打开本集核对」/「该精选」",
+                  !shared.contains("或无法定位") && !shared.contains("请重新打开本集核对") && !shared.contains("精选"))
+            check("第五十二关 与五十一顶部「本集暂时无法播放」不同句（跳听被拒 ≠ 本集不可播）",
+                  shared != GuideIndexBanner.episodeUnavailable)
+        }
+
         if failures.isEmpty {
             print("GuideIndexBannerChecks: all passed")
         } else {

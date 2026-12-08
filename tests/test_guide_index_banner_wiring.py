@@ -183,5 +183,54 @@ class GuideBannerEpisodeUnavailableFiftyFirst(unittest.TestCase):
         self.assertIn('case revision = "节目版本无法验证"', src)
 
 
+PLAYER = APP / "PlayerView.swift"
+UI_TESTS = REPO_ROOT / "ios/PrivateListen/PrivateListenUITests"
+CHANGED_AUDIO_NEW = "成片已变化，暂时无法跳到这里"
+CHANGED_AUDIO_OLD = [
+    "成片已变化或无法定位，请重新打开本集核对。",
+    "成片已变化，无法跳到该精选",
+    "成片已变化，请重新打开本集核对",
+]
+
+
+class ChangedFinalAudioCopyFiftySecond(unittest.TestCase):
+    """第五十二关：导读页与播放页「成片已变化」两句统一为共用常量。"""
+
+    def test_shared_constant(self) -> None:
+        src = POINT_LISTENING.read_text(encoding="utf-8")
+        self.assertIn(f'static let changedFinalAudioCannotJumpHere = "{CHANGED_AUDIO_NEW}"', src)
+
+    def test_guide_top_uses_shared_constant(self) -> None:
+        src = DETAIL.read_text(encoding="utf-8")
+        self.assertIn(
+            "if let error = verificationError ?? (jumpRefused ? PointListening.changedFinalAudioCannotJumpHere : nil) {",
+            src,
+        )
+
+    def test_player_pick_refusal_uses_shared_constant(self) -> None:
+        src = PLAYER.read_text(encoding="utf-8")
+        start = src.index("private func jumpToPick(")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("pickRefusalMessage = PointListening.changedFinalAudioCannotJumpHere", body)
+
+    def test_current_refusal_nil_transcript_uses_shared_constant(self) -> None:
+        src = POINT_LISTENING.read_text(encoding="utf-8")
+        start = src.index("    static func currentRefusal(")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertRegex(body, r"guard let transcript else \{\s*return changedFinalAudioCannotJumpHere\s*\}")
+
+    def test_old_changed_audio_wording_gone(self) -> None:
+        hits = []
+        for root in (APP, UI_TESTS):
+            for p in root.rglob("*.swift"):
+                text = p.read_text(encoding="utf-8")
+                for w in CHANGED_AUDIO_OLD:
+                    # 注释里记录旧句不算；只看字符串字面量。
+                    for line in text.splitlines():
+                        if f'"{w}"' in line and not line.lstrip().startswith("//"):
+                            hits.append((str(p.relative_to(REPO_ROOT)), w))
+        self.assertEqual(hits, [], f"旧「成片已变化」句仍是字面量: {hits}")
+
+
 if __name__ == "__main__":
     unittest.main()

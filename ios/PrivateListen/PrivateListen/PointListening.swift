@@ -107,7 +107,7 @@ enum PointListening {
         let transcript = PlayerReading.currentTranscript(for: episode, audio: audio)
         refresh?(transcript)
         guard let transcript else {
-            return "成片已变化，请重新打开本集核对"
+            return changedFinalAudioCannotJumpHere
         }
         return refusal(row: row, index: index, packet: packet, episodeID: episode.id,
                        audioHash: audio.sha256, duration: audio.duration, seekableLines: transcript.seekableLines,
@@ -147,6 +147,12 @@ enum PointListening {
     static let episodeNotJumpableLabel = "本集暂不支持跳听"
     /// 单条类：只有这一条自己没有可用起点 / 时间范围 / 对不上成片译稿句。
     static let rowNotJumpableLabel = "本条暂不支持跳听"
+
+    /// 第五十二关：跳听在点击时被拒（点击前那一刻成片 / 译稿已变化，或暂时无法定位）后，页面上的提示。
+    /// 导读页顶部（ExtractDetailSection，jumpRefused）与播放页精选区（PlayerView.jumpToPick）共用这一句，
+    /// 旧两句：「成片已变化或无法定位，请重新打开本集核对。」/「成片已变化，无法跳到该精选」。
+    /// `currentRefusal` 在译稿快照读不出时的返回值也用它（各调用方只判 nil / 非 nil，不展示）。
+    static let changedFinalAudioCannotJumpHere = "成片已变化，暂时无法跳到这里"
 
     static func refusal(
         row: ListenViewpoint, index: PointListenIndex?, packet: ExtractionPacket,
