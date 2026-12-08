@@ -1282,3 +1282,57 @@ class GuideEmptyListenAudioClaimGateSeventyEighth(unittest.TestCase):
         self.assertEqual(player_view.count('Text("试听稿暂时没有导读，可切回「字幕」查看试听稿。")'), 1)
         chrome = self.CHROME.read_text(encoding="utf-8")
         self.assertIn("player.errorText != nil || episode.unavailableReason != nil", chrome)
+
+
+class PlayerMenuReplayFromStartDisabledSeventyNinth(unittest.TestCase):
+    """第七十九关（交互 · 第七十六关同款）：播放器「…」菜单「从头播放」在不可播时置灰禁用。
+    旧：菜单项照常可点，但 performPolicySeek 开头
+    `guard episode.unavailableReason == nil, episode.isPlayableNow, player.isCurrent(episode) else { return }`，
+    且 seek 在 errorText 非空时也无可用音轨 → 点了无反应（post72 扫过；t136u 按合理默认置灰/禁用）。
+    新：Button("从头播放") 加 .disabled(不可用 || !isPlayableNow || errorText != nil || !isCurrent)。
+    播放逻辑、本集信息项、菜单结构不变。"""
+
+    PLAYER_VIEW = APP / "PlayerView.swift"
+
+    def _menu(self) -> str:
+        src = self.PLAYER_VIEW.read_text(encoding="utf-8")
+        start = src.index("                Menu {")
+        return src[start:src.index('                .accessibilityLabel("本集更多")', start)]
+
+    def test_replay_from_start_disabled_when_unplayable(self) -> None:
+        menu = self._menu()
+        self.assertIn('Button("从头播放") {', menu)
+        self.assertIn(
+            "performPolicySeek(to: 0, intent: .explicitPlayFromHere, ignoreScrollLock: true)",
+            menu,
+        )
+        disabled = re.search(
+            r'Button\("从头播放"\) \{[\s\S]*?\}\s*'
+            r"\.disabled\(\s*"
+            r"episode\.unavailableReason != nil\s*"
+            r"\|\| !episode\.isPlayableNow\s*"
+            r"\|\| player\.errorText != nil\s*"
+            r"\|\| !player\.isCurrent\(episode\)\s*"
+            r"\)",
+            menu,
+        )
+        self.assertIsNotNone(disabled, "从头播放应在不可播时 .disabled")
+
+    def test_seek_guard_unchanged(self) -> None:
+        src = self.PLAYER_VIEW.read_text(encoding="utf-8")
+        start = src.index("    private func performPolicySeek(")
+        end = src.index("\n    }\n", start)
+        body = src[start:end]
+        self.assertIn("        guard episode.unavailableReason == nil,", body)
+        self.assertIn("              episode.isPlayableNow,", body)
+        self.assertIn("              player.isCurrent(episode) else { return }", body)
+
+    def test_info_item_still_enabled(self) -> None:
+        menu = self._menu()
+        self.assertIn('Button("本集信息") {', menu)
+        info_to_replay = menu[menu.index('Button("本集信息")'): menu.index('Button("从头播放")')]
+        self.assertNotIn(".disabled(", info_to_replay)
+
+    def test_menu_label_unchanged(self) -> None:
+        menu = self._menu()
+        self.assertIn('Image(systemName: "ellipsis")', menu)

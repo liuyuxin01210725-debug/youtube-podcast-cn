@@ -262,9 +262,16 @@ struct PlayerView: View {
                     Button("本集信息") {
                         showEpisodeInfo = true
                     }
+                    // 第七十九关：performPolicySeek 在不可用 / 音频未落地 / 播放器错误时直接 return → 置灰禁用；播放逻辑不变。
                     Button("从头播放") {
                         performPolicySeek(to: 0, intent: .explicitPlayFromHere, ignoreScrollLock: true)
                     }
+                    .disabled(
+                        episode.unavailableReason != nil
+                            || !episode.isPlayableNow
+                            || player.errorText != nil
+                            || !player.isCurrent(episode)
+                    )
                 } label: {
                     Image(systemName: "ellipsis")
                         .foregroundStyle(WarmPaperColor.inkPrimary)
