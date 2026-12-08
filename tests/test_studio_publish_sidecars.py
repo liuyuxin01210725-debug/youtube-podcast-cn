@@ -391,3 +391,185 @@ def test_v2_snapshot_l1079_and_fail_closed_and_read_translations(tmp_path, monke
     monkeypatch.setattr(publisher, '_read_library_bytes', lambda p: (_ for _ in ()).throw(PermissionError('denied')))
     with pytest.raises(publisher.PublishError, match='无法读取现有资料库索引'):
         publisher._read_library_index(listing)
+
+
+# ---------------------------------------------------------------------------
+# 第二十二关：再发布不得用任务目录里未就绪（queued/running/failed）、轻摘或占位的导读
+# 顶掉库里已就绪的深度导读；点段跟随保留。
+# ---------------------------------------------------------------------------
+
+_TR_TEXT = '第一段中文译稿内容足够长\n第二段中文译稿内容足够长'
+
+
+def _current_revision_dir(library: Path, ep_id: str) -> Path:
+    listing = json.loads((library / 'library.json').read_text(encoding='utf-8'))
+    row = next(ep for ep in listing['episodes'] if ep['id'] == ep_id)
+    return library / row['media_revision']['path']
+
+
+def _downgraded(packet: dict, kind: str) -> dict:
+    out = json.loads(json.dumps(packet))
+    if kind == 'light':
+        out['mode'] = 'light'
+    elif kind == 'placeholder':
+        out['packet_id'] = f"{out['packet_id']}-deep-mock"
+    else:
+        out['status'] = kind
+        out['claims'] = []
+        out['methods'] = []
+    return out
+
+
+def _published_revision_with_deep_extract(tmp_path: Path) -> tuple[Path, Path, dict[str, bytes], bytes]:
+    library = tmp_path / 'library'
+    job = tmp_path / 'jobs' / 'ep-c22'
+    _make_render_job(job)
+    th = compute_transcript_hash(_TR_TEXT)
+    _write_json(job / 'extract.json', _deep_packet(job.name, th))
+    _write_json(job / 'extract.live.json', _deep_packet(job.name, th, packet_id='pkt-live'))
+    first = publisher.publish_job(job, library)
+    first_dir = Path(first['episode_dir'])
+    published = {name: (first_dir / name).read_bytes() for name in ('extract.json', 'extract.live.json')}
+    assert (first_dir / 'point-listen.json').is_file()
+    return library, job, published, (first_dir / 'point-listen.json').read_bytes()
+
+
+@pytest.mark.parametrize('kind', ['queued', 'running', 'failed', 'light', 'placeholder'])
+def test_c22_revision_republish_keeps_published_deep_extract_and_point_listen(tmp_path, kind):
+    library, job, published, pl_bytes = _published_revision_with_deep_extract(tmp_path)
+    th = compute_transcript_hash(_TR_TEXT)
+    _write_json(job / 'extract.json', _downgraded(_deep_packet(job.name, th), kind))
+    _write_json(job / 'extract.live.json', _downgraded(_deep_packet(job.name, th, packet_id='pkt-live'), kind))
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    for name, raw in published.items():
+        assert (cur / name).read_bytes() == raw
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+
+@pytest.mark.parametrize('downgraded_name', ['extract.json', 'extract.live.json'])
+def test_c22_revision_republish_keeps_per_file_when_only_one_job_extract_downgrades(tmp_path, downgraded_name):
+    library, job, published, pl_bytes = _published_revision_with_deep_extract(tmp_path)
+    th = compute_transcript_hash(_TR_TEXT)
+    pid = 'pkt-deep-1' if downgraded_name == 'extract.json' else 'pkt-live'
+    _write_json(job / downgraded_name, _downgraded(_deep_packet(job.name, th, packet_id=pid), 'queued'))
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    for name, raw in published.items():
+        assert (cur / name).read_bytes() == raw
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c22_revision_republish_controls_no_job_extract_and_new_ready_deep_unchanged(tmp_path):
+    # 对照 F：任务目录不带导读 → 继承库里 ready deep，点段保留
+    library, job, published, pl_bytes = _published_revision_with_deep_extract(tmp_path)
+    (job / 'extract.json').unlink()
+    (job / 'extract.live.json').unlink()
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    for name, raw in published.items():
+        assert (cur / name).read_bytes() == raw
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+    # 任务带来新的 ready deep → 照写
+    th = compute_transcript_hash(_TR_TEXT)
+    new_deep = _deep_packet(job.name, th)
+    new_deep['claims'][0]['text'] = '更新后的第一条深度提炼观点文本足够长'
+    _write_json(job / 'extract.json', new_deep)
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    written = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert written['claims'][0]['text'] == '更新后的第一条深度提炼观点文本足够长'
+    assert written['status'] == 'ready'
+    assert (cur / 'point-listen.json').is_file()
+
+
+def _legacy_published(tmp_path: Path) -> tuple[Path, Path, dict, dict]:
+    library = tmp_path / 'library'
+    job = tmp_path / 'jobs' / 'ep-c22-legacy'
+    job.mkdir(parents=True)
+    _, mp3 = _make_wav_and_mp3(job, freq=440, seconds=4)
+    _write_json(job / 'state.json', {'title': '旧集导读刷新测试'})
+    audio_sha = sha256_file(mp3)
+    tr_data = {
+        'timeline': 'output.mp3.seconds',
+        'audio_sha256': audio_sha,
+        'segments': [
+            {'id': 's1', 'zh': '第一段中文译稿内容足够长', 't_start': 0.0, 't_end': 1.5},
+            {'id': 's2', 'zh': '第二段中文译稿内容足够长', 't_start': 2.0, 't_end': 3.5},
+        ],
+    }
+    _write_json(job / 'transcript_zh.json', tr_data)
+    th = compute_transcript_hash(_TR_TEXT)
+    pkt = _deep_packet(job.name, th)
+    _write_json(job / 'extract.json', pkt)
+    _write_json(job / 'point-listen.json', {
+        'schema_version': 1, 'work_id': job.name, 'packet_id': pkt['packet_id'],
+        'transcript_hash': th, 'audio_sha256': audio_sha, 'timeline': 'output.mp3.seconds',
+        'viewpoints': [
+            {'id': 'claim-1', 'viewpoint_text': '第一条深度提炼观点文本足够长', 'span': '第一段中文译稿内容足够长',
+             't_start': 0.0, 't_end': 1.5, 'source_kind': 'claim', 'source_point_id': '1'},
+            {'id': 'method-1', 'viewpoint_text': '实操方法一：按照第二段中文译稿执行步骤', 'span': '第二段中文译稿内容足够长',
+             't_start': 2.0, 't_end': 3.5, 'source_kind': 'method', 'source_point_id': '1'},
+        ],
+    })
+    publisher.publish_job(job, library)
+    return library, job, pkt, tr_data
+
+
+@pytest.mark.parametrize('kind', ['queued', 'failed', 'light'])
+def test_c22_legacy_in_place_refresh_keeps_published_deep_extract_and_point_listen(tmp_path, kind):
+    library, job, pkt, _ = _legacy_published(tmp_path)
+    legacy = library / 'episodes' / job.name
+    published_extract = (legacy / 'extract.json').read_bytes()
+    pl_bytes = (legacy / 'point-listen.json').read_bytes()
+    assert not (library / 'objects').exists()
+
+    (job / 'point-listen.json').unlink()
+    _write_json(job / 'extract.json', _downgraded(pkt, kind))
+    publisher.publish_job(job, library)
+
+    assert (legacy / 'extract.json').read_bytes() == published_extract
+    assert (legacy / 'point-listen.json').read_bytes() == pl_bytes
+    assert not (library / 'objects').exists()
+
+
+def _rewrite_render_document(job: Path, *, zh1: str | None = None, freq: int | None = None) -> None:
+    if freq is not None:
+        _make_wav_and_mp3(job, freq=freq, seconds=2)
+    doc = json.loads((job / 'document.json').read_text(encoding='utf-8'))
+    if zh1 is not None:
+        doc['segments'][0]['chinese'] = zh1
+    _write_json(job / 'document.json', doc)
+    identity = json.loads((job / 'render-identity.json').read_text(encoding='utf-8'))
+    identity['document_sha256'] = fingerprint(doc)
+    identity['audio_sha256'] = sha256_file(job / 'output.mp3')
+    _write_json(job / 'render-identity.json', identity)
+
+
+@pytest.mark.parametrize('change,reason', [('transcript', 'transcript_hash_changed'), ('audio', 'audio_changed')])
+def test_c22_transcript_or_audio_change_still_marks_stale_and_strips_point_listen(tmp_path, change, reason):
+    """译稿 / 音频变化 → stale + 点段剥离 的设计不变；任务带 queued 壳时也按同一设计标 stale。"""
+    for job_extract in ('queued', 'absent'):
+        case_dir = tmp_path / f'{change}-{job_extract}'
+        case_dir.mkdir()
+        library, job, _, _ = _published_revision_with_deep_extract(case_dir)
+        if change == 'transcript':
+            _rewrite_render_document(job, zh1='修改后的第一段译稿内容足够长')
+        else:
+            _rewrite_render_document(job, freq=880)
+        if job_extract == 'queued':
+            th = compute_transcript_hash(_TR_TEXT)
+            _write_json(job / 'extract.json', _downgraded(_deep_packet(job.name, th), 'queued'))
+            _write_json(job / 'extract.live.json', _downgraded(_deep_packet(job.name, th, packet_id='pkt-live'), 'queued'))
+        else:
+            (job / 'extract.json').unlink()
+            (job / 'extract.live.json').unlink()
+        publisher.publish_job(job, library)
+        cur = _current_revision_dir(library, job.name)
+        extract = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+        assert extract['status'] == 'stale', job_extract
+        assert extract['stale_reason'] == reason, job_extract
+        assert not (cur / 'point-listen.json').exists(), job_extract

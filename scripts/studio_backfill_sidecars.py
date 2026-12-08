@@ -40,6 +40,7 @@ from studio_sidecars import (
     _is_finite_number,
     classify_sidecar_transcript_alignment,
     decode_json_strict,
+    extract_packet_downgrades_showable_deep,
     normalize_transcript_hash,
     validate_extract_packet,
     validate_point_listen,
@@ -237,10 +238,25 @@ def apply_incremental_backfill(
             with tempfile.TemporaryDirectory(prefix=f'.backfill-{ep_id}-', dir=library) as tmp:
                 stage = Path(tmp)
                 _copy_old_object_files(old_dir, stage, old_files)
+                kept_published_extracts: set[str] = set()
                 for fname, raw_bytes in sidecar_map.items():
                     if fname not in SIDECAR_FILES:
                         raise BackfillError(f'不允许回填非侧车文件：{fname}')
                     target_path = stage / fname
+                    if fname in EXTRACT_FILES and target_path.is_file() and not target_path.is_symlink():
+                        # 第二十二关：补绑带来的排队/失败/轻摘/占位导读不得顶替库里可展示深度导读。
+                        try:
+                            existing_info = validate_extract_packet(
+                                original_pending.read_bytes(target_path), episode_id=ep_id,
+                            )
+                            incoming_info = validate_extract_packet(raw_bytes, episode_id=ep_id)
+                        except SidecarError:
+                            existing_info = incoming_info = None
+                        if existing_info is not None and extract_packet_downgrades_showable_deep(
+                            existing_info['packet'], incoming_info['packet'],
+                        ):
+                            kept_published_extracts.add(fname)
+                            continue
                     if target_path.exists() or target_path.is_symlink():
                         target_path.unlink()
                     original_pending.write_bytes(target_path, raw_bytes)
@@ -275,7 +291,9 @@ def apply_incremental_backfill(
                         episode_id=ep_id,
                     )
                     if staged_transcript_hash is not None:
-                        if wrote_transcript and ext_name not in sidecar_map:
+                        if wrote_transcript and (
+                            ext_name not in sidecar_map or ext_name in kept_published_extracts
+                        ):
                             preserve_extract_on_republish(
                                 stage,
                                 new_transcript_hash=staged_transcript_hash,
@@ -289,6 +307,7 @@ def apply_incremental_backfill(
                             )
                         elif (
                             ext_name in sidecar_map
+                            and ext_name not in kept_published_extracts
                             and ext_info['is_deep_ready']
                             and ext_info['normalized_transcript_hash'] != staged_transcript_hash
                         ):

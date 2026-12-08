@@ -1247,3 +1247,45 @@ def build_point_listen_from_bound_segments(
     except SidecarError:
         return None
     return candidate
+
+
+# 第二十二关：再发布 / 补绑不得用「非可展示」导读顶替库里已就绪（或已展示）的深度导读。
+# 对齐 App ExtractDisplay.shouldReplaceFile / isShowable 的语义（Python 侧只用仓内字段）。
+_EXTRACT_POINT_LISTS = ('claims', 'methods', 'entities', 'quotes', 'open_questions')
+_EXTRACT_NON_SHOWABLE_STATUSES = ('queued', 'running', 'failed')
+
+
+def _extract_visible_point_count(packet: dict) -> int:
+    count = 0
+    for key in _EXTRACT_POINT_LISTS:
+        items = packet.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, dict) and item.get('status') != 'discarded':
+                count += 1
+    return count
+
+
+def extract_packet_downgrades_showable_deep(existing: dict | None, incoming: dict | None) -> bool:
+    """True when `existing` (库里当前导读) 是可展示深度，而 `incoming`（任务/补绑带来的）是
+    非可展示导读：排队 / 运行中 / 失败壳、轻摘（mode=light）或占位 mock。
+
+    此时调用方应保留 `existing` 的字节，而不是写入 `incoming`。
+    任务导读本身 stale、或 ready deep 但观点清空（旁证 J / K）不在本关范围，返回 False。
+    """
+    if not isinstance(existing, dict) or not isinstance(incoming, dict):
+        return False
+    existing_showable_deep = (
+        existing.get('mode') != 'light'
+        and not is_placeholder_deep_packet(existing)
+        and existing.get('status') in ('ready', 'stale')
+        and _extract_visible_point_count(existing) > 0
+    )
+    if not existing_showable_deep:
+        return False
+    return (
+        incoming.get('mode') == 'light'
+        or incoming.get('status') in _EXTRACT_NON_SHOWABLE_STATUSES
+        or is_placeholder_deep_packet(incoming)
+    )

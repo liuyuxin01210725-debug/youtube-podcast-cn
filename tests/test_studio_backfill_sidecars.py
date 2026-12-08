@@ -323,3 +323,119 @@ def test_restore_catalog_refuses_shrink_v2_flat_and_gen_regress(tmp_path):
         expected_orig_sha256=original_pending.digest(good_bytes),
     )
     assert listing.read_bytes() == good_bytes
+
+
+# ---------------------------------------------------------------------------
+# 第二十二关：旧集补绑不得用排队 / 轻摘 / 占位导读顶替库里已就绪的深度导读；点段跟随保留。
+# ---------------------------------------------------------------------------
+
+def _c22_published_library(tmp_path: Path) -> tuple[Path, str, dict[str, bytes]]:
+    from array import array
+    import math
+    import subprocess
+    import wave
+    from studio_recovery import fingerprint
+    from temporary_audio import sha256_file
+
+    library = tmp_path / 'library'
+    job = tmp_path / 'jobs' / 'ep-c22-backfill'
+    job.mkdir(parents=True)
+    rate = 24000
+    wav = job / 'src.wav'
+    frames = array('h', (int(3000 * math.sin(2 * math.pi * 440 * n / rate)) for n in range(rate * 2)))
+    with wave.open(str(wav), 'wb') as handle:
+        handle.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
+        handle.writeframes(frames.tobytes())
+    mp3 = job / 'output.mp3'
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(wav), str(mp3)], check=True)
+    source = {'kind': 'youtube', 'value': 'https://www.youtube.com/watch?v=MM-C3JqCXBk'}
+    lock = job / 'source-identity.json'
+    _write_json(lock, {**source, 'sha256': sha256_file(wav), 'bytes': wav.stat().st_size, 'duration_ms': 2000})
+    _write_json(job / 'config.json', {'source': source, 'expected_speakers': 1})
+    _write_json(job / 'state.json', {'title': '侧车测试节目'})
+    document = {'speakers': {'host': {'voice_slot': 'male_1'}}, 'references': {}, 'segments': [
+        {'id': 'seg-1', 'speaker_id': 'host', 'start_ms': 0, 'end_ms': 1000,
+         'text': 'First', 'chinese': '第一段中文译稿内容足够长', 'ambiguous': False},
+        {'id': 'seg-2', 'speaker_id': 'host', 'start_ms': 1000, 'end_ms': 2000,
+         'text': 'Second', 'chinese': '第二段中文译稿内容足够长', 'ambiguous': False},
+    ]}
+    _write_json(job / 'document.json', document)
+    _write_json(job / 'render-identity.json', {
+        'schema_version': 1, 'sample_rate': 24000, 'audio_sha256': sha256_file(mp3),
+        'document_sha256': fingerprint(document), 'source_identity_sha256': sha256_file(lock),
+        'timeline': [{'id': 'seg-1', 'start_frame': 0, 'end_frame': 24000},
+                     {'id': 'seg-2', 'start_frame': 24000, 'end_frame': 48000}],
+    })
+    th = compute_transcript_hash('第一段中文译稿内容足够长\n第二段中文译稿内容足够长')
+    deep = {
+        'packet_id': 'pkt-deep-1', 'work_id': job.name, 'schema_id': 'general', 'mode': 'deep',
+        'status': 'ready', 'created_at': '2026-11-26T00:00:00+00:00', 'transcript_hash': th,
+        'claims': [{'id': '1', 'text': '第一条深度提炼观点文本足够长', 'span': '第一段中文译稿内容足够长',
+                    'status': 'confirmed', 'point_type': 'claim_core'}],
+        'methods': [{'id': '1', 'title': '实操方法一', 'steps': ['按照第二段中文译稿执行步骤'],
+                     'span': '第二段中文译稿内容足够长', 'status': 'candidate', 'point_type': 'method_craft'}],
+        'entities': [], 'quotes': [], 'open_questions': [], 'actions': [],
+    }
+    _write_json(job / 'extract.json', deep)
+    _write_json(job / 'extract.live.json', {**deep, 'packet_id': 'pkt-live'})
+    publisher.publish_job(job, library)
+    cur = _c22_current(library, job.name)
+    published = {name: (cur / name).read_bytes() for name in ('extract.json', 'extract.live.json', 'point-listen.json')}
+    return library, job.name, published
+
+
+def _c22_current(library: Path, ep_id: str) -> Path:
+    listing = json.loads((library / 'library.json').read_text(encoding='utf-8'))
+    row = next(ep for ep in listing['episodes'] if ep['id'] == ep_id)
+    return library / row['media_revision']['path']
+
+
+def _c22_downgraded(raw: bytes, kind: str) -> bytes:
+    packet = json.loads(raw)
+    if kind == 'light':
+        packet['mode'] = 'light'
+    elif kind == 'placeholder':
+        packet['packet_id'] = packet['packet_id'] + '-deep-mock'
+    else:
+        packet['status'] = kind
+        packet['claims'] = []
+        packet['methods'] = []
+    return (json.dumps(packet, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
+@pytest.mark.parametrize('kind', ['queued', 'failed', 'light', 'placeholder'])
+def test_c22_backfill_does_not_replace_published_deep_extract(tmp_path, monkeypatch, kind):
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c22_published_library(tmp_path)
+    listing_before = (library / 'library.json').read_bytes()
+    incoming = _c22_downgraded(published['extract.json'], kind)
+
+    result = backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest(listing_before),
+        target_sidecars={ep_id: {'extract.json': incoming}},
+    )
+    assert result['changed'] is False
+    assert result['skipped_ids'] == [ep_id]
+    assert (library / 'library.json').read_bytes() == listing_before
+    cur = _c22_current(library, ep_id)
+    for name, raw in published.items():
+        assert (cur / name).read_bytes() == raw
+
+
+def test_c22_backfill_new_ready_deep_extract_still_written(tmp_path, monkeypatch):
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c22_published_library(tmp_path)
+    packet = json.loads(published['extract.json'])
+    packet['claims'][0]['text'] = '补绑更新后的第一条深度提炼观点文本足够长'
+    incoming = (json.dumps(packet, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    result = backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: {'extract.json': incoming}},
+    )
+    assert result['changed'] is True
+    cur = _c22_current(library, ep_id)
+    assert (cur / 'extract.json').read_bytes() == incoming
+    assert (cur / 'extract.live.json').read_bytes() == published['extract.live.json']
+    assert (cur / 'point-listen.json').read_bytes() == published['point-listen.json']

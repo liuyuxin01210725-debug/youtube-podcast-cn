@@ -53,6 +53,7 @@ from studio_sidecars import (
     decode_json_strict,
     materialize_transcript_zh_from_document,
     require_first_publish_seekable_transcript,
+    extract_packet_downgrades_showable_deep,
     validate_extract_packet,
     validate_point_listen,
     validate_transcript_zh,
@@ -1040,6 +1041,16 @@ def _validate_revision_audio(path):
     raise PublishError('新版 MP3 无法完整解码')
 
 
+def _published_extract_source(current: Path, same_audio_legacy: Path | None, ext_name: str) -> Path | None:
+    """库里当前已发布的同名导读：优先当前修订目录，其次同音频的旧式 episodes/<id>。"""
+    if (current / ext_name).is_file() and not (current / ext_name).is_symlink():
+        return current / ext_name
+    if same_audio_legacy and (same_audio_legacy / ext_name).is_file() \
+            and not (same_audio_legacy / ext_name).is_symlink():
+        return same_audio_legacy / ext_name
+    return None
+
+
 def _current_episode_dir(library, job_id, old_record):
     revision = old_record.get('media_revision')
     if 'media_revision' not in old_record:
@@ -1437,6 +1448,36 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                     ext_info = validate_extract_packet(raw_ext, episode_id=job_id)
                 except SidecarError as error:
                     raise PublishError(str(error)) from error
+                keep_published_extract = False
+                if existing and not first_publish:
+                    published_ext = _published_extract_source(current, same_audio_legacy, ext_name)
+                    if published_ext is not None:
+                        try:
+                            published_info = validate_extract_packet(
+                                original_pending.read_bytes(published_ext), episode_id=job_id,
+                            )
+                        except SidecarError:
+                            published_info = None
+                        keep_published_extract = published_info is not None and (
+                            extract_packet_downgrades_showable_deep(
+                                published_info['packet'], ext_info['packet'],
+                            )
+                        )
+                if keep_published_extract:
+                    # 第二十二关：任务导读是排队/失败/轻摘/占位壳，库里是可展示深度 → 保留库里那份。
+                    if not (stage / ext_name).exists():
+                        original_pending.write_bytes(
+                            stage / ext_name, original_pending.read_bytes(published_ext),
+                        )
+                    updated = preserve_extract_on_republish(
+                        stage,
+                        new_transcript_hash=new_transcript_hash,
+                        audio_changed=audio_changed,
+                        filename=ext_name,
+                    )
+                    if isinstance(updated, dict):
+                        stage_extract_packets.append(updated)
+                    continue
                 is_aligned_deep = ext_info['is_deep_ready'] and (
                     (not first_publish) or ext_info['normalized_transcript_hash'] == new_transcript_hash
                 )
@@ -1447,12 +1488,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                     stage_extract_packets.append(ext_info['packet'])
             elif existing:
                 if not (stage / ext_name).exists():
-                    src_ext = None
-                    if (current / ext_name).is_file() and not (current / ext_name).is_symlink():
-                        src_ext = current / ext_name
-                    elif same_audio_legacy and (same_audio_legacy / ext_name).is_file() \
-                            and not (same_audio_legacy / ext_name).is_symlink():
-                        src_ext = same_audio_legacy / ext_name
+                    src_ext = _published_extract_source(current, same_audio_legacy, ext_name)
                     if src_ext is not None:
                         original_pending.write_bytes(stage / ext_name, original_pending.read_bytes(src_ext))
                 if (stage / ext_name).exists():
