@@ -1,0 +1,14 @@
+{
+  "content_type": "article_listen",
+  "title": "如何用 Grok Bot 云电脑接入 Orca 操控多个 Agent ？保姆级新手教程来了",
+  "author": "Kin（@KinGao476942）",
+  "source_url": "https://x.com/KinGao476942/status/2129517422050767351",
+  "authorization": "t1959u+t1961u-fixture",
+  "language": "zh",
+  "audio_relpath": "audio/output.mp3",
+  "timeline_relpath": "audio/timeline.json",
+  "guide_relpath": "GUIDE.md",
+  "sections_dir": "sections",
+  "baocut": "not_applicable_for_zh_article_listen",
+  "tts_backend": "edge"
+}
