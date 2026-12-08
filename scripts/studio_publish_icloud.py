@@ -69,6 +69,7 @@ from studio_sidecars import (
     restore_published_extract_body_chinese,
     _point_listen_is_app_readable_chinese_main_path,
     should_skip_english_point_listen_when_absent,
+    should_skip_undecodable_point_listen_when_absent,
     rebind_point_listen_to_ready_deep,
 )
 from studio_speakers import validate_speaker_voices
@@ -1796,6 +1797,12 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                     published_pl_present=False,
                     published_extract_packets=published_extracts_for_skip,
                 )
+                # 第四十七关：库里无点段，任务点段 App 读不出 → 跳过写入，避免侧车中毒挡自动生成。
+                skip_undecodable_pl = should_skip_undecodable_point_listen_when_absent(
+                    incoming_pl_for_skip if isinstance(incoming_pl_for_skip, dict) else None,
+                    published_pl_present=False,
+                )
+                skip_english_pl = skip_english_pl or skip_undecodable_pl
             if keep_published_pl:
                 # 第二十五 / 三十二关：任务点段条数更少或等量但文案更短 → 保留库里那份。
                 # 第四十二关：保留的库里点段若绑定旧导读编号，而本轮任务点段已绑到新编号的 ready 导读
@@ -1814,7 +1821,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
             elif restored_pl is not None:
                 original_pending.write_bytes(stage / POINT_LISTEN_FILE, restored_pl)
             elif skip_english_pl:
-                # 第三十九关：跳过写入；若 stage 仍无点段，下方可用中文 extract 自动生成。
+                # 第三十九 / 四十七关：跳过写入；若 stage 仍无点段，下方可用中文 extract 自动生成。
                 pass
             else:
                 original_pending.write_bytes(stage / POINT_LISTEN_FILE, job_pl_raw)

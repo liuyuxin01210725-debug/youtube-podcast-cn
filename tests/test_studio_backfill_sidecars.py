@@ -1106,3 +1106,55 @@ def test_c45_backfill_restores_chinese_extract_when_library_point_listen_undecod
     cur = _c22_current(library, ep_id)
     after = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
     assert after['claims'][0]['text'] == zh_claim
+
+
+# ---------------------------------------------------------------------------
+# 第四十七关：库里无点段时，补绑带来 App 读不出的点段不得写入（侧车中毒）。
+# 补绑仍成功；保持无点段，便于后续干净再发布自动生成可读中文点段。
+# ---------------------------------------------------------------------------
+
+
+def test_c47_backfill_skips_undecodable_point_listen_when_library_has_none(tmp_path, monkeypatch):
+    from studio_sidecars import point_listen_app_decodable
+
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c25_published_library_with_rich_pl(tmp_path)
+    cur0 = _c39_remove_library_point_listen(library, ep_id)
+    assert not (cur0 / 'point-listen.json').exists()
+
+    bad = json.loads(published['point-listen.json'])
+    bad['viewpoints'][-1]['index_include'] = 'false'
+    assert point_listen_app_decodable(bad) is False
+
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={
+            ep_id: {
+                'point-listen.json': (json.dumps(bad, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+            }
+        },
+    )
+    cur = _c22_current(library, ep_id)
+    assert not (cur / 'point-listen.json').exists()
+
+
+def test_c47_backfill_keeps_readable_library_point_listen_when_incoming_undecodable(tmp_path, monkeypatch):
+    """第四十四关回归：库里已有可读点段时，补绑坏点段仍保留库份。"""
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c25_published_library_with_rich_pl(tmp_path)
+    kept = published['point-listen.json']
+    bad = json.loads(kept)
+    bad['viewpoints'][-1]['index_include'] = 'false'
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={
+            ep_id: {
+                'point-listen.json': (json.dumps(bad, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+            }
+        },
+    )
+    cur = _c22_current(library, ep_id)
+    assert (cur / 'point-listen.json').read_bytes() == kept
+

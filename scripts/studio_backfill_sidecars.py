@@ -53,6 +53,7 @@ from studio_sidecars import (
     restore_published_extract_body_chinese,
     _point_listen_is_app_readable_chinese_main_path,
     should_skip_english_point_listen_when_absent,
+    should_skip_undecodable_point_listen_when_absent,
     rebind_point_listen_to_ready_deep,
     normalize_transcript_hash,
     validate_extract_packet,
@@ -366,9 +367,15 @@ def apply_incremental_backfill(
                             published_pl_present=False,
                             published_extract_packets=published_extracts_for_skip,
                         )
+                        # 第四十七关：库里无点段，补绑点段 App 读不出 → 跳过写入，避免侧车中毒。
+                        skip_undecodable_pl = should_skip_undecodable_point_listen_when_absent(
+                            incoming_pl_for_skip if isinstance(incoming_pl_for_skip, dict) else None,
+                            published_pl_present=False,
+                        )
+                        skip_english_pl = skip_english_pl or skip_undecodable_pl
                     if not keep_published_pl:
                         if skip_english_pl:
-                            # 第三十九关：保持无点段，让 App 回退读中文 extract。
+                            # 第三十九 / 四十七关：保持无点段（或留给后续再发布自动生成可读点段）。
                             if pl_target.exists() or pl_target.is_symlink():
                                 pl_target.unlink()
                         else:
