@@ -31,9 +31,10 @@ enum GuideIndexBanner {
         return (.decoded, index)
     }
 
-    /// 第五十一关：本集本身不可用（`episode.unavailableReason != nil`：音轨缺失 / 节目版本无法验证）时，
+    /// 第五十一关：本集本身不可用（`episode.unavailableReason != nil`：音频 / 版本原因，第五十三关起小标签
+    /// 分别为「本集音频暂不可用」/「本集版本暂时无法确认」）时，
     /// 导读页顶部提示。此时 `ExtractDetailSection.indexURL` 为 nil，readIndex 得 absent，
-    /// 旧逻辑会显示「尚无可用点段索引」，与同屏小标签「当前音轨缺失或校验失败」/「节目版本无法验证」矛盾。
+    /// 旧逻辑会显示「尚无可用点段索引」，与同屏小标签（当时「当前音轨缺失或校验失败」/「节目版本无法验证」）矛盾。
     static let episodeUnavailable = "本集暂时无法播放，以下仅供阅读。"
 
     /// 导读页 `verificationError` 文案。

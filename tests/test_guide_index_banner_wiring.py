@@ -177,10 +177,11 @@ class GuideBannerEpisodeUnavailableFiftyFirst(unittest.TestCase):
         self.assertIn("guard episode.unavailableReason == nil else { return nil }", body)
 
     def test_shared_unavailable_enum_unchanged(self) -> None:
-        # 共用枚举（资料库行 / 播放器错误区 / 导读小标签）不在本关改动范围。
+        # 共用枚举（资料库行 / 播放器错误区 / 导读小标签）不在第五十一关改动范围；
+        # 第五十三关只换其展示字，case 名不变。
         src = (APP / "Episode.swift").read_text(encoding="utf-8")
-        self.assertIn('case audio = "当前音轨缺失或校验失败"', src)
-        self.assertIn('case revision = "节目版本无法验证"', src)
+        self.assertIn('case audio = "', src)
+        self.assertIn('case revision = "', src)
 
 
 PLAYER = APP / "PlayerView.swift"
@@ -230,6 +231,50 @@ class ChangedFinalAudioCopyFiftySecond(unittest.TestCase):
                         if f'"{w}"' in line and not line.lstrip().startswith("//"):
                             hits.append((str(p.relative_to(REPO_ROOT)), w))
         self.assertEqual(hits, [], f"旧「成片已变化」句仍是字面量: {hits}")
+
+
+EPISODE = APP / "Episode.swift"
+UNAVAILABLE_NEW = {"audio": "本集音频暂不可用", "revision": "本集版本暂时无法确认"}
+UNAVAILABLE_OLD = ["当前音轨缺失或校验失败", "节目版本无法验证"]
+
+
+class UnavailableReasonPlainWordsFiftyThird(unittest.TestCase):
+    """第五十三关：共用枚举 Episode.UnavailableReason 展示字改人话。"""
+
+    def test_enum_raw_values(self) -> None:
+        src = EPISODE.read_text(encoding="utf-8")
+        for case, text in UNAVAILABLE_NEW.items():
+            self.assertIn(f'case {case} = "{text}"', src)
+
+    def test_display_sites_still_use_raw_value(self) -> None:
+        # 三处显示位置不变：都直接用 unavailable.rawValue / unavailableReason?.rawValue。
+        lib = (APP / "LibraryView.swift").read_text(encoding="utf-8")
+        self.assertIn("segments: [unavailable.rawValue]", lib)
+        chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
+        self.assertIn("episode.unavailableReason?.rawValue ?? player.errorText", chrome)
+        detail = DETAIL.read_text(encoding="utf-8")
+        self.assertIn("if let unavailable = episode.unavailableReason { return unavailable.rawValue }", detail)
+
+    def test_consistent_with_fifty_first_top(self) -> None:
+        top = "本集暂时无法播放"
+        banner = BANNER.read_text(encoding="utf-8")
+        self.assertIn(f'static let episodeUnavailable = "{top}，以下仅供阅读。"', banner)
+        for text in UNAVAILABLE_NEW.values():
+            self.assertTrue(text.startswith("本集"), text)
+            self.assertIn("暂", text)
+            self.assertNotEqual(text, top)
+
+    def test_old_technical_unavailable_wording_gone(self) -> None:
+        hits = []
+        for root in (APP, UI_TESTS):
+            for p in root.rglob("*.swift"):
+                for line in p.read_text(encoding="utf-8").splitlines():
+                    if line.lstrip().startswith("//"):
+                        continue
+                    for w in UNAVAILABLE_OLD:
+                        if f'"{w}"' in line:
+                            hits.append((str(p.relative_to(REPO_ROOT)), w))
+        self.assertEqual(hits, [], f"旧技术口吻仍是字面量: {hits}")
 
 
 if __name__ == "__main__":

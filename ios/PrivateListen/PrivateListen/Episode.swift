@@ -1,9 +1,13 @@
 import Foundation
 
 struct Episode: Identifiable, Hashable {
+    /// 第五十三关：rawValue 即展示字，资料库行 meta / 播放器错误区 / 导读页条目小标签共用。
+    /// 只换字，case 与判定不变。旧字：「当前音轨缺失或校验失败」/「节目版本无法验证」。
+    /// 与第五十一关导读页顶部「本集暂时无法播放，以下仅供阅读。」同以「本集」开头、同用「暂」，不打架；
+    /// 顶部是总述，这里分说是音频还是版本。
     enum UnavailableReason: String {
-        case audio = "当前音轨缺失或校验失败"
-        case revision = "节目版本无法验证"
+        case audio = "本集音频暂不可用"
+        case revision = "本集版本暂时无法确认"
     }
 
     var id: String
