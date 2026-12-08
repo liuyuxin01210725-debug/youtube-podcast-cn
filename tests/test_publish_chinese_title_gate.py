@@ -276,3 +276,104 @@ def test_orphan_dir_english_first_publish_preserves_catalog(ready_job):
     assert catalog.read_bytes() == before
     assert (orphan / 'output.mp3').read_bytes() == b'orphan audio'
     assert not (library / 'objects').exists()
+
+
+def test_should_retain_published_chinese_title_helper():
+    assert publisher.should_retain_published_chinese_title('侧车测试节目', _ENGLISH) is True
+    assert publisher.should_retain_published_chinese_title('侧车测试节目', _ENGLISH, allowed=True) is False
+    assert publisher.should_retain_published_chinese_title('侧车测试节目', '更新后的中文标题') is False
+    assert publisher.should_retain_published_chinese_title(_ENGLISH, 'Other English') is False
+    assert publisher.should_retain_published_chinese_title(None, _ENGLISH) is False
+    assert publisher.should_retain_published_chinese_title('侧车测试节目', None) is True
+
+
+def _publish_chinese_episode(tmp_path, job_name='ep-cn-title'):
+    job = tmp_path / 'jobs' / job_name
+    _, audio_sha = _make_render_job(job)
+    _write_json(job / 'state.json', {'title': '侧车测试节目', 'status': 'complete', 'action': 'render'})
+    _write_json(job / 'metadata.json', {
+        'display_title': '侧车测试节目',
+        'title': '侧车测试节目',
+        'title_status': 'translated',
+        'source_title': _ENGLISH,
+    })
+    _add_first_publish_sidecars(job, audio_sha)
+    library = tmp_path / 'library'
+    published = publisher.publish_job(job, library)
+    assert published['title'] == '侧车测试节目'
+    return job, library, published
+
+
+def _rewrite_job_english_title(job, title=_ENGLISH):
+    _write_json(job / 'state.json', {'title': title, 'status': 'complete', 'action': 'render'})
+    meta = {
+        'source_title': title,
+        'title': title,
+        'title_status': 'untranslated',
+    }
+    _write_json(job / 'metadata.json', meta)
+
+
+def test_republish_keeps_library_chinese_title_without_allow(tmp_path):
+    job, library, _ = _publish_chinese_episode(tmp_path)
+    catalog = json.loads((library / 'library.json').read_text(encoding='utf-8'))
+    generation = catalog.get('generation')
+    _rewrite_job_english_title(job)
+    published = publisher.publish_job(job, library)
+    assert published['title'] == '侧车测试节目'
+    catalog = json.loads((library / 'library.json').read_text(encoding='utf-8'))
+    assert catalog['episodes'][0]['title'] == '侧车测试节目'
+    assert catalog.get('generation') == generation + 1
+
+
+def test_republish_allows_english_title_with_explicit_escape(tmp_path):
+    job, library, _ = _publish_chinese_episode(tmp_path, job_name='ep-cn-allow')
+    _rewrite_job_english_title(job, 'Allowed English Republish Title')
+    published = publisher.publish_job(job, library, allow_untranslated_title=True)
+    assert published['title'] == 'Allowed English Republish Title'
+
+
+def test_republish_updates_to_better_chinese_title(tmp_path):
+    job, library, _ = _publish_chinese_episode(tmp_path, job_name='ep-cn-better')
+    better = '更新后的中文标题更贴切'
+    _write_json(job / 'state.json', {'title': better, 'status': 'complete', 'action': 'render'})
+    _write_json(job / 'metadata.json', {
+        'display_title': better,
+        'title': better,
+        'title_status': 'translated',
+        'source_title': _ENGLISH,
+    })
+    published = publisher.publish_job(job, library)
+    assert published['title'] == better
+
+
+def test_republish_legacy_flat_keeps_chinese_title_without_allow(tmp_path):
+    job, library, _ = _publish_chinese_episode(tmp_path, job_name='ep-cn-legacy')
+    catalog = json.loads((library / 'library.json').read_text(encoding='utf-8'))
+    row = catalog['episodes'][0]
+    rev_path = library / row['media_revision']['path']
+    legacy = library / 'episodes' / job.name
+    if legacy.exists():
+        import shutil
+        shutil.rmtree(legacy)
+    import shutil
+    shutil.copytree(rev_path, legacy)
+    flat = {
+        'id': job.name,
+        'title': '侧车测试节目',
+        'created_at': row['created_at'],
+        'duration_sec': row['duration_sec'],
+        'source_job_id': job.name,
+        'file': 'output.mp3',
+    }
+    _write_json(legacy / 'episode.json', flat)
+    _write_json(library / 'library.json', {
+        'schema': publisher.LIBRARY_SCHEMA,
+        'generation': catalog.get('generation', 1),
+        'episodes': [flat],
+    })
+    _rewrite_job_english_title(job)
+    published = publisher.publish_job(job, library)
+    assert published['title'] == '侧车测试节目'
+    catalog = json.loads((library / 'library.json').read_text(encoding='utf-8'))
+    assert catalog['episodes'][0]['title'] == '侧车测试节目'
