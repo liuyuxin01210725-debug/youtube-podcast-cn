@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "work_id": "ep-probe",
+  "packet_id": "pkt",
+  "transcript_hash": "47c6d0a618ac7bb5",
+  "audio_sha256": "afe68ae612d94499c73838ef37dbbcd72807854939aae03d7cf06de51bfbbc8e",
+  "timeline": "output.mp3.seconds",
+  "viewpoints": [
+    {
+      "id": "claim-1",
+      "viewpoint_text": "深度提炼观点文本足够长1",
+      "t_start": 0.0,
+      "t_end": 1.0,
+      "index_include": true,
+      "source_kind": "claim",
+      "source_point_id": "1",
+      "span": "第一段中文译稿内容足够长"
+    },
+    {
+      "id": "method-1",
+      "viewpoint_text": "实操方法1：额外步骤1内容足够长",
+      "t_start": 1.0,
+      "t_end": 2.0,
+      "index_include": true,
+      "source_kind": "method",
+      "source_point_id": "1",
+      "span": "第二段中文译稿内容足够长"
+    },
+    {
+      "id": "method-2",
+      "viewpoint_text": "实操方法2：额外步骤2内容足够长",
+      "t_start": 1.0,
+      "t_end": 2.0,
+      "index_include": true,
+      "source_kind": "method",
+      "source_point_id": "2",
+      "span": "第二段中文译稿内容足够长"
+    },
+    {
+      "id": "open-1",
+      "viewpoint_text": "开放问题一内容足够长吗",
+      "t_start": 0.0,
+      "t_end": 1.0,
+      "index_include": "false",
+      "source_kind": "open",
+      "source_point_id": "1",
+      "span": "第一段中文译稿内容足够长"
+    }
+  ]
+}
