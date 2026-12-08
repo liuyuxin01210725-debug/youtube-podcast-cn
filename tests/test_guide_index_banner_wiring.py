@@ -845,3 +845,33 @@ class LibraryMissingPickerPlainWordsSixtyEighth(unittest.TestCase):
     def test_library_view_still_shows_store_message(self) -> None:
         view = self.LIBRARY_VIEW.read_text(encoding="utf-8")
         self.assertIn("if let message = library.message, !message.isEmpty {", view)
+
+
+class ListenNoteRationaleLensPlainWordsSixtyNinth(unittest.TestCase):
+    """第六十九关：听后感「库内关联」理由句去掉内部词「透镜」（post67 Neon 裁定升项 3）。
+    只换字：L14 关键词表（匹配用，不显示）与命中打分 / 排序不变。"""
+
+    DOWNSTREAM = REPO_ROOT / "ios/PrivateListen/PrivateListen/ListenNoteDownstream.swift"
+    NOTE_SECTION = REPO_ROOT / "ios/PrivateListen/PrivateListen/ListenNoteSection.swift"
+
+    NEW = 'let rationale = "听后感提到「\\(matched.prefix(3).joined(separator: "、"))」；和这期的标题、主题或嘉宾有重合"'
+    OLD = "库内本集标题/透镜/嘉宾有重合"
+
+    def test_new_wording(self) -> None:
+        src = self.DOWNSTREAM.read_text(encoding="utf-8")
+        self.assertEqual(src.count(self.NEW), 1)
+        self.assertNotIn(self.OLD, src)
+
+    def test_rationale_literal_has_no_lens_word(self) -> None:
+        src = self.DOWNSTREAM.read_text(encoding="utf-8")
+        line = next(l for l in src.splitlines() if "let rationale = " in l)
+        self.assertNotIn("透镜", line)
+
+    def test_matching_logic_unchanged(self) -> None:
+        src = self.DOWNSTREAM.read_text(encoding="utf-8")
+        # 关键词表仍含「透镜」（只用于匹配，不显示），本关不动
+        self.assertIn('"透镜", "待回看", "灵感", "研究",', src)
+        self.assertIn("guard score >= 10, !matched.isEmpty else { continue }", src)
+        self.assertIn("rationaleZh: rationale,", src)
+        note = self.NOTE_SECTION.read_text(encoding="utf-8")
+        self.assertIn("Text(hit.rationaleZh)", note)
