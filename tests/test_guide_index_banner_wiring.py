@@ -436,8 +436,8 @@ class DiscoverArticlePastePlainWordsFiftySeventh(unittest.TestCase):
     def test_submit_note(self) -> None:
         src = (APP / "LibraryStore.swift").read_text(encoding="utf-8")
         self.assertIn(f'message = "{self.NEW_NOTE}"', src)
-        # 非文章分享的回执不变。
-        self.assertIn('message = "已放入收件箱。Mac 上的监听会开始转换。"', src)
+        # 非文章分享的回执见第五十八关。
+        self.assertIn('message = "已放入收件箱。之后会在电脑上开始转换。"', src)
 
     def test_no_model_or_tts_in_app_literals(self) -> None:
         hits = []
@@ -448,3 +448,29 @@ class DiscoverArticlePastePlainWordsFiftySeventh(unittest.TestCase):
                 if re.search(r'"[^"]*(DeepSeek|TTS|整篇 TTS)[^"]*"', line):
                     hits.append(str(p.relative_to(REPO_ROOT)))
         self.assertEqual(hits, [], f"App 可见字仍有模型名 / TTS: {hits}")
+
+
+class NonArticleInboxReceiptPlainWordsFiftyEighth(unittest.TestCase):
+    """第五十八关：非文章分享放入收件箱的回执（主 App 分享入口 + 选库后补写暂存分享）改人话，去掉「Mac」「监听」。"""
+
+    NEW = "已放入收件箱。之后会在电脑上开始转换。"
+    OLD = "已放入收件箱。Mac 上的监听会开始转换。"
+
+    def test_both_receipts_use_new_words(self) -> None:
+        src = (APP / "LibraryStore.swift").read_text(encoding="utf-8")
+        self.assertEqual(src.count(f'message = "{self.NEW}"'), 2)
+
+    def test_article_receipt_unchanged(self) -> None:
+        src = (APP / "LibraryStore.swift").read_text(encoding="utf-8")
+        self.assertIn('message = "文章链接已放入收件箱。之后会在电脑上抽取正文并加入待处理，不会马上整篇朗读。"', src)
+
+    def test_old_wording_gone(self) -> None:
+        hits = []
+        for root in (APP, REPO_ROOT / "ios/PrivateListen/Shared", REPO_ROOT / "ios/PrivateListen/ShareExtension"):
+            for p in root.rglob("*.swift"):
+                for line in p.read_text(encoding="utf-8").splitlines():
+                    if line.lstrip().startswith("//"):
+                        continue
+                    if self.OLD in line or re.search(r'"[^"]*监听[^"]*"', line):
+                        hits.append(str(p.relative_to(REPO_ROOT)))
+        self.assertEqual(hits, [], f"旧回执 / 「监听」仍在: {hits}")
