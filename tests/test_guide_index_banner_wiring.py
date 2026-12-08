@@ -972,3 +972,57 @@ class LibraryLocalCopyFooterGateSeventyFirst(unittest.TestCase):
         src = self.STORE.read_text(encoding="utf-8")
         self.assertIn("downloading: !localCopy,", src)
         self.assertIn("localCopy: folderURL == nil,", src)
+
+
+class CaptionsEmptyPlayableClaimGateSeventySecond(unittest.TestCase):
+    """第七十二关：字幕页空态副标题「音频可以正常收听，随时点右上角记一句听后感」只在上方播放器错误区
+    不显示时渲染（post71 Neon 裁定升项 1）。
+    不可用集：PlayerReading.load 无条件返回空 → 字幕页走空态；同一屏上方展开态播放器错误区写
+    「本集音频暂不可用」/「本集版本暂时无法确认」，且播控 disabled。iCloud 下载中 / 音频打不开同理。
+    窄显示闸：句子本身、第一行「这期暂未提供字幕」、分支顺序与行为不变。"""
+
+    PLAYER_VIEW = APP / "PlayerView.swift"
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+    PLAYER_MODEL = APP / "PlayerModel.swift"
+    READING = APP / "PlayerReading.swift"
+    SUBTITLE = 'Text("音频可以正常收听，随时点右上角记一句听后感")'
+    GATE = "if episode.unavailableReason == nil && player.errorText == nil {"
+
+    def _empty_block(self) -> str:
+        src = self.PLAYER_VIEW.read_text(encoding="utf-8")
+        start = src.index('Text("这期暂未提供字幕")')
+        end = src.index('.accessibilityIdentifier("player.reading.empty")', start)
+        return src[start:end]
+
+    def test_subtitle_text_unchanged(self) -> None:
+        src = self.PLAYER_VIEW.read_text(encoding="utf-8")
+        self.assertEqual(src.count(self.SUBTITLE), 1)
+        self.assertEqual(src.count('Text("这期暂未提供字幕")'), 1)
+
+    def test_subtitle_gated_by_no_player_error(self) -> None:
+        block = self._empty_block()
+        gated = re.search(
+            re.escape(self.GATE) + r"\s*" + re.escape(self.SUBTITLE),
+            block,
+        )
+        self.assertIsNotNone(gated, "空态副标题应只在无 unavailableReason 且无 errorText 时渲染")
+        # 空态块里不再有闸外的无条件副标题
+        self.assertEqual(block.count(self.SUBTITLE), 1)
+        self.assertEqual(block.count("if episode.unavailableReason == nil && player.errorText == nil"), 1)
+
+    def test_gate_matches_error_area_condition(self) -> None:
+        # 矛盾前提：错误区显示条件为 unavailableReason?.rawValue ?? errorText 非空；闸与之互补。
+        chrome = self.CHROME.read_text(encoding="utf-8")
+        self.assertIn("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {", chrome)
+        self.assertIn('Button("重新读取", action: onRetry)', chrome)
+        self.assertIn("player.errorText != nil || episode.unavailableReason != nil", chrome)
+
+    def test_unavailable_episode_has_empty_reading(self) -> None:
+        # 确定性可达前提：本集不可用时阅读数据为空 → 字幕页空态。
+        reading = self.READING.read_text(encoding="utf-8")
+        self.assertIn(
+            "guard episode.unavailableReason == nil, episode.pendingTranscript == nil else { return Self() }",
+            reading,
+        )
+        model = self.PLAYER_MODEL.read_text(encoding="utf-8")
+        self.assertIn("errorText = unavailable.rawValue", model)
