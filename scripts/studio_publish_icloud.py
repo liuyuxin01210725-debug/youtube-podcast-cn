@@ -195,6 +195,27 @@ def contains_cjk(text: str) -> bool:
     return any('\u4e00' <= char <= '\u9fff' for char in text)
 
 
+
+def should_retain_published_chinese_title(
+    published_title: object,
+    incoming_title: object,
+    *,
+    allowed: bool = False,
+) -> bool:
+    """True when republish would drop a library CJK title without an explicit allow.
+
+    第二十六关：库里已有中文展示标题时，任务纯英文（或非中文）且未显式允许 → 保留库里标题。
+    首发仍走 require_first_publish_chinese_title；旧集本就英文的刷新返回 False。
+    """
+    if allowed:
+        return False
+    if not isinstance(published_title, str) or not contains_cjk(published_title):
+        return False
+    if isinstance(incoming_title, str) and contains_cjk(incoming_title):
+        return False
+    return True
+
+
 def require_first_publish_chinese_title(title: object, *, allowed: bool = False) -> None:
     if not isinstance(title, str) or not title.strip() or looks_like_url_title(title):
         raise PublishError(FIRST_PUBLISH_URL_TITLE_ERROR if allowed else FIRST_PUBLISH_CHINESE_TITLE_ERROR)
@@ -1310,6 +1331,16 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
     title = episode_title(job, job_id)
     if not first_publish and looks_like_url_title(title):
         title = job_id
+    if not first_publish:
+        # 第二十六关：库里中文标题不得被无 allow 的纯英文顶掉。
+        allow_english_title = _resolve_allow_untranslated_title(job, allow_untranslated_title)
+        published_title = old_record.get('title')
+        if should_retain_published_chinese_title(
+            published_title,
+            title,
+            allowed=allow_english_title,
+        ):
+            title = published_title.strip()
     record = {
         'id': job_id,
         'title': title,
