@@ -49,7 +49,7 @@ final class LibraryStore: ObservableObject {
     private var folderURL: URL?
     private var scopeHeld = false
     private let folderName = "中文播客私人库"
-    private let unreadableMessage = "打不开资料库，请重新选择「中文播客私人库」。"
+    private let unreadableMessage = "暂时打不开资料库。"
 
     var readingLocalCopyOnly: Bool { hasFolder && !hasCloudFolder }
 

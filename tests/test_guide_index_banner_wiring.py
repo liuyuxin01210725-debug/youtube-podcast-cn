@@ -875,3 +875,54 @@ class ListenNoteRationaleLensPlainWordsSixtyNinth(unittest.TestCase):
         self.assertIn("rationaleZh: rationale,", src)
         note = self.NOTE_SECTION.read_text(encoding="utf-8")
         self.assertIn("Text(hit.rationaleZh)", note)
+
+
+class LibraryUnreadableMissingPickerPlainWordsSeventieth(unittest.TestCase):
+    """第七十关：资料库 reload() 读不出已连的 iCloud 文件夹时的提示「打不开资料库，请重新选择「中文播客私人库」。」
+    不再让用户去「重新选择」（主 App 没有文件夹选择器；只有分享扩展有，按钮叫「选择中文播客私人库」）。
+    这是第六十八关同文件遗漏的同族句（post69 Neon 裁定升项 1）。
+    只换字：reload() 里赋值 / 清错仍用同一常量 unreadableMessage；root = folderURL ?? documentsLibraryURL() 不变。"""
+
+    STORE = REPO_ROOT / "ios/PrivateListen/PrivateListen/LibraryStore.swift"
+    LIBRARY_VIEW = REPO_ROOT / "ios/PrivateListen/PrivateListen/LibraryView.swift"
+    APP = REPO_ROOT / "ios/PrivateListen/PrivateListen"
+
+    NEW = 'private let unreadableMessage = "暂时打不开资料库。"'
+    OLD = "打不开资料库，请重新选择「中文播客私人库」。"
+
+    def test_new_wording(self) -> None:
+        src = self.STORE.read_text(encoding="utf-8")
+        self.assertEqual(src.count(self.NEW), 1)
+        self.assertNotIn(self.OLD, src)
+
+    def test_main_app_never_asks_to_reselect_library_folder(self) -> None:
+        # 主 App 可见字面量（非注释行）不再出现「重新选择…私人库」「再选一次…私人库」「重新选中」这类指向不存在选择器的说法。
+        # adopt() 的失败句只被单测调用、无 App 界面入口（post67 已定不动），按行排除。
+        pattern = re.compile(r'"[^"]*(重新选择|再选一次|重新选中)[^"]*中文播客私人库[^"]*"')
+        hits = []
+        for path in sorted(self.APP.rglob("*.swift")):
+            if path.name.startswith("Debug"):
+                continue
+            for line in path.read_text(encoding="utf-8").splitlines():
+                stripped = line.lstrip()
+                if stripped.startswith("//"):
+                    continue
+                if 'message = "无法记住这个文件夹，请再选一次「中文播客私人库」。"' in line:
+                    continue
+                if pattern.search(line):
+                    hits.append(f"{path.name}: {stripped}")
+        self.assertEqual(hits, [], f"主 App 仍让用户重新选择资料库文件夹: {hits}")
+
+    def test_reload_uses_same_constant_and_logic_unchanged(self) -> None:
+        src = self.STORE.read_text(encoding="utf-8")
+        start = src.index("    func reload() {")
+        reload = src[start:src.index("\n    }\n", start)]
+        self.assertIn("if FileManager.default.isReadableFile(atPath: folderURL.path) || scopeHeld {", reload)
+        self.assertIn("if message == unreadableMessage { message = nil }", reload)
+        self.assertIn("message = unreadableMessage", reload)
+        self.assertIn("let root = folderURL ?? documentsLibraryURL()", reload)
+
+    def test_library_view_still_shows_store_message(self) -> None:
+        view = self.LIBRARY_VIEW.read_text(encoding="utf-8")
+        self.assertIn("if let message = library.message, !message.isEmpty {", view)
+        self.assertIn("Text(message)", view)
