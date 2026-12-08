@@ -521,3 +521,31 @@ class PlayerErrorRetryPlainWordsSixtieth(unittest.TestCase):
         for name in ("PendingTranscriptSection.swift", "ListenNoteSection.swift", "ListenAlongSection.swift"):
             src = (APP / name).read_text(encoding="utf-8")
             self.assertIn('Button("重新读取")', src, name)
+
+
+class InboxWaitingComputerPlainWordsSixtyFirst(unittest.TestCase):
+    """第六十一关：资料库收件箱行状态默认分支「等待 Mac」→「等待电脑」，与第五十八关收件箱回执「之后会在电脑上开始转换」同说「电脑」。"""
+
+    SHARED = REPO_ROOT / "ios/PrivateListen/Shared"
+
+    def test_default_status_label_uses_computer(self) -> None:
+        src = (self.SHARED / "InboxDrop.swift").read_text(encoding="utf-8")
+        self.assertIn('default: return "等待电脑"', src)
+        for label in ("正在转换", "转换失败", "已经收过", "已发布"):
+            self.assertIn(f'return "{label}"', src, label)
+
+    def test_status_mapping_unchanged(self) -> None:
+        src = (self.SHARED / "InboxDrop.swift").read_text(encoding="utf-8")
+        for raw, label in (("queued", "正在转换"), ("failed", "转换失败"), ("duplicate", "已经收过"), ("published", "已发布")):
+            self.assertIn(f'case "{raw}": return "{label}"', src, raw)
+
+    def test_no_mac_in_app_literals(self) -> None:
+        hits = []
+        for root in (APP, self.SHARED, REPO_ROOT / "ios/PrivateListen/ShareExtension"):
+            for p in root.rglob("*.swift"):
+                for line in p.read_text(encoding="utf-8").splitlines():
+                    if line.lstrip().startswith("//"):
+                        continue
+                    if re.search(r'"[^"]*Mac[^"]*"', line):
+                        hits.append(str(p.relative_to(REPO_ROOT)))
+        self.assertEqual(hits, [], f"App 可见字仍有「Mac」: {hits}")
