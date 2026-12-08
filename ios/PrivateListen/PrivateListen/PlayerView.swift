@@ -1425,7 +1425,7 @@ private struct EpisodeGuidePane: View {
                         Text("本集导读尚未生成")
                             .font(.system(size: 15.5, weight: .medium))
                             .foregroundStyle(WarmPaperColor.inkPrimary)
-                        Text("待核听样暂时没有导读，可切回「字幕」查看待核稿。")
+                        Text("试听稿暂时没有导读，可切回「字幕」查看试听稿。")
                             .font(.system(size: 13))
                             .foregroundStyle(WarmPaperColor.inkTertiary)
                             .multilineTextAlignment(.center)
