@@ -3,12 +3,15 @@ import Foundation
 /// 导读页（ExtractDetailSection.verify）顶部状态提示的文案决策。第四十八关：
 /// 「库里无点段」与「点段文件在但 App 严格 Codable 读不出」时，导读页 rows 相同（都回退读导读正文）、
 /// 播放页点段都为空，所以两种情况给同一句温和提示；只有点段已经读出、之后成片/译稿核实失败时，
-/// 才保留「跳转已停用」那句。
+/// 才给出跳听相关的失败提示（第五十四关起为「本集暂时无法确认，暂不支持跳听」）。
 enum GuideIndexBanner {
     /// 无可读点段：以下仅供阅读。
     static let noReadablePoints = PointListening.noReadablePointsLabel + "，以下仅供阅读。"
     /// 点段索引已读出，但成片 / 译稿后续核实失败。
-    static let indexVerifiedButAudioUnverified = "本集索引或成片尚无法核实，跳转已停用。"
+    /// 第五十四关：旧句「本集索引或成片尚无法核实，跳转已停用。」里「索引」「核实」「停用」偏技术；
+    /// 改为与第五十关小标签「本集暂不支持跳听」、第五十三关「本集版本暂时无法确认」同口径的人话。
+    /// 句末无句号（与第五十 / 五十二关跳听相关句一致）。
+    static let indexVerifiedButAudioUnverified = "本集暂时无法确认，暂不支持跳听"
 
     /// point-listen.json 对 App 的可读状态。
     enum IndexReadState: Equatable {
