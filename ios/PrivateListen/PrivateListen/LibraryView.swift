@@ -862,7 +862,12 @@ private struct LibraryEpisodeRow: View, Equatable {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isPlaying ? "暂停 \(title)" : "播放 \(title)")
+            // 第七十六关：不可用集上 playFromLibrary 直接 return，圆钮点了无反应 → 置灰并禁用；播放逻辑不变。
+            .disabled(episode.unavailableReason != nil)
+            .opacity(episode.unavailableReason != nil ? 0.35 : 1)
+            .accessibilityLabel(
+                episode.unavailableReason?.rawValue ?? (isPlaying ? "暂停 \(title)" : "播放 \(title)")
+            )
         }
         .padding(.horizontal, WarmPaperLayout.pageMargin)
         .padding(.vertical, 14)

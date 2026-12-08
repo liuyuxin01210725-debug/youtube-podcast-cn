@@ -1120,3 +1120,53 @@ class ListenNoteClearFlashWordsSeventyFifth(unittest.TestCase):
         src = self._src()
         self.assertIn('            Text("仅本机删除这期听后感。")', src)
         self.assertIn("try? await Task.sleep(nanoseconds: 1_400_000_000)", src)
+
+
+class LibraryUnavailableRowPlayDisabledSeventySixth(unittest.TestCase):
+    """第七十六关（软口径 · 交互）：资料库不可用集行右侧播放圆钮置灰并禁用。
+    旧：LibraryEpisodeRow 右侧圆钮照常可点，但 playFromLibrary 开头
+    `guard episode.unavailableReason == nil else { return }` → 点了无反应（post72 Neon 不升项 2，属交互；
+    t134u「继续改」允许置灰/禁用、不改播放逻辑）。
+    新：圆钮 `.disabled(episode.unavailableReason != nil)` + `.opacity(... ? 0.35 : 1)`；
+    无障碍标签在不可用时读同行已有的不可用原因（「本集音频暂不可用」/「本集版本暂时无法确认」）。
+    playFromLibrary、行左侧 NavigationLink（仍可进播放页）、继续听卡片不变。"""
+
+    LIBRARY_VIEW = APP / "LibraryView.swift"
+
+    DISABLED = ".disabled(episode.unavailableReason != nil)"
+    DIMMED = ".opacity(episode.unavailableReason != nil ? 0.35 : 1)"
+    A11Y = (
+        ".accessibilityLabel(\n"
+        '                episode.unavailableReason?.rawValue ?? (isPlaying ? "暂停 \\(title)" : "播放 \\(title)")\n'
+        "            )"
+    )
+
+    def _row_play_button(self) -> str:
+        src = self.LIBRARY_VIEW.read_text(encoding="utf-8")
+        start = src.index("private struct LibraryEpisodeRow: View, Equatable {")
+        row = src[start:src.index("    private var metaLineView: some View {", start)]
+        b = row.index("            Button {\n                onPlay()\n            } label: {")
+        return row[b:row.index("        .padding(.horizontal, WarmPaperLayout.pageMargin)", b)]
+
+    def test_row_play_button_disabled_when_unavailable(self) -> None:
+        btn = self._row_play_button()
+        self.assertIn(self.DISABLED, btn)
+        self.assertIn('.buttonStyle(.plain)\n', btn)
+        self.assertLess(btn.index('.buttonStyle(.plain)'), btn.index(self.DISABLED))
+
+    def test_row_play_button_greyed_when_unavailable(self) -> None:
+        btn = self._row_play_button()
+        self.assertIn(self.DIMMED, btn)
+
+    def test_row_play_button_accessibility_reads_unavailable_reason(self) -> None:
+        btn = self._row_play_button()
+        self.assertIn(self.A11Y, btn)
+
+    def test_play_logic_unchanged(self) -> None:
+        src = self.LIBRARY_VIEW.read_text(encoding="utf-8")
+        start = src.index("    private func playFromLibrary(_ episode: Episode) {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("        guard episode.unavailableReason == nil else { return }", body)
+        self.assertIn("onPlay: playFromLibrary", src)
+        # 行左侧仍是进播放页的 NavigationLink
+        self.assertIn('.accessibilityIdentifier("library.episode.\\(episode.id)")', src)
