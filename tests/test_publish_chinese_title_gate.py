@@ -285,6 +285,11 @@ def test_should_retain_published_chinese_title_helper():
     assert publisher.should_retain_published_chinese_title(_ENGLISH, 'Other English') is False
     assert publisher.should_retain_published_chinese_title(None, _ENGLISH) is False
     assert publisher.should_retain_published_chinese_title('侧车测试节目', None) is True
+    # 第二十九关：双方中文时，更短 incoming 须保留库里。
+    assert publisher.should_retain_published_chinese_title('肌酸科学完整深度对谈', '肌酸') is True
+    assert publisher.should_retain_published_chinese_title('肌酸科学 · Huberman Lab', '肌酸科学') is True
+    assert publisher.should_retain_published_chinese_title('肌酸', '肌酸科学完整深度对谈') is False
+    assert publisher.should_retain_published_chinese_title('肌酸科学', '肌酸科学') is False
 
 
 def _publish_chinese_episode(tmp_path, job_name='ep-cn-title'):
@@ -377,3 +382,71 @@ def test_republish_legacy_flat_keeps_chinese_title_without_allow(tmp_path):
     assert published['title'] == '侧车测试节目'
     catalog = json.loads((library / 'library.json').read_text(encoding='utf-8'))
     assert catalog['episodes'][0]['title'] == '侧车测试节目'
+
+
+def _rewrite_job_chinese_title(job, title: str, *, channel: str | None = None):
+    _write_json(job / 'state.json', {'title': title, 'status': 'complete', 'action': 'render'})
+    meta = {
+        'display_title': title,
+        'title': title,
+        'title_status': 'translated',
+        'source_title': _ENGLISH,
+    }
+    if channel:
+        meta['channel'] = channel
+    _write_json(job / 'metadata.json', meta)
+
+
+def _publish_rich_chinese_episode(tmp_path, title: str, job_name='ep-cn-rich', *, channel: str | None = None):
+    job = tmp_path / 'jobs' / job_name
+    _, audio_sha = _make_render_job(job)
+    _rewrite_job_chinese_title(job, title, channel=channel)
+    _add_first_publish_sidecars(job, audio_sha)
+    library = tmp_path / 'library'
+    published = publisher.publish_job(job, library)
+    assert published['title'] == title
+    return job, library, published
+
+
+def test_c29_republish_keeps_longer_chinese_title_when_job_shorter(tmp_path):
+    long_title = '肌酸科学完整深度对谈'
+    job, library, _ = _publish_rich_chinese_episode(tmp_path, long_title, job_name='ep-c29-short')
+    catalog = json.loads((library / 'library.json').read_text(encoding='utf-8'))
+    generation = catalog.get('generation')
+    _rewrite_job_chinese_title(job, '肌酸')
+    published = publisher.publish_job(job, library)
+    assert published['title'] == long_title
+    catalog = json.loads((library / 'library.json').read_text(encoding='utf-8'))
+    assert catalog['episodes'][0]['title'] == long_title
+    assert catalog.get('generation') == generation + 1
+
+
+def test_c29_republish_keeps_title_when_channel_suffix_dropped(tmp_path):
+    long_title = '肌酸科学 · Huberman Lab'
+    job, library, _ = _publish_rich_chinese_episode(
+        tmp_path, long_title, job_name='ep-c29-channel', channel='Huberman Lab',
+    )
+    _rewrite_job_chinese_title(job, '肌酸科学')
+    published = publisher.publish_job(job, library)
+    assert published['title'] == long_title
+    catalog = json.loads((library / 'library.json').read_text(encoding='utf-8'))
+    assert catalog['episodes'][0]['title'] == long_title
+
+
+def test_c29_republish_updates_when_chinese_title_longer(tmp_path):
+    job, library, _ = _publish_rich_chinese_episode(tmp_path, '肌酸', job_name='ep-c29-longer')
+    better = '肌酸科学完整深度对谈'
+    _rewrite_job_chinese_title(job, better)
+    published = publisher.publish_job(job, library)
+    assert published['title'] == better
+
+
+def test_c29_republish_allows_equal_length_chinese_refresh(tmp_path):
+    title = '侧车测试节目'
+    job, library, _ = _publish_rich_chinese_episode(tmp_path, title, job_name='ep-c29-equal')
+    # Same length, different characters — editorial rename of equal width should still write.
+    other = '节目标题六字'
+    assert len(other) == len(title)
+    _rewrite_job_chinese_title(job, other)
+    published = publisher.publish_job(job, library)
+    assert published['title'] == other

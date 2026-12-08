@@ -230,17 +230,19 @@ def should_retain_published_chinese_title(
     *,
     allowed: bool = False,
 ) -> bool:
-    """True when republish would drop a library CJK title without an explicit allow.
+    """True when republish would drop or thin a library CJK title without an explicit allow.
 
     第二十六关：库里已有中文展示标题时，任务纯英文（或非中文）且未显式允许 → 保留库里标题。
-    首发仍走 require_first_publish_chinese_title；旧集本就英文的刷新返回 False。
+    第二十九关：双方都是中文时，incoming strip 后长度严格小于 published → 保留库里更长标题。
+    等长或更长中文照写；首发仍走 require_first_publish_chinese_title；旧集本就英文的刷新返回 False。
     """
     if allowed:
         return False
     if not isinstance(published_title, str) or not contains_cjk(published_title):
         return False
     if isinstance(incoming_title, str) and contains_cjk(incoming_title):
-        return False
+        # 第二十九关：中文→更短中文不得顶掉。
+        return len(incoming_title.strip()) < len(published_title.strip())
     return True
 
 
@@ -1360,7 +1362,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
     if not first_publish and looks_like_url_title(title):
         title = job_id
     if not first_publish:
-        # 第二十六关：库里中文标题不得被无 allow 的纯英文顶掉。
+        # 第二十六 / 二十九关：库里中文标题不得被无 allow 的纯英文或更短中文顶掉。
         allow_english_title = _resolve_allow_untranslated_title(job, allow_untranslated_title)
         published_title = old_record.get('title')
         if should_retain_published_chinese_title(
