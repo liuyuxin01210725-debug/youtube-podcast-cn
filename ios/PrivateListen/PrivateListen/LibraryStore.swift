@@ -212,7 +212,7 @@ final class LibraryStore: ObservableObject {
         do {
             try InboxDrop.write(url: url, sourceApp: sourceApp, into: folderURL, expectedSpeakers: expectedSpeakers, contentType: contentType)
             if contentType == "article" {
-                message = "文章链接已放入收件箱。Mac 会抽正文入队（默认不立刻整篇 TTS）。"
+                message = "文章链接已放入收件箱。之后会在电脑上抽取正文并加入待处理，不会马上整篇朗读。"
             } else {
                 message = "已放入收件箱。Mac 上的监听会开始转换。"
             }

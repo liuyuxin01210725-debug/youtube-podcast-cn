@@ -421,3 +421,30 @@ class PendingTranscriptPlainWordsFiftySixth(unittest.TestCase):
         src = PENDING_SECTION.read_text(encoding="utf-8")
         self.assertIn("PendingTranscript.read(id: episodeID, audioURL: audioURL, reference: reference)", src)
         self.assertIn(".task(id: attempt)", src)
+
+
+class DiscoverArticlePastePlainWordsFiftySeventh(unittest.TestCase):
+    """第五十七关：发现页「粘贴文章链接」说明与放入后的回执改人话（去掉 DeepSeek / Edge / TTS / Mac / 入队）。"""
+
+    NEW_HINT = "放入收件箱后，会在电脑上抽取正文并加入待处理；默认只记账，不会马上整篇朗读。"
+    NEW_NOTE = "文章链接已放入收件箱。之后会在电脑上抽取正文并加入待处理，不会马上整篇朗读。"
+
+    def test_hint(self) -> None:
+        src = (APP / "DiscoverView.swift").read_text(encoding="utf-8")
+        self.assertIn(f'Text("{self.NEW_HINT}")', src)
+
+    def test_submit_note(self) -> None:
+        src = (APP / "LibraryStore.swift").read_text(encoding="utf-8")
+        self.assertIn(f'message = "{self.NEW_NOTE}"', src)
+        # 非文章分享的回执不变。
+        self.assertIn('message = "已放入收件箱。Mac 上的监听会开始转换。"', src)
+
+    def test_no_model_or_tts_in_app_literals(self) -> None:
+        hits = []
+        for p in APP.rglob("*.swift"):
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("//"):
+                    continue
+                if re.search(r'"[^"]*(DeepSeek|TTS|整篇 TTS)[^"]*"', line):
+                    hits.append(str(p.relative_to(REPO_ROOT)))
+        self.assertEqual(hits, [], f"App 可见字仍有模型名 / TTS: {hits}")
