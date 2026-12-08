@@ -214,7 +214,7 @@ final class LibraryStore: ObservableObject {
             if contentType == "article" {
                 message = "文章链接已放入收件箱。之后会在电脑上抽取正文并加入待处理，不会马上整篇朗读。"
             } else {
-                message = "已放入收件箱。Mac 上的监听会开始转换。"
+                message = "已放入收件箱。之后会在电脑上开始转换。"
             }
             reload()
         } catch {
@@ -1178,7 +1178,7 @@ final class LibraryStore: ObservableObject {
         pendingShares = left
         savePending()
         if left.isEmpty {
-            message = "已放入收件箱。Mac 上的监听会开始转换。"
+            message = "已放入收件箱。之后会在电脑上开始转换。"
         }
     }
 
