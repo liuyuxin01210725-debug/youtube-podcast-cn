@@ -1625,7 +1625,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                         )
                     )
             if keep_published_pl:
-                # 第二十五关：任务点段合格条数更少 → 保留库里更全的那份。
+                # 第二十五 / 三十二关：任务点段条数更少或等量但文案更短 → 保留库里那份。
                 original_pending.write_bytes(
                     stage / POINT_LISTEN_FILE, original_pending.read_bytes(published_pl_src),
                 )

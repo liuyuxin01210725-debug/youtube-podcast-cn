@@ -572,6 +572,33 @@ def test_c25_backfill_does_not_replace_richer_point_listen_with_thinner(tmp_path
     cur = _c22_current(library, ep_id)
     assert (cur / 'point-listen.json').read_bytes() == published['point-listen.json']
 
+
+def test_c32_backfill_does_not_replace_longer_pl_text_with_shorter_equal_count(tmp_path, monkeypatch):
+    """第三十二关：补绑等量但 viewpoint_text 更短的点段不得顶替库里更长文案。"""
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c25_published_library_with_rich_pl(tmp_path)
+    listing_before = (library / 'library.json').read_bytes()
+    pl = json.loads(published['point-listen.json'])
+    shorter = json.loads(json.dumps(pl))
+    for row in shorter['viewpoints']:
+        vt = row.get('viewpoint_text') or ''
+        if len(vt.strip()) > 12:
+            row['viewpoint_text'] = vt.strip()[:10] + '够长'
+    assert len(shorter['viewpoints']) == len(pl['viewpoints'])
+    incoming = (json.dumps(shorter, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+    result = backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest(listing_before),
+        target_sidecars={ep_id: {'point-listen.json': incoming}},
+    )
+    assert result['changed'] is False
+    assert result['skipped_ids'] == [ep_id]
+    assert (library / 'library.json').read_bytes() == listing_before
+    cur = _c22_current(library, ep_id)
+    assert (cur / 'point-listen.json').read_bytes() == published['point-listen.json']
+
+
 def test_c27_backfill_does_not_replace_richer_extract_with_thinner(tmp_path, monkeypatch):
     """第二十七关：补绑更薄但仍可展示的深度导读不得顶替库里更全导读。"""
     monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)

@@ -835,6 +835,86 @@ def test_c25_helper_thinner_qualified_count_is_downgrade():
         rich, rich, episode_id='ep-h', extract_packets=[pkt], duration_sec=4.0,
     ) is False
 
+
+# ---------------------------------------------------------------------------
+# 第三十二关：等量合格点段时，更短 viewpoint_text 不得顶掉库里更长文案。
+# ---------------------------------------------------------------------------
+
+
+def _shorten_point_listen_texts(pl: dict, *, keep_prefix: int = 10) -> dict:
+    out = json.loads(json.dumps(pl))
+    for row in out.get('viewpoints') or []:
+        vt = row.get('viewpoint_text') if isinstance(row, dict) else None
+        if not isinstance(vt, str):
+            continue
+        trimmed = vt.strip()
+        if len(trimmed) > keep_prefix + 2:
+            row['viewpoint_text'] = trimmed[:keep_prefix] + '够长'
+        elif len(trimmed) < 8:
+            row['viewpoint_text'] = '观点文本够长了'
+    return out
+
+
+def test_c32_revision_republish_keeps_longer_pl_text_when_equal_count(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    len0 = sum(len((v.get('viewpoint_text') or '').strip()) for v in pl['viewpoints'])
+    shorter = _shorten_point_listen_texts(pl)
+    len1 = sum(len((v.get('viewpoint_text') or '').strip()) for v in shorter['viewpoints'])
+    assert len(shorter['viewpoints']) == len(pl['viewpoints'])
+    assert len1 < len0
+    _write_json(job / 'extract.json', json.loads((first_dir / 'extract.json').read_text(encoding='utf-8')))
+    _write_json(job / 'extract.live.json', json.loads((first_dir / 'extract.live.json').read_text(encoding='utf-8')))
+    _write_json(job / 'point-listen.json', shorter)
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c32_revision_republish_writes_longer_or_equal_pl_text(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    richer = json.loads(json.dumps(pl))
+    richer['viewpoints'][0]['viewpoint_text'] = (pl['viewpoints'][0]['viewpoint_text'] + '，补充一句更长说明')
+    _write_json(job / 'extract.json', json.loads((first_dir / 'extract.json').read_text(encoding='utf-8')))
+    _write_json(job / 'extract.live.json', json.loads((first_dir / 'extract.live.json').read_text(encoding='utf-8')))
+    _write_json(job / 'point-listen.json', richer)
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    after = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
+    assert after['viewpoints'][0]['viewpoint_text'].endswith('补充一句更长说明')
+
+
+def test_c32_helper_equal_count_shorter_text_is_downgrade():
+    from studio_sidecars import point_listen_thins_published
+    th = compute_transcript_hash(_TR_TEXT)
+    pkt = _rich_deep_packet('ep-h32', th, methods=3)
+    rich = {
+        'schema_version': 1, 'work_id': 'ep-h32', 'packet_id': pkt['packet_id'],
+        'transcript_hash': th, 'audio_sha256': 'a' * 64, 'timeline': 'output.mp3.seconds',
+        'viewpoints': [
+            {'id': 'claim-1', 'viewpoint_text': '第一条深度提炼观点文本足够长', 'span': '第一段中文译稿内容足够长',
+             't_start': 0.0, 't_end': 1.5, 'source_kind': 'claim', 'source_point_id': '1'},
+            {'id': 'method-1', 'viewpoint_text': '实操方法1：按照第二段中文译稿执行步骤1', 'span': '第二段中文译稿内容足够长',
+             't_start': 2.0, 't_end': 3.5, 'source_kind': 'method', 'source_point_id': '1'},
+            {'id': 'method-2', 'viewpoint_text': '实操方法2：按照第二段中文译稿执行步骤2', 'span': '第二段中文译稿内容足够长',
+             't_start': 2.0, 't_end': 3.5, 'source_kind': 'method', 'source_point_id': '2'},
+        ],
+    }
+    shorter = _shorten_point_listen_texts(rich)
+    assert point_listen_thins_published(
+        rich, shorter, episode_id='ep-h32', extract_packets=[pkt], duration_sec=4.0,
+    ) is True
+    longer = json.loads(json.dumps(rich))
+    longer['viewpoints'][0]['viewpoint_text'] += '，再补一句'
+    assert point_listen_thins_published(
+        rich, longer, episode_id='ep-h32', extract_packets=[pkt], duration_sec=4.0,
+    ) is False
+    assert point_listen_thins_published(
+        rich, rich, episode_id='ep-h32', extract_packets=[pkt], duration_sec=4.0,
+    ) is False
+
 # ---------------------------------------------------------------------------
 # 第二十七关：再发布不得用更薄但仍可展示的深度导读顶掉更全导读。
 # ---------------------------------------------------------------------------

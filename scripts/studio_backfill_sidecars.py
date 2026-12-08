@@ -309,7 +309,7 @@ def apply_incremental_backfill(
                         if pl_target.exists() or pl_target.is_symlink():
                             pl_target.unlink()
                         original_pending.write_bytes(pl_target, pending_point_listen_raw)
-                    # else: 第二十五关保留库里更全点段
+                    # else: 第二十五 / 三十二关保留库里更全或等量更长点段
 
                 audio_sha = original_pending.file_digest(stage / AUDIO_NAME)
                 if audio_sha != old_files.get(AUDIO_NAME):

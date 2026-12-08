@@ -1251,6 +1251,7 @@ def build_point_listen_from_bound_segments(
 
 # 第二十二 / 二十三 / 二十四关：再发布 / 补绑不得用「非可展示」或预标 stale 的导读顶替库里已可展示的深度导读。
 # 第二十五关：点段合格条数不得变薄（见 point_listen_thins_published）。
+# 第三十二关：等量合格点段时，viewpoint_text 总长不得变薄（见同上 helper）。
 # 第二十七关：可展示深度导读可见观点数不得变薄（见 extract_packet_downgrades_showable_deep）。
 # 第三十关：等量（或更多）可见观点时，可见正文总长不得变薄（见同上 helper）。
 # 对齐 App ExtractDisplay.shouldReplaceFile / isShowable（Python 侧只用仓内字段）。
@@ -1368,6 +1369,36 @@ def extract_packet_downgrades_showable_deep(existing: dict | None, incoming: dic
     return _extract_visible_text_len(incoming) < _extract_visible_text_len(existing)
 
 
+def _qualified_point_listen_rows_or_none(
+    index: dict | None,
+    *,
+    episode_id: str,
+    extract_packets: list[dict],
+    duration_sec: float | None,
+) -> list[dict] | None:
+    """Return qualified point-listen rows, or None when they cannot be counted."""
+    if not isinstance(index, dict):
+        return None
+    if not _is_finite_number(duration_sec) or float(duration_sec) <= 0:
+        return None
+    packet_id = index.get('packet_id')
+    if not isinstance(packet_id, str) or not packet_id:
+        return None
+    try:
+        matched = _match_point_listen_packet(packet_id, episode_id, extract_packets)
+        return _collect_qualified_point_listen_rows(index, matched, float(duration_sec))
+    except SidecarError:
+        return None
+
+
+def _qualified_viewpoint_text_len(rows: list[dict]) -> int:
+    """Sum trimmed viewpoint_text length across qualified point-listen rows."""
+    total = 0
+    for row in rows:
+        total += _trimmed_len(row.get('viewpoint_text'))
+    return total
+
+
 def count_qualified_point_listen_viewpoints(
     index: dict | None,
     *,
@@ -1381,18 +1412,13 @@ def count_qualified_point_listen_viewpoints(
     missing ready deep packet / bad duration). Callers that only need a thinness
     comparison should treat None as "do not gate; let validate_point_listen decide".
     """
-    if not isinstance(index, dict):
-        return None
-    if not _is_finite_number(duration_sec) or float(duration_sec) <= 0:
-        return None
-    packet_id = index.get('packet_id')
-    if not isinstance(packet_id, str) or not packet_id:
-        return None
-    try:
-        matched = _match_point_listen_packet(packet_id, episode_id, extract_packets)
-        return len(_collect_qualified_point_listen_rows(index, matched, float(duration_sec)))
-    except SidecarError:
-        return None
+    rows = _qualified_point_listen_rows_or_none(
+        index,
+        episode_id=episode_id,
+        extract_packets=extract_packets,
+        duration_sec=duration_sec,
+    )
+    return None if rows is None else len(rows)
 
 
 def point_listen_thins_published(
@@ -1403,27 +1429,35 @@ def point_listen_thins_published(
     extract_packets: list[dict],
     duration_sec: float | None,
 ) -> bool:
-    """True when incoming has strictly fewer qualified viewpoints than published.
+    """True when incoming thins published point-listen (count or equal-count text).
 
-    第二十五关：再发布 / 补绑不得用「仍合格但更薄」的点段顶掉库里更全的点段。
-    相等或更多 → False（允许照写）；任一侧无法计数 → False（交给既有校验）。
+    第二十五关：再发布 / 补绑不得用「仍合格但条数更少」的点段顶掉库里更全的点段。
+    第三十二关：条数相等时，合格条目 viewpoint_text 总长严格更短也算变薄，保留库里。
+    条数更多，或条数相等且正文不更短 → False（允许照写）；任一侧无法计数 → False。
     """
     if not isinstance(published, dict) or not isinstance(incoming, dict):
         return False
     if not extract_packets:
         return False
-    published_n = count_qualified_point_listen_viewpoints(
+    published_rows = _qualified_point_listen_rows_or_none(
         published,
         episode_id=episode_id,
         extract_packets=extract_packets,
         duration_sec=duration_sec,
     )
-    incoming_n = count_qualified_point_listen_viewpoints(
+    incoming_rows = _qualified_point_listen_rows_or_none(
         incoming,
         episode_id=episode_id,
         extract_packets=extract_packets,
         duration_sec=duration_sec,
     )
-    if published_n is None or incoming_n is None:
+    if published_rows is None or incoming_rows is None:
         return False
-    return incoming_n < published_n
+    published_n = len(published_rows)
+    incoming_n = len(incoming_rows)
+    if incoming_n < published_n:
+        return True
+    if incoming_n > published_n:
+        return False
+    # Equal qualified count: 第三十二关比 viewpoint_text 总长。
+    return _qualified_viewpoint_text_len(incoming_rows) < _qualified_viewpoint_text_len(published_rows)
