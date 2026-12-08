@@ -668,3 +668,36 @@ class ContentStatusPlainWordsSixtyFourth(unittest.TestCase):
         chrome = self.CHROME.read_text(encoding="utf-8")
         self.assertIn("if episode.pendingTranscript != nil {", chrome)
 
+class DiscoverLensPlainWordsSixtyFifth(unittest.TestCase):
+    """第六十五关：发现页副标题与未选提示去掉内部词「透镜」，只换字；不改 lens 选择逻辑与 DiscoverCatalog。"""
+
+    VIEW = APP / "DiscoverView.swift"
+    NEW_SUB = "按主题听，不按网红货架。人和节目都挂在主题下。"
+    OLD_SUB = "人与节目挂在透镜里。"
+    NEW_HINT = "选一个主题"
+    OLD_HINT = "选一个主题透镜"
+
+    def test_subtitle_and_hint_plain(self) -> None:
+        src = self.VIEW.read_text(encoding="utf-8")
+        self.assertIn(f'Text("{self.NEW_SUB}")', src)
+        self.assertIn(f'Text("{self.NEW_HINT}")', src)
+        self.assertNotIn(self.OLD_SUB, src)
+        self.assertNotIn(self.OLD_HINT, src)
+
+    def test_no_lens_word_in_discover_view_literals(self) -> None:
+        hits = []
+        for line in self.VIEW.read_text(encoding="utf-8").splitlines():
+            s = line.lstrip()
+            if s.startswith("//") or s.startswith("///"):
+                continue
+            if "透镜" in line and '"' in line:
+                hits.append(line.strip())
+        self.assertEqual(hits, [], f"DiscoverView 可见字仍有「透镜」: {hits}")
+
+    def test_selection_logic_unchanged(self) -> None:
+        src = self.VIEW.read_text(encoding="utf-8")
+        self.assertIn("ForEach(DiscoverCatalog.lenses)", src)
+        self.assertIn("selected = lens", src)
+        self.assertIn("selected = DiscoverCatalog.lenses.first", src)
+        self.assertIn("lensDetail(lens)", src)
+
