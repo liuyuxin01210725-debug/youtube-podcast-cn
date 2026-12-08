@@ -1251,6 +1251,7 @@ def build_point_listen_from_bound_segments(
 
 # 第二十二 / 二十三 / 二十四关：再发布 / 补绑不得用「非可展示」或预标 stale 的导读顶替库里已可展示的深度导读。
 # 第二十五关：点段合格条数不得变薄（见 point_listen_thins_published）。
+# 第二十七关：可展示深度导读可见观点数不得变薄（见 extract_packet_downgrades_showable_deep）。
 # 对齐 App ExtractDisplay.shouldReplaceFile / isShowable（Python 侧只用仓内字段）。
 _EXTRACT_POINT_LISTS = ('claims', 'methods', 'entities', 'quotes', 'open_questions')
 _EXTRACT_NON_SHOWABLE_STATUSES = ('queued', 'running', 'failed')
@@ -1293,8 +1294,9 @@ def extract_packet_downgrades_showable_deep(existing: dict | None, incoming: dic
     - ready / stale deep 但可见观点 = 0 的空深度包（第二十三关）
     - 库里已是 **ready** 可展示深度时，任务带来的 **stale**（即便仍有观点）不得顶替
       （第二十四关）。真译稿 / 音频变化仍由 preserve_extract_on_republish 在保留字节上标 stale。
+    - 双方都可展示深度，但 incoming 可见观点数严格更少（第二十七关）。
 
-    带可见观点的 ready→ready 更新（可增减条目）返回 False，允许照写。
+    带可见观点的 ready→ready 更新：等量或更多条目返回 False，允许照写；更薄返回 True。
     """
     if not isinstance(existing, dict) or not isinstance(incoming, dict):
         return False
@@ -1311,7 +1313,10 @@ def extract_packet_downgrades_showable_deep(existing: dict | None, incoming: dic
         incoming.get('mode') != 'light'
         and extract_packet_is_showable(incoming)
     )
-    return not incoming_can_replace
+    if not incoming_can_replace:
+        return True
+    # 第二十七关：可展示深度但仍更薄 → 不得顶掉库里更全导读。
+    return _extract_visible_point_count(incoming) < _extract_visible_point_count(existing)
 
 
 def count_qualified_point_listen_viewpoints(
