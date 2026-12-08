@@ -398,6 +398,79 @@ def _assert_snapshot_does_not_placeholder_live_sidecars(snap: Path, roots: dict)
             ) from exc
 
 
+def _assert_snapshot_does_not_empty_live_sidecars(snap: Path, roots: dict) -> None:
+    """Refuse whole restore when a snapshot empty file would replace a non-empty live sidecar.
+
+    Zero-byte regular files are not usable content. Replacing a live non-empty
+    regular file with an empty snapshot file is the same family of injury as
+    iCloud placeholders (class 19): non-content over content. Publish-failure
+    rollback is NOT exempt.
+    """
+    snap = Path(snap)
+    for root_name, dest_root in roots.items():
+        snap_root = snap / 'roots' / root_name
+        dest_root = Path(dest_root)
+        try:
+            snap_is_dir = snap_root.is_dir()
+        except OSError as exc:
+            raise SnapshotError(
+                f'无法读取快照根 {root_name}，拒绝恢复以免用空文件冲掉活库侧车: {exc}'
+            ) from exc
+        if not snap_is_dir:
+            continue
+        try:
+            dest_exists = dest_root.exists()
+        except OSError as exc:
+            raise SnapshotError(
+                f'无法读取活库根 {root_name}，拒绝恢复以免用空文件冲掉活库侧车: {exc}'
+            ) from exc
+        if not dest_exists:
+            continue
+        try:
+            for dirpath, dirnames, filenames in os.walk(snap_root, followlinks=False):
+                dirnames[:] = sorted(
+                    name for name in dirnames
+                    if not _should_skip_dir(name) and not os.path.islink(os.path.join(dirpath, name))
+                )
+                rel_dir = Path(dirpath).relative_to(snap_root)
+                for filename in sorted(filenames):
+                    if _logical_name_for_icloud_placeholder(filename) is not None:
+                        # Placeholder names are handled by the class-19 gate.
+                        continue
+                    snap_path = Path(dirpath) / filename
+                    try:
+                        if snap_path.is_symlink() or not snap_path.is_file():
+                            continue
+                        snap_size = snap_path.stat().st_size
+                    except OSError as exc:
+                        rel_disp = (rel_dir / filename).as_posix() if str(rel_dir) != '.' else filename
+                        raise SnapshotError(
+                            f'无法读取快照侧车大小，拒绝恢复: {root_name}:{rel_disp} ({exc})'
+                        ) from exc
+                    if snap_size != 0:
+                        continue
+                    live_path = dest_root / rel_dir / filename
+                    try:
+                        live_regular = live_path.is_file() and not live_path.is_symlink()
+                        live_size = live_path.stat().st_size if live_regular else 0
+                    except OSError as exc:
+                        raise SnapshotError(
+                            f'无法判断活库侧车是否非空，拒绝恢复: {live_path} ({exc})'
+                        ) from exc
+                    if live_regular and live_size > 0:
+                        rel_disp = (rel_dir / filename).as_posix() if str(rel_dir) != '.' else filename
+                        raise SnapshotError(
+                            f'快照侧车为空文件，活库已有非空真实文件 {rel_disp}，'
+                            f'拒绝恢复以免冲掉侧车: {snap}'
+                        )
+        except SnapshotError:
+            raise
+        except OSError as exc:
+            raise SnapshotError(
+                f'无法遍历快照元数据以核对空文件，拒绝恢复: {exc}'
+            ) from exc
+
+
 def restore(
     snap,
     *,
@@ -422,6 +495,9 @@ def restore(
     # Class 19: refuse replacing live regular sidecars with iCloud placeholders
     # (publish-failure rollback is NOT exempt).
     _assert_snapshot_does_not_placeholder_live_sidecars(snap, roots)
+    # Class 20: refuse replacing non-empty live sidecars with empty snapshot files
+    # (publish-failure rollback is NOT exempt).
+    _assert_snapshot_does_not_empty_live_sidecars(snap, roots)
     # Bind restore targets to the same role names used at snapshot time.
     started = time.perf_counter()
     # Stage a complete replacement tree per root, then swap, so gen2 is not
