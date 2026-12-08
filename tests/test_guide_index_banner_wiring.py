@@ -1534,3 +1534,54 @@ class ListenAlongJumpDisabledEightyFourth(unittest.TestCase):
         listen = src[src.index("        case let .listenNote"): src.index("    private func saveCapture()")]
         self.assertIn("onScrollToListenNote()", listen)
         self.assertNotIn(".disabled(!canJumpPlayback)", listen)
+
+
+class CaptionsSearchHitUnplayableGateEightyFifth(unittest.TestCase):
+    """第八十五关：字幕搜词命中两类点了无反应收口。
+    1) 标「译稿」、canSeek=false 的节点命中：旧 handleSearchHit 直接 return → 点了无反应；
+       新：与句子命中一样滚到该句（scrollToNodeID），可跳时仍先 jumpNode。
+    2) canSeek=true 的命中：不可播时跳播会空返 → 按钮 .disabled + opacity 0.35；
+       「译稿」不可跳命中不禁用，以便滚屏。
+    搜词空态文案、长按打开句级底栏手势接线不变。"""
+
+    PLAYER = APP / "PlayerView.swift"
+
+    def test_non_seekable_node_hit_still_scrolls(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("    private func handleSearchHit(_ hit: EpisodeSearchHit) {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertNotIn("guard let reading, hit.canSeek, node.tStart != nil else { return }", body)
+        self.assertIn("if hit.canSeek, let reading, node.tStart != nil {", body)
+        self.assertIn("jumpNode(node, in: reading, ignoreScrollLock: false)", body)
+        self.assertIn("scrollToNodeID = node.id", body)
+        # 不可跳时也会清搜词并滚到节点
+        node = body[body.index("case .node(let node):"): body.index("case .line(let index, let line):")]
+        self.assertIn("dismissKeyboard()", node)
+        self.assertIn('searchQuery = ""', node)
+        self.assertIn("scrollToNodeID = node.id", node)
+
+    def test_seekable_hit_disabled_when_unplayable(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("    private func searchResultsSection(reading: PlayerReading) -> some View {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("onSelectSearchHit(hit)", body)
+        self.assertIn("hit.canSeek", body)
+        self.assertIn("episode.unavailableReason != nil", body)
+        self.assertIn("!episode.isPlayableNow", body)
+        self.assertIn("player.errorText != nil", body)
+        self.assertIn("!player.isCurrent(episode)", body)
+        self.assertIn(".disabled(", body)
+        self.assertIn(".opacity(", body)
+
+    def test_search_empty_copy_unchanged(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        self.assertIn('Text("本集字幕中未找到「\\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。")', src)
+        self.assertIn('Text(searchHits.isEmpty ? "没有找到匹配句子" : "找到 \\(searchHits.count) 处匹配")', src)
+
+    def test_long_press_sheet_wiring_unchanged(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("    private func searchResultsSection(reading: PlayerReading) -> some View {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("LongPressGesture(minimumDuration: 0.45)", body)
+        self.assertIn("onOpenNodeSheet(node, reading, true)", body)
+        self.assertIn("onOpenLineSheet(index, line, reading)", body)
