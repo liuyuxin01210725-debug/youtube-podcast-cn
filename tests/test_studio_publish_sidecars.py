@@ -678,3 +678,156 @@ def test_c24_helper_ready_vs_stale_with_points_is_downgrade():
     stale['status'] = 'stale'
     assert extract_packet_downgrades_showable_deep(ready, stale) is True
     assert extract_packet_downgrades_showable_deep(ready, ready) is False
+
+
+# ---------------------------------------------------------------------------
+# 第二十五关：再发布不得用合格但更薄的点段顶掉库里更全的点段。
+# ---------------------------------------------------------------------------
+
+
+def _rich_deep_packet(work_id: str, th_hash: str, *, packet_id: str = 'pkt-deep-1', methods: int = 4) -> dict:
+    pkt = _deep_packet(work_id, th_hash, packet_id=packet_id)
+    pkt['methods'] = [
+        {
+            'id': str(i),
+            'title': f'实操方法{i}',
+            'steps': [f'按照第二段中文译稿执行步骤{i}'],
+            'span': '第二段中文译稿内容足够长',
+            'status': 'candidate',
+            'point_type': 'method_craft',
+        }
+        for i in range(1, methods + 1)
+    ]
+    return pkt
+
+
+def _thin_point_listen(pl: dict, keep: int = 2) -> dict:
+    out = json.loads(json.dumps(pl))
+    out['viewpoints'] = out['viewpoints'][:keep]
+    return out
+
+
+def _published_revision_with_rich_point_listen(tmp_path: Path):
+    library = tmp_path / 'library'
+    job = tmp_path / 'jobs' / 'ep-c25'
+    _make_render_job(job)
+    th = compute_transcript_hash(_TR_TEXT)
+    _write_json(job / 'extract.json', _rich_deep_packet(job.name, th, methods=4))
+    _write_json(job / 'extract.live.json', _rich_deep_packet(job.name, th, packet_id='pkt-live', methods=4))
+    first = publisher.publish_job(job, library)
+    first_dir = Path(first['episode_dir'])
+    pl = json.loads((first_dir / 'point-listen.json').read_text(encoding='utf-8'))
+    assert len(pl['viewpoints']) >= 4
+    return library, job, first_dir, pl
+
+
+def test_c25_revision_republish_keeps_richer_point_listen_when_job_pl_thinner(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    extract_bytes = (first_dir / 'extract.json').read_bytes()
+    _write_json(job / 'extract.json', json.loads(extract_bytes))
+    _write_json(job / 'extract.live.json', json.loads((first_dir / 'extract.live.json').read_text(encoding='utf-8')))
+    _write_json(job / 'point-listen.json', _thin_point_listen(pl, keep=2))
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+    assert len(json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))['viewpoints']) == len(pl['viewpoints'])
+    assert (cur / 'extract.json').read_bytes() == extract_bytes
+
+
+def test_c25_revision_republish_keeps_richer_pl_when_job_omits_extract(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    (job / 'extract.json').unlink()
+    (job / 'extract.live.json').unlink()
+    _write_json(job / 'point-listen.json', _thin_point_listen(pl, keep=2))
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c25_revision_republish_writes_equal_count_point_listen(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    same = json.loads(json.dumps(pl))
+    same['viewpoints'][0]['viewpoint_text'] = '第一条深度提炼观点文本足够长（微调）'
+    _write_json(job / 'extract.json', json.loads((first_dir / 'extract.json').read_text(encoding='utf-8')))
+    _write_json(job / 'extract.live.json', json.loads((first_dir / 'extract.live.json').read_text(encoding='utf-8')))
+    _write_json(job / 'point-listen.json', same)
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    after = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
+    assert len(after['viewpoints']) == len(pl['viewpoints'])
+    assert after['viewpoints'][0]['viewpoint_text'].endswith('（微调）')
+
+
+def test_c25_legacy_in_place_refresh_keeps_richer_point_listen(tmp_path):
+    library = tmp_path / 'library'
+    job = tmp_path / 'jobs' / 'ep-c25-legacy'
+    job.mkdir(parents=True)
+    _, mp3 = _make_wav_and_mp3(job, freq=440, seconds=4)
+    _write_json(job / 'state.json', {'title': '旧集点段变薄测试'})
+    audio_sha = sha256_file(mp3)
+    tr_data = {
+        'timeline': 'output.mp3.seconds',
+        'audio_sha256': audio_sha,
+        'segments': [
+            {'id': 's1', 'zh': '第一段中文译稿内容足够长', 't_start': 0.0, 't_end': 1.5},
+            {'id': 's2', 'zh': '第二段中文译稿内容足够长', 't_start': 2.0, 't_end': 3.5},
+        ],
+    }
+    _write_json(job / 'transcript_zh.json', tr_data)
+    th = compute_transcript_hash(_TR_TEXT)
+    pkt = _rich_deep_packet(job.name, th, methods=3)
+    _write_json(job / 'extract.json', pkt)
+    rich_pl = {
+        'schema_version': 1, 'work_id': job.name, 'packet_id': pkt['packet_id'],
+        'transcript_hash': th, 'audio_sha256': audio_sha, 'timeline': 'output.mp3.seconds',
+        'viewpoints': [
+            {'id': 'claim-1', 'viewpoint_text': '第一条深度提炼观点文本足够长', 'span': '第一段中文译稿内容足够长',
+             't_start': 0.0, 't_end': 1.5, 'source_kind': 'claim', 'source_point_id': '1'},
+            {'id': 'method-1', 'viewpoint_text': '实操方法1：按照第二段中文译稿执行步骤1', 'span': '第二段中文译稿内容足够长',
+             't_start': 2.0, 't_end': 3.5, 'source_kind': 'method', 'source_point_id': '1'},
+            {'id': 'method-2', 'viewpoint_text': '实操方法2：按照第二段中文译稿执行步骤2', 'span': '第二段中文译稿内容足够长',
+             't_start': 2.0, 't_end': 3.5, 'source_kind': 'method', 'source_point_id': '2'},
+            {'id': 'method-3', 'viewpoint_text': '实操方法3：按照第二段中文译稿执行步骤3', 'span': '第二段中文译稿内容足够长',
+             't_start': 2.0, 't_end': 3.5, 'source_kind': 'method', 'source_point_id': '3'},
+        ],
+    }
+    _write_json(job / 'point-listen.json', rich_pl)
+    publisher.publish_job(job, library)
+    legacy = library / 'episodes' / job.name
+    pl_bytes = (legacy / 'point-listen.json').read_bytes()
+    assert len(json.loads(pl_bytes)['viewpoints']) == 4
+
+    _write_json(job / 'point-listen.json', _thin_point_listen(rich_pl, keep=2))
+    publisher.publish_job(job, library)
+    assert (legacy / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c25_helper_thinner_qualified_count_is_downgrade():
+    from studio_sidecars import point_listen_thins_published
+    th = compute_transcript_hash(_TR_TEXT)
+    pkt = _rich_deep_packet('ep-h', th, methods=3)
+    rich = {
+        'schema_version': 1, 'work_id': 'ep-h', 'packet_id': pkt['packet_id'],
+        'transcript_hash': th, 'audio_sha256': 'a' * 64, 'timeline': 'output.mp3.seconds',
+        'viewpoints': [
+            {'id': 'claim-1', 'viewpoint_text': '第一条深度提炼观点文本足够长', 'span': '第一段中文译稿内容足够长',
+             't_start': 0.0, 't_end': 1.5, 'source_kind': 'claim', 'source_point_id': '1'},
+            {'id': 'method-1', 'viewpoint_text': '实操方法1：按照第二段中文译稿执行步骤1', 'span': '第二段中文译稿内容足够长',
+             't_start': 2.0, 't_end': 3.5, 'source_kind': 'method', 'source_point_id': '1'},
+            {'id': 'method-2', 'viewpoint_text': '实操方法2：按照第二段中文译稿执行步骤2', 'span': '第二段中文译稿内容足够长',
+             't_start': 2.0, 't_end': 3.5, 'source_kind': 'method', 'source_point_id': '2'},
+        ],
+    }
+    thin = _thin_point_listen(rich, keep=2)
+    assert point_listen_thins_published(
+        rich, thin, episode_id='ep-h', extract_packets=[pkt], duration_sec=4.0,
+    ) is True
+    assert point_listen_thins_published(
+        rich, rich, episode_id='ep-h', extract_packets=[pkt], duration_sec=4.0,
+    ) is False
+

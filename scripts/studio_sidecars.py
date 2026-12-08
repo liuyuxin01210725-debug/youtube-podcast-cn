@@ -1250,6 +1250,7 @@ def build_point_listen_from_bound_segments(
 
 
 # 第二十二 / 二十三 / 二十四关：再发布 / 补绑不得用「非可展示」或预标 stale 的导读顶替库里已可展示的深度导读。
+# 第二十五关：点段合格条数不得变薄（见 point_listen_thins_published）。
 # 对齐 App ExtractDisplay.shouldReplaceFile / isShowable（Python 侧只用仓内字段）。
 _EXTRACT_POINT_LISTS = ('claims', 'methods', 'entities', 'quotes', 'open_questions')
 _EXTRACT_NON_SHOWABLE_STATUSES = ('queued', 'running', 'failed')
@@ -1311,3 +1312,64 @@ def extract_packet_downgrades_showable_deep(existing: dict | None, incoming: dic
         and extract_packet_is_showable(incoming)
     )
     return not incoming_can_replace
+
+
+def count_qualified_point_listen_viewpoints(
+    index: dict | None,
+    *,
+    episode_id: str,
+    extract_packets: list[dict],
+    duration_sec: float | None,
+) -> int | None:
+    """Count qualified point-listen rows against ready deep extract packets.
+
+    Returns None when the index cannot be matched or counted (invalid shape /
+    missing ready deep packet / bad duration). Callers that only need a thinness
+    comparison should treat None as "do not gate; let validate_point_listen decide".
+    """
+    if not isinstance(index, dict):
+        return None
+    if not _is_finite_number(duration_sec) or float(duration_sec) <= 0:
+        return None
+    packet_id = index.get('packet_id')
+    if not isinstance(packet_id, str) or not packet_id:
+        return None
+    try:
+        matched = _match_point_listen_packet(packet_id, episode_id, extract_packets)
+        return len(_collect_qualified_point_listen_rows(index, matched, float(duration_sec)))
+    except SidecarError:
+        return None
+
+
+def point_listen_thins_published(
+    published: dict | None,
+    incoming: dict | None,
+    *,
+    episode_id: str,
+    extract_packets: list[dict],
+    duration_sec: float | None,
+) -> bool:
+    """True when incoming has strictly fewer qualified viewpoints than published.
+
+    第二十五关：再发布 / 补绑不得用「仍合格但更薄」的点段顶掉库里更全的点段。
+    相等或更多 → False（允许照写）；任一侧无法计数 → False（交给既有校验）。
+    """
+    if not isinstance(published, dict) or not isinstance(incoming, dict):
+        return False
+    if not extract_packets:
+        return False
+    published_n = count_qualified_point_listen_viewpoints(
+        published,
+        episode_id=episode_id,
+        extract_packets=extract_packets,
+        duration_sec=duration_sec,
+    )
+    incoming_n = count_qualified_point_listen_viewpoints(
+        incoming,
+        episode_id=episode_id,
+        extract_packets=extract_packets,
+        duration_sec=duration_sec,
+    )
+    if published_n is None or incoming_n is None:
+        return False
+    return incoming_n < published_n

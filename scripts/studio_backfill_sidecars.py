@@ -41,6 +41,7 @@ from studio_sidecars import (
     classify_sidecar_transcript_alignment,
     decode_json_strict,
     extract_packet_downgrades_showable_deep,
+    point_listen_thins_published,
     normalize_transcript_hash,
     validate_extract_packet,
     validate_point_listen,
@@ -239,9 +240,14 @@ def apply_incremental_backfill(
                 stage = Path(tmp)
                 _copy_old_object_files(old_dir, stage, old_files)
                 kept_published_extracts: set[str] = set()
+                pending_point_listen_raw: bytes | None = None
                 for fname, raw_bytes in sidecar_map.items():
                     if fname not in SIDECAR_FILES:
                         raise BackfillError(f'不允许回填非侧车文件：{fname}')
+                    # 第二十五关：点段写入推迟到导读落盘之后，才能按合格条数与库里比较。
+                    if fname == POINT_LISTEN_FILE:
+                        pending_point_listen_raw = raw_bytes
+                        continue
                     target_path = stage / fname
                     if fname in EXTRACT_FILES and target_path.is_file() and not target_path.is_symlink():
                         # 第二十二–二十四关：补绑带来的非可展示导读（含空深度）或预标 stale，不得顶替库里 ready 可展示深度导读。
@@ -260,6 +266,50 @@ def apply_incremental_backfill(
                     if target_path.exists() or target_path.is_symlink():
                         target_path.unlink()
                     original_pending.write_bytes(target_path, raw_bytes)
+
+                if pending_point_listen_raw is not None:
+                    pl_target = stage / POINT_LISTEN_FILE
+                    keep_published_pl = False
+                    if pl_target.is_file() and not pl_target.is_symlink():
+                        stage_packets: list[dict] = []
+                        for ext_name in EXTRACT_FILES:
+                            ext_path = stage / ext_name
+                            if not ext_path.is_file() or ext_path.is_symlink():
+                                continue
+                            try:
+                                stage_packets.append(
+                                    validate_extract_packet(
+                                        original_pending.read_bytes(ext_path), episode_id=ep_id,
+                                    )['packet']
+                                )
+                            except SidecarError:
+                                continue
+                        try:
+                            published_pl_obj = decode_json_strict(
+                                original_pending.read_bytes(pl_target),
+                            )
+                            incoming_pl_obj = decode_json_strict(pending_point_listen_raw)
+                        except SidecarError:
+                            published_pl_obj = incoming_pl_obj = None
+                        pl_dur = old_row.get('duration_sec')
+                        if pl_dur is None and (stage / AUDIO_NAME).is_file():
+                            pl_dur = probe_duration_sec(stage / AUDIO_NAME)
+                        keep_published_pl = (
+                            isinstance(published_pl_obj, dict)
+                            and isinstance(incoming_pl_obj, dict)
+                            and point_listen_thins_published(
+                                published_pl_obj,
+                                incoming_pl_obj,
+                                episode_id=ep_id,
+                                extract_packets=stage_packets,
+                                duration_sec=pl_dur,
+                            )
+                        )
+                    if not keep_published_pl:
+                        if pl_target.exists() or pl_target.is_symlink():
+                            pl_target.unlink()
+                        original_pending.write_bytes(pl_target, pending_point_listen_raw)
+                    # else: 第二十五关保留库里更全点段
 
                 audio_sha = original_pending.file_digest(stage / AUDIO_NAME)
                 if audio_sha != old_files.get(AUDIO_NAME):
