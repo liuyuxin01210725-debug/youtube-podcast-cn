@@ -2287,3 +2287,94 @@ def test_c45_helper_app_readable_chinese_main_path_rules():
         {**base, 'viewpoints': [{**row, 'viewpoint_text': 'English only viewpoint'}]}
     ) is False
     assert _point_listen_is_app_readable_chinese_main_path(None) is False
+
+
+# ---------------------------------------------------------------------------
+# 第四十七关：库里无点段时，再发布带来 App 读不出的点段不得写入（侧车中毒会挡后续自动生成）。
+# 发布仍成功；同一次或随后不带点段的干净再发布应能自动生成 App 可读的中文点段。
+# 不改第四十四关：库里已有可读点段时仍保留库份。
+# ---------------------------------------------------------------------------
+
+
+def test_c47_helper_skip_undecodable_point_listen_when_absent_rules():
+    from studio_sidecars import should_skip_undecodable_point_listen_when_absent
+
+    base = {
+        'work_id': 'ep',
+        'packet_id': 'pkt',
+        'transcript_hash': '0123456789abcdef',
+        'audio_sha256': 'a' * 64,
+        'timeline': 'output.mp3.seconds',
+        'viewpoints': [
+            {
+                'id': 'p1',
+                'viewpoint_text': '中文点段文案足够长',
+                'span': '句子',
+                't_start': 0.0,
+                't_end': 1.0,
+            }
+        ],
+    }
+    bad = json.loads(json.dumps(base))
+    bad['viewpoints'][0]['index_include'] = 'false'
+    assert should_skip_undecodable_point_listen_when_absent(bad, published_pl_present=False) is True
+    assert should_skip_undecodable_point_listen_when_absent(base, published_pl_present=False) is False
+    assert should_skip_undecodable_point_listen_when_absent(bad, published_pl_present=True) is False
+    assert should_skip_undecodable_point_listen_when_absent(None, published_pl_present=False) is False
+
+
+def test_c47_revision_republish_skips_undecodable_point_listen_when_library_has_none(tmp_path):
+    from studio_sidecars import point_listen_app_decodable
+
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    cur0 = _c39_remove_library_point_listen(library, job.name)
+    assert not (cur0 / 'point-listen.json').exists()
+
+    bad = json.loads(json.dumps(pl))
+    bad['viewpoints'][-1]['index_include'] = 'false'
+    assert point_listen_app_decodable(bad) is False
+
+    for name in ('extract.json', 'extract.live.json', 'point-listen.json'):
+        (job / name).unlink(missing_ok=True)
+    for name in ('extract.json', 'extract.live.json'):
+        _write_json(job / name, json.loads((cur0 / name).read_text(encoding='utf-8')))
+    _write_json(job / 'point-listen.json', bad)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'point-listen.json').is_file()
+    after_pl = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
+    assert point_listen_app_decodable(after_pl) is True
+    assert after_pl['viewpoints'][-1].get('index_include') != 'false'
+    texts = [
+        row.get('viewpoint_text')
+        for row in after_pl.get('viewpoints') or []
+        if isinstance(row, dict)
+    ]
+    assert any('\u4e00' <= ch <= '\u9fff' for text in texts for ch in (text or ''))
+
+    # 随后不带点段的干净再发布：仍应保住/再生可读中文点段（不得再被坏侧车挡住）。
+    for name in ('extract.json', 'extract.live.json', 'point-listen.json'):
+        (job / name).unlink(missing_ok=True)
+    for name in ('extract.json', 'extract.live.json'):
+        _write_json(job / name, json.loads((cur / name).read_text(encoding='utf-8')))
+    publisher.publish_job(job, library)
+    cur2 = _current_revision_dir(library, job.name)
+    after2 = json.loads((cur2 / 'point-listen.json').read_text(encoding='utf-8'))
+    assert point_listen_app_decodable(after2) is True
+
+
+def test_c47_revision_republish_keeps_readable_library_point_listen_when_incoming_undecodable(tmp_path):
+    """第四十四关回归：库里已有可读点段时，仍保留库份（不因四十七改写）。"""
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    kept = (first_dir / 'point-listen.json').read_bytes()
+    bad = json.loads(json.dumps(pl))
+    bad['viewpoints'][-1]['index_include'] = 'false'
+    for name in ('extract.json', 'extract.live.json'):
+        _write_json(job / name, json.loads((first_dir / name).read_text(encoding='utf-8')))
+    _write_json(job / 'point-listen.json', bad)
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'point-listen.json').read_bytes() == kept
+

@@ -2115,6 +2115,24 @@ def should_skip_english_point_listen_when_absent(
     return any(extract_packet_body_has_chinese(packet) for packet in packets)
 
 
+def should_skip_undecodable_point_listen_when_absent(
+    incoming: dict | None,
+    *,
+    published_pl_present: bool,
+) -> bool:
+    """第四十七关：库里无点段，任务/补绑点段会被 App 严格 Codable 读不出 → 不写入。
+
+    避免写入后永久挡住后续干净再发布的自动生成可读中文点段（库侧车中毒）。
+    首发 / 音频变化由调用方排除。库里已有点段 → False（交第四十四关保留可读库份）。
+    来料 App 能读 → False（照写，含纯英文可读点段由第三十九关另判）。
+    """
+    if published_pl_present:
+        return False
+    if not isinstance(incoming, dict):
+        return False
+    return not point_listen_app_decodable(incoming)
+
+
 def extract_loses_published_body_chinese(
     published: dict | None,
     incoming: dict | None,
