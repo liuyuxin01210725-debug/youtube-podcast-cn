@@ -307,6 +307,97 @@ def _assert_live_catalog_restore_allowed(
         raise SnapshotError(f'快照清单相对活库降级（缩集/v2→flat/代数倒退），拒绝恢复: {exc}') from exc
 
 
+
+_ICLOUD_PLACEHOLDER_NAME = re.compile(r'^\.(?P<logical>.+)\.icloud$', re.IGNORECASE)
+
+
+def _logical_name_for_icloud_placeholder(filename: str):
+    """Return the logical filename for an iCloud placeholder, or None."""
+    match = _ICLOUD_PLACEHOLDER_NAME.match(filename)
+    if not match:
+        return None
+    logical = match.group('logical')
+    if not logical or '/' in logical or logical in ('.', '..'):
+        return None
+    return logical
+
+
+def _assert_snapshot_does_not_placeholder_live_sidecars(snap: Path, roots: dict) -> None:
+    """Refuse whole restore when a snapshot iCloud placeholder would replace a live regular sidecar.
+
+    Covers CLI restore and publish-failure rollback alike — there is no
+    allow_in_transaction_rollback escape. Class 18 still protects library.json
+    member discipline separately; this gate covers every metadata path under the
+    restore roots (episode transcript / point-listen / extract, and any other
+    non-audio metadata file).
+    """
+    snap = Path(snap)
+    for root_name, dest_root in roots.items():
+        snap_root = snap / 'roots' / root_name
+        dest_root = Path(dest_root)
+        try:
+            snap_is_dir = snap_root.is_dir()
+        except OSError as exc:
+            raise SnapshotError(
+                f'无法读取快照根 {root_name}，拒绝恢复以免用占位冲掉活库侧车: {exc}'
+            ) from exc
+        if not snap_is_dir:
+            continue
+        try:
+            dest_exists = dest_root.exists()
+        except OSError as exc:
+            raise SnapshotError(
+                f'无法读取活库根 {root_name}，拒绝恢复以免用占位冲掉活库侧车: {exc}'
+            ) from exc
+        if not dest_exists:
+            continue
+        try:
+            for dirpath, dirnames, filenames in os.walk(snap_root, followlinks=False):
+                dirnames[:] = sorted(
+                    name for name in dirnames
+                    if not _should_skip_dir(name) and not os.path.islink(os.path.join(dirpath, name))
+                )
+                rel_dir = Path(dirpath).relative_to(snap_root)
+                name_set = set(filenames)
+                for filename in sorted(filenames):
+                    logical = _logical_name_for_icloud_placeholder(filename)
+                    if logical is None:
+                        continue
+                    if logical in name_set:
+                        snap_real = Path(dirpath) / logical
+                        try:
+                            real_ok = snap_real.is_file() and not snap_real.is_symlink()
+                        except OSError as exc:
+                            rel_disp = (rel_dir / logical).as_posix() if str(rel_dir) != '.' else logical
+                            raise SnapshotError(
+                                f'快照内占位与疑似真实文件关系不明，拒绝恢复: '
+                                f'{root_name}:{rel_disp} ({exc})'
+                            ) from exc
+                        if real_ok:
+                            # Snapshot still carries the real file; restore will bring it back.
+                            continue
+                        # Listed but not a usable regular file → treat as unclear / only-placeholder.
+                    live_path = dest_root / rel_dir / logical
+                    try:
+                        live_regular = live_path.is_file() and not live_path.is_symlink()
+                    except OSError as exc:
+                        raise SnapshotError(
+                            f'无法判断活库侧车是否为真实文件，拒绝恢复: {live_path} ({exc})'
+                        ) from exc
+                    if live_regular:
+                        rel_disp = (rel_dir / logical).as_posix() if str(rel_dir) != '.' else logical
+                        raise SnapshotError(
+                            f'快照仅有 iCloud 占位 .{logical}.icloud，活库已有真实文件 {rel_disp}，'
+                            f'拒绝恢复以免冲掉侧车: {snap}'
+                        )
+        except SnapshotError:
+            raise
+        except OSError as exc:
+            raise SnapshotError(
+                f'无法遍历快照元数据以核对占位，拒绝恢复: {exc}'
+            ) from exc
+
+
 def restore(
     snap,
     *,
@@ -328,6 +419,9 @@ def restore(
             manifest,
             allow_in_transaction_rollback=bool(allow_in_transaction_rollback),
         )
+    # Class 19: refuse replacing live regular sidecars with iCloud placeholders
+    # (publish-failure rollback is NOT exempt).
+    _assert_snapshot_does_not_placeholder_live_sidecars(snap, roots)
     # Bind restore targets to the same role names used at snapshot time.
     started = time.perf_counter()
     # Stage a complete replacement tree per root, then swap, so gen2 is not
