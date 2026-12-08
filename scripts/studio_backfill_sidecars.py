@@ -44,6 +44,7 @@ from studio_sidecars import (
     point_listen_thins_published,
     transcript_loses_published_chinese,
     restore_published_summary_line,
+    restore_published_point_listen_chinese,
     normalize_transcript_hash,
     validate_extract_packet,
     validate_point_listen,
@@ -307,10 +308,21 @@ def apply_incremental_backfill(
                                 duration_sec=pl_dur,
                             )
                         )
+                    restored_pl = None
+                    if not keep_published_pl and pl_target.is_file() and not pl_target.is_symlink():
+                        try:
+                            # 第三十五关：补绑点段可见 viewpoint_text 整份纯英文、库里点段含中文 → 留住库里中文点段文案。
+                            restored_pl = restore_published_point_listen_chinese(
+                                pending_point_listen_raw, original_pending.read_bytes(pl_target),
+                            )
+                        except OSError:
+                            restored_pl = None
                     if not keep_published_pl:
                         if pl_target.exists() or pl_target.is_symlink():
                             pl_target.unlink()
-                        original_pending.write_bytes(pl_target, pending_point_listen_raw)
+                        original_pending.write_bytes(
+                            pl_target, restored_pl if restored_pl is not None else pending_point_listen_raw,
+                        )
                     # else: 第二十五 / 三十二关保留库里更全或等量更长点段
 
                 audio_sha = original_pending.file_digest(stage / AUDIO_NAME)

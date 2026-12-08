@@ -60,6 +60,7 @@ from studio_sidecars import (
     validate_transcript_zh,
     transcript_loses_published_chinese,
     restore_published_summary_line,
+    restore_published_point_listen_chinese,
 )
 from studio_speakers import validate_speaker_voices
 from temporary_audio import sha256_file
@@ -1646,7 +1647,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                     published_pl_src = current / POINT_LISTEN_FILE
                 elif same_audio_legacy and (same_audio_legacy / POINT_LISTEN_FILE).is_file()                         and not (same_audio_legacy / POINT_LISTEN_FILE).is_symlink():
                     published_pl_src = same_audio_legacy / POINT_LISTEN_FILE
-                if published_pl_src is not None and stage_extract_packets:
+                if published_pl_src is not None:
                     try:
                         published_pl_obj = decode_json_strict(
                             original_pending.read_bytes(published_pl_src),
@@ -1655,7 +1656,8 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                     except SidecarError:
                         published_pl_obj = incoming_pl_obj = None
                     keep_published_pl = (
-                        isinstance(published_pl_obj, dict)
+                        bool(stage_extract_packets)
+                        and isinstance(published_pl_obj, dict)
                         and isinstance(incoming_pl_obj, dict)
                         and point_listen_thins_published(
                             published_pl_obj,
@@ -1665,11 +1667,26 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                             duration_sec=record.get('duration_sec'),
                         )
                     )
+            restored_pl = None
+            if (
+                not keep_published_pl
+                and published_pl_src is not None
+                and existing and not first_publish and not audio_changed
+            ):
+                try:
+                    # 第三十五关：任务点段可见 viewpoint_text 整份纯英文、库里点段含中文 → 留住库里中文点段文案。
+                    restored_pl = restore_published_point_listen_chinese(
+                        job_pl_raw, original_pending.read_bytes(published_pl_src),
+                    )
+                except OSError:
+                    restored_pl = None
             if keep_published_pl:
                 # 第二十五 / 三十二关：任务点段条数更少或等量但文案更短 → 保留库里那份。
                 original_pending.write_bytes(
                     stage / POINT_LISTEN_FILE, original_pending.read_bytes(published_pl_src),
                 )
+            elif restored_pl is not None:
+                original_pending.write_bytes(stage / POINT_LISTEN_FILE, restored_pl)
             else:
                 original_pending.write_bytes(stage / POINT_LISTEN_FILE, job_pl_raw)
         elif existing:

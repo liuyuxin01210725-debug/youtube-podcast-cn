@@ -1357,3 +1357,132 @@ def test_c34_helper_summary_line_loss_rules():
     assert extract_loses_published_summary_line({}, {'summary_line': 'English only'}) is False
     assert extract_loses_published_summary_line({'summary_line': 'English published'}, {}) is True
     assert extract_loses_published_summary_line(None, zh) is False
+
+
+# ---------------------------------------------------------------------------
+# 第三十五关：同音频再发布时，任务 point-listen.json 可见点段 viewpoint_text 整份纯英文，
+# 不得顶掉库里中文点段文案。
+# ---------------------------------------------------------------------------
+
+_C35_EN = 'English viewpoint text long enough to keep length comparable'
+
+
+def _c35_english_pl(pl: dict) -> dict:
+    out = json.loads(json.dumps(pl))
+    for row in out['viewpoints']:
+        row['viewpoint_text'] = _C35_EN
+    return out
+
+
+def _c35_pl_texts(folder: Path) -> list[str]:
+    pl = json.loads((folder / 'point-listen.json').read_text(encoding='utf-8'))
+    return [row.get('viewpoint_text') for row in pl['viewpoints']]
+
+
+def _c35_copy_extracts_to_job(job: Path, published_dir: Path) -> None:
+    for name in ('extract.json', 'extract.live.json'):
+        _write_json(job / name, json.loads((published_dir / name).read_text(encoding='utf-8')))
+
+
+def test_c35_revision_republish_keeps_chinese_point_listen_when_job_all_english(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    _c35_copy_extracts_to_job(job, first_dir)
+    _write_json(job / 'point-listen.json', _c35_english_pl(pl))
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c35_revision_republish_keeps_chinese_point_listen_when_job_more_rows_all_english(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    incoming = _c35_english_pl(pl)
+    extra = json.loads(json.dumps(incoming['viewpoints'][0]))
+    extra['id'] = extra['id'] + '-extra'
+    incoming['viewpoints'].append(extra)
+    _c35_copy_extracts_to_job(job, first_dir)
+    _write_json(job / 'point-listen.json', incoming)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c35_revision_republish_restores_texts_when_packet_id_changes(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    zh_texts = [row.get('viewpoint_text') for row in pl['viewpoints']]
+    for name in ('extract.json', 'extract.live.json'):
+        pkt = json.loads((first_dir / name).read_text(encoding='utf-8'))
+        pkt['packet_id'] = pkt['packet_id'] + '-new'
+        _write_json(job / name, pkt)
+    incoming = _c35_english_pl(pl)
+    incoming['packet_id'] = incoming['packet_id'] + '-new'
+    _write_json(job / 'point-listen.json', incoming)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    staged = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
+    assert staged['packet_id'] == incoming['packet_id']
+    assert [row.get('viewpoint_text') for row in staged['viewpoints']] == zh_texts
+
+
+def test_c35_revision_republish_allows_partial_english_point_listen(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    incoming = json.loads(json.dumps(pl))
+    incoming['viewpoints'][0]['viewpoint_text'] = _C35_EN
+    _c35_copy_extracts_to_job(job, first_dir)
+    _write_json(job / 'point-listen.json', incoming)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert _c35_pl_texts(cur)[0] == _C35_EN
+
+
+def test_c35_revision_republish_allows_new_chinese_point_listen_text(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    incoming = json.loads(json.dumps(pl))
+    for row in incoming['viewpoints']:
+        row['viewpoint_text'] = row['viewpoint_text'] + '（新译）'
+    _c35_copy_extracts_to_job(job, first_dir)
+    _write_json(job / 'point-listen.json', incoming)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert all(text.endswith('（新译）') for text in _c35_pl_texts(cur))
+
+
+def test_c35_helper_point_listen_chinese_loss_rules():
+    from studio_sidecars import point_listen_loses_published_chinese, restore_published_point_listen_chinese
+
+    def idx(texts, **extra):
+        doc = {'packet_id': 'p', 'transcript_hash': 'h', 'viewpoints': [
+            {'id': f'r{i}', 'viewpoint_text': t} for i, t in enumerate(texts)]}
+        doc.update(extra)
+        return doc
+
+    zh = idx(['中文点段文案一足够长', '中文点段文案二足够长'])
+    en = idx(['English point one text', 'English point two text'])
+    mixed = idx(['English point one text', '中文点段文案二足够长'])
+    assert point_listen_loses_published_chinese(zh, en) is True
+    assert point_listen_loses_published_chinese(zh, mixed) is False
+    assert point_listen_loses_published_chinese(zh, zh) is False
+    assert point_listen_loses_published_chinese(en, zh) is False
+    assert point_listen_loses_published_chinese(None, en) is False
+    hidden = idx(['中文点段文案一足够长'])
+    hidden['viewpoints'][0]['index_include'] = False
+    assert point_listen_loses_published_chinese(hidden, en) is False
+
+    dump = lambda d: (json.dumps(d, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    assert restore_published_point_listen_chinese(dump(en), dump(zh)) == dump(zh)
+    en_new_pid = idx(['English point one text', 'English point two text'], packet_id='p2')
+    restored = json.loads(restore_published_point_listen_chinese(dump(en_new_pid), dump(zh)))
+    assert restored['packet_id'] == 'p2'
+    assert [r['viewpoint_text'] for r in restored['viewpoints']] == ['中文点段文案一足够长', '中文点段文案二足够长']
+    assert restore_published_point_listen_chinese(dump(mixed), dump(zh)) is None

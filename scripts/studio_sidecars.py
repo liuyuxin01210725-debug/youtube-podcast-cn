@@ -8,6 +8,7 @@ never admit unverified or mismatched sidecars into objects/<sha>/.
 from __future__ import annotations
 
 import hashlib
+import copy
 import json
 import math
 import re
@@ -1538,3 +1539,129 @@ def restore_published_summary_line(staged_raw: bytes, published_raw: bytes) -> b
         return None
     staged['summary_line'] = published['summary_line']
     return (json.dumps(staged, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
+def _displayed_point_listen_texts(index: dict | None) -> list[str] | None:
+    """viewpoint_text of point-listen rows the App lists (index_include != false, non-blank).
+
+    Mirrors PointListening.rows: `index.viewpoints.filter { $0.indexInclude != false && !text.isEmpty }`.
+    Returns None when the index / viewpoints shape cannot be read.
+    """
+    if not isinstance(index, dict):
+        return None
+    viewpoints = index.get('viewpoints')
+    if not isinstance(viewpoints, list):
+        return None
+    texts: list[str] = []
+    for row in viewpoints:
+        if not isinstance(row, dict) or row.get('index_include') is False:
+            continue
+        text = row.get('viewpoint_text')
+        if isinstance(text, str) and text.strip():
+            texts.append(text)
+    return texts
+
+
+def point_listen_loses_published_chinese(
+    published: dict | None,
+    incoming: dict | None,
+) -> bool:
+    """True when a republish / backfill would replace Chinese point-listen copy with all non-Chinese copy.
+
+    第三十五关：库里已发布 point-listen.json 的可见点段 viewpoint_text 含中文，而任务 / 补绑带来的
+    point-listen.json 可见点段 viewpoint_text 完全没有中文（整份纯英文）→ 保留库里那份点段字节。
+    部分条变英文（incoming 仍有中文点段）→ False（产品口径，不拦）。调用方只在同音频时使用。
+    任一侧无法读取 → False（交给既有校验 / 第二十五、三十二关）。
+    """
+    published_texts = _displayed_point_listen_texts(published)
+    incoming_texts = _displayed_point_listen_texts(incoming)
+    if published_texts is None or incoming_texts is None:
+        return False
+    published_cjk = any('\u4e00' <= char <= '\u9fff' for text in published_texts for char in text)
+    incoming_cjk = any('\u4e00' <= char <= '\u9fff' for text in incoming_texts for char in text)
+    return published_cjk and not incoming_cjk
+
+
+def _point_listen_row_keys(row: dict) -> list[tuple[str, str]]:
+    keys: list[tuple[str, str]] = []
+    source_point_id = row.get('source_point_id')
+    if isinstance(source_point_id, str) and source_point_id.strip():
+        kind = row.get('source_kind')
+        kind_norm = kind.strip().lower() if isinstance(kind, str) else ''
+        keys.append(('source:' + kind_norm, source_point_id.strip()))
+    row_id = row.get('id')
+    if isinstance(row_id, str) and row_id.strip():
+        keys.append(('id', row_id.strip()))
+    return keys
+
+
+def _is_displayed_point_listen_row(row: object) -> bool:
+    if not isinstance(row, dict) or row.get('index_include') is False:
+        return False
+    text = row.get('viewpoint_text')
+    return isinstance(text, str) and bool(text.strip())
+
+
+def _merge_published_point_listen_texts(staged: dict, published: dict) -> dict | None:
+    """Copy the library's Chinese viewpoint_text into matching incoming rows (text only)."""
+    staged_rows = staged.get('viewpoints')
+    published_rows = published.get('viewpoints')
+    if not isinstance(staged_rows, list) or not isinstance(published_rows, list):
+        return None
+    published_displayed = [row for row in published_rows if _is_displayed_point_listen_row(row)]
+    staged_displayed = [row for row in staged_rows if _is_displayed_point_listen_row(row)]
+    if not published_displayed or not staged_displayed:
+        return None
+    merged = copy.deepcopy(staged)
+    merged_rows = merged['viewpoints']
+    merged_displayed = [row for row in merged_rows if _is_displayed_point_listen_row(row)]
+    used: set[int] = set()
+    matched = 0
+    for row in merged_displayed:
+        row_keys = _point_listen_row_keys(row)
+        for idx, pub in enumerate(published_displayed):
+            if idx in used:
+                continue
+            if any(key in _point_listen_row_keys(pub) for key in row_keys):
+                row['viewpoint_text'] = pub['viewpoint_text']
+                used.add(idx)
+                matched += 1
+                break
+    if matched == 0 and len(merged_displayed) == len(published_displayed):
+        # 条目编号全换但条数相同：按顺序对应。
+        for row, pub in zip(merged_displayed, published_displayed):
+            row['viewpoint_text'] = pub['viewpoint_text']
+        matched = len(merged_displayed)
+    if matched == 0 or not any(
+        '\u4e00' <= char <= '\u9fff'
+        for row in merged_displayed for char in row.get('viewpoint_text', '')
+    ):
+        return None
+    return merged
+
+
+def restore_published_point_listen_chinese(staged_raw: bytes, published_raw: bytes) -> bytes | None:
+    """Return point-listen bytes that keep the library's Chinese 点段 copy, or None if no change.
+
+    第三十五关：库里 point-listen.json 可见点段 viewpoint_text 含中文，而任务 / 补绑带来的可见点段
+    viewpoint_text 整份没有中文（纯英文）→
+    - 两侧绑定字段（packet_id / transcript_hash）相同：返回库里那份点段字节（整份保留）。
+    - 绑定字段不同（换了导读编号或译稿版本）：以 incoming 为底，只把对应条目的 viewpoint_text
+      换成库里的中文文案；span / 时间 / 绑定字段跟 incoming，避免旧 span 与新译稿对不上而拒绝发布。
+    部分条变英文（incoming 仍有中文点段）→ None（产品口径，不拦）。无法解析 / 对不上条目 → None。
+    """
+    try:
+        staged = decode_json_strict(staged_raw)
+        published = decode_json_strict(published_raw)
+    except (SidecarError, ValueError, RecursionError):
+        return None
+    if not isinstance(staged, dict) or not isinstance(published, dict):
+        return None
+    if not point_listen_loses_published_chinese(published, staged):
+        return None
+    if all(staged.get(field) == published.get(field) for field in ('packet_id', 'transcript_hash')):
+        return published_raw
+    merged = _merge_published_point_listen_texts(staged, published)
+    if merged is None:
+        return None
+    return (json.dumps(merged, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
