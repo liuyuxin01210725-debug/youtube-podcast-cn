@@ -60,7 +60,9 @@ from studio_sidecars import (
     validate_transcript_zh,
     transcript_loses_published_chinese,
     transcript_drops_published_lines,
+    transcript_incoming_undecodable_by_app,
     point_listen_drops_published_rows,
+    point_listen_incoming_undecodable_by_app,
     _rebind_kept_point_listen_to_incoming,
     restore_published_summary_line,
     restore_published_point_listen_chinese,
@@ -1554,6 +1556,9 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                 # 第四十一关：任务译稿显示行全部来自库里已有显示行，却少了库里某条显示行
                 # （整句被删 / 被复制句顶替）→ 保留库里译稿字节，点段也不再因此被剥。
                 or transcript_drops_published_lines(prior_tr_summary, tr_summary)
+                # 第四十四关：任务译稿会被 App 严格 Codable 解码失败（顶层 text 非字符串等），
+                # 库里译稿 App 能读 → 保留库里译稿字节。
+                or transcript_incoming_undecodable_by_app(prior_tr_summary, tr_summary)
             ):
                 staged_transcript.unlink(missing_ok=True)
                 original_pending.write_bytes(staged_transcript, prior_tr_raw)
@@ -1739,6 +1744,12 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                             extract_packets=stage_extract_packets,
                             duration_sec=record.get('duration_sec'),
                         )
+                    ) or (
+                        # 第四十四关：任务点段会被 App 严格 Codable 解码失败（index_include 非布尔等），
+                        # 而库里点段 App 能读 → 保留库里点段。
+                        isinstance(published_pl_obj, dict)
+                        and isinstance(incoming_pl_obj, dict)
+                        and point_listen_incoming_undecodable_by_app(published_pl_obj, incoming_pl_obj)
                     )
             restored_pl = None
             if (

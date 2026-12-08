@@ -44,7 +44,9 @@ from studio_sidecars import (
     point_listen_thins_published,
     transcript_loses_published_chinese,
     transcript_drops_published_lines,
+    transcript_incoming_undecodable_by_app,
     point_listen_drops_published_rows,
+    point_listen_incoming_undecodable_by_app,
     _rebind_kept_point_listen_to_incoming,
     restore_published_summary_line,
     restore_published_point_listen_chinese,
@@ -318,6 +320,12 @@ def apply_incremental_backfill(
                                 extract_packets=stage_packets,
                                 duration_sec=pl_dur,
                             )
+                        ) or (
+                            # 第四十四关：补绑点段会被 App 严格 Codable 解码失败（index_include 非布尔等），
+                            # 而库里点段 App 能读 → 保留库里点段。
+                            isinstance(published_pl_obj, dict)
+                            and isinstance(incoming_pl_obj, dict)
+                            and point_listen_incoming_undecodable_by_app(published_pl_obj, incoming_pl_obj)
                         )
                     restored_pl = None
                     if not keep_published_pl and pl_target.is_file() and not pl_target.is_symlink():
@@ -442,6 +450,9 @@ def apply_incremental_backfill(
                             transcript_loses_published_chinese(old_tr_summary, tr_summary)
                             # 第四十一关：补绑译稿显示行全部来自库里已有显示行，却少了库里某条显示行 → 保留库里译稿。
                             or transcript_drops_published_lines(old_tr_summary, tr_summary)
+                            # 第四十四关：补绑译稿会被 App 严格 Codable 解码失败（顶层 text 非字符串等），
+                            # 库里译稿 App 能读 → 保留库里译稿字节。
+                            or transcript_incoming_undecodable_by_app(old_tr_summary, tr_summary)
                         ):
                             (stage / TRANSCRIPT_FILE).unlink(missing_ok=True)
                             original_pending.write_bytes(stage / TRANSCRIPT_FILE, old_tr_raw)

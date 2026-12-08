@@ -931,3 +931,72 @@ def test_c42_backfill_keeps_and_rebinds_point_listen_when_extract_renumbered(tmp
     after = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
     assert [row['viewpoint_text'] for row in after['viewpoints']] == before_texts
     assert after['packet_id'] == 'pkt-c42-new'
+
+
+# ---------------------------------------------------------------------------
+# 第四十四关：补绑带来的 point-listen.json / transcript_zh.json 会被 App 严格 Codable 解码失败
+# （点段 index_include 为字符串 "false" / 0、output_version 为数字、隐藏条目字段类型不符、
+# 译稿顶层 text 非字符串），而库里那份 App 能读 → 保留库里那份。补绑仍成功。
+# ---------------------------------------------------------------------------
+
+
+def _c44_bf_pl(before_dir: Path, mutate) -> bytes:
+    pl = json.loads((before_dir / 'point-listen.json').read_text(encoding='utf-8'))
+    mutate(pl)
+    return (json.dumps(pl, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
+def _c44_bf_ii_str_false(pl: dict) -> None:
+    pl['viewpoints'][-1]['index_include'] = 'false'
+
+
+def _c44_bf_ii_zero(pl: dict) -> None:
+    pl['viewpoints'][-1]['index_include'] = 0
+
+
+def _c44_bf_output_version_num(pl: dict) -> None:
+    pl['output_version'] = 1
+
+
+def _c44_bf_hidden_row_bad_span(pl: dict) -> None:
+    extra = json.loads(json.dumps(pl['viewpoints'][-1]))
+    extra['id'] = 'hidden-c44'
+    extra['index_include'] = False
+    extra['span'] = 3
+    pl['viewpoints'].append(extra)
+
+
+@pytest.mark.parametrize('mutate', [
+    _c44_bf_ii_str_false, _c44_bf_ii_zero, _c44_bf_output_version_num, _c44_bf_hidden_row_bad_span,
+])
+def test_c44_backfill_keeps_point_listen_when_incoming_undecodable_by_app(tmp_path, monkeypatch, mutate):
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, _published = _c25_published_library_with_rich_pl(tmp_path)
+    before_dir = _c22_current(library, ep_id)
+    pl_before = (before_dir / 'point-listen.json').read_bytes()
+
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: {'point-listen.json': _c44_bf_pl(before_dir, mutate)}},
+    )
+    cur = _c22_current(library, ep_id)
+    assert (cur / 'point-listen.json').read_bytes() == pl_before
+
+
+def test_c44_backfill_keeps_transcript_when_incoming_undecodable_by_app(tmp_path, monkeypatch):
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, _published = _c25_published_library_with_rich_pl(tmp_path)
+    before_dir = _c22_current(library, ep_id)
+    tr_before = (before_dir / 'transcript_zh.json').read_bytes()
+    tr = json.loads(tr_before)
+    tr['text'] = 5
+    incoming = (json.dumps(tr, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: {'transcript_zh.json': incoming}},
+    )
+    cur = _c22_current(library, ep_id)
+    assert (cur / 'transcript_zh.json').read_bytes() == tr_before

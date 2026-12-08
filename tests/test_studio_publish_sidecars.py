@@ -2052,3 +2052,142 @@ def test_c42_helper_point_listen_dropped_rows_rules():
     assert point_listen_drops_published_rows(pub, index('中文点段一足够长', '另一条新的中文点段')) is False
     assert point_listen_drops_published_rows(pub, pub) is False
     assert point_listen_drops_published_rows(None, pub) is False
+
+
+# ---------------------------------------------------------------------------
+# 第四十四关：同音频再发布带来的 point-listen.json / transcript_zh.json 会被 App 严格 Codable
+# 解码失败（如点段 index_include 为字符串 "false" / 0、output_version 为数字、隐藏条目字段类型不符、
+# 译稿顶层 text 非字符串），而库里那份 App 能读 → 保留库里那份。发布仍成功。
+# ---------------------------------------------------------------------------
+
+
+def _c44_job_copy_sidecars(first_dir: Path, job: Path) -> None:
+    for name in ('extract.json', 'extract.live.json', 'point-listen.json', 'transcript_zh.json'):
+        (job / name).unlink(missing_ok=True)
+        if (first_dir / name).is_file():
+            (job / name).write_bytes((first_dir / name).read_bytes())
+
+
+def _c44_pl_bytes(folder: Path, mutate) -> bytes:
+    pl = json.loads((folder / 'point-listen.json').read_text(encoding='utf-8'))
+    mutate(pl)
+    return (json.dumps(pl, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
+def _c44_ii_str_false(pl: dict) -> None:
+    pl['viewpoints'][-1]['index_include'] = 'false'
+
+
+def _c44_ii_zero(pl: dict) -> None:
+    pl['viewpoints'][-1]['index_include'] = 0
+
+
+def _c44_output_version_num(pl: dict) -> None:
+    pl['output_version'] = 1
+
+
+def _c44_hidden_row_bad_span(pl: dict) -> None:
+    extra = json.loads(json.dumps(pl['viewpoints'][-1]))
+    extra['id'] = 'hidden-c44'
+    extra['index_include'] = False
+    extra['span'] = 3
+    pl['viewpoints'].append(extra)
+
+
+@pytest.mark.parametrize('mutate', [
+    _c44_ii_str_false, _c44_ii_zero, _c44_output_version_num, _c44_hidden_row_bad_span,
+])
+def test_c44_revision_republish_keeps_point_listen_when_incoming_undecodable_by_app(tmp_path, mutate):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    _c44_job_copy_sidecars(first_dir, job)
+    (job / 'point-listen.json').write_bytes(_c44_pl_bytes(first_dir, mutate))
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c44_revision_republish_allows_null_or_missing_index_include(tmp_path):
+    """index_include 为 null / 缺失：App decodeIfPresent → nil，照常列出 → 照写，不拦。"""
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    _c44_job_copy_sidecars(first_dir, job)
+    incoming = _c44_pl_bytes(first_dir, lambda p: p['viewpoints'][-1].__setitem__('index_include', None))
+    (job / 'point-listen.json').write_bytes(incoming)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    after = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
+    assert after['viewpoints'][-1]['index_include'] is None
+
+
+def _c44_transcript_text_num(folder: Path) -> bytes:
+    tr = json.loads((folder / 'transcript_zh.json').read_text(encoding='utf-8'))
+    tr['text'] = 5
+    return (json.dumps(tr, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+
+def test_c44_revision_republish_keeps_transcript_when_incoming_undecodable_by_app(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    tr_bytes = (first_dir / 'transcript_zh.json').read_bytes()
+    _c44_job_copy_sidecars(first_dir, job)
+    (job / 'transcript_zh.json').write_bytes(_c44_transcript_text_num(first_dir))
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'transcript_zh.json').read_bytes() == tr_bytes
+
+
+def test_c44_helper_app_decodable_rules():
+    from studio_sidecars import (
+        point_listen_app_decodable,
+        point_listen_incoming_undecodable_by_app,
+        transcript_app_decodable,
+    )
+
+    base = {
+        'work_id': 'w', 'packet_id': 'p', 'transcript_hash': '47c6d0a618ac7bb5',
+        'audio_sha256': 'a' * 64, 'timeline': 'output.mp3.seconds',
+    }
+    row = {'id': 'r1', 'viewpoint_text': '中文点段文案足够长', 't_start': 0.0, 't_end': 1.0,
+           'span': '中文', 'index_include': True, 'source_kind': 'claim', 'source_point_id': '1'}
+
+    def pl(**row_changes):
+        r = dict(row)
+        for k, v in row_changes.items():
+            if v == '__del__':
+                r.pop(k, None)
+            else:
+                r[k] = v
+        return {**base, 'viewpoints': [r]}
+
+    assert point_listen_app_decodable(pl()) is True
+    assert point_listen_app_decodable(pl(index_include=None)) is True
+    assert point_listen_app_decodable(pl(index_include='__del__')) is True
+    assert point_listen_app_decodable(pl(index_include=False)) is True
+    assert point_listen_app_decodable(pl(index_include='false')) is False
+    assert point_listen_app_decodable(pl(index_include=0)) is False
+    assert point_listen_app_decodable(pl(t_start=True)) is False
+    assert point_listen_app_decodable(pl(t_start=float('inf'))) is False
+    assert point_listen_app_decodable(pl(viewpoint_text='中文\ud800')) is False
+    assert point_listen_app_decodable({**base, 'output_version': 1, 'viewpoints': [row]}) is False
+    assert point_listen_app_decodable({**base, 'output_version': None, 'viewpoints': [row]}) is True
+    assert point_listen_app_decodable({**base, 'unknown_extra': 1e400, 'viewpoints': [row]}) is True
+    assert point_listen_app_decodable({**base}) is False
+    assert point_listen_app_decodable(pl(id='__del__')) is False
+
+    assert point_listen_incoming_undecodable_by_app(pl(), pl(index_include='false')) is True
+    assert point_listen_incoming_undecodable_by_app(pl(), pl()) is False
+    # 库里那份本身也读不出 → 保留无意义
+    assert point_listen_incoming_undecodable_by_app(pl(index_include=0), pl(index_include='false')) is False
+
+    assert transcript_app_decodable({'segments': [{'zh': '中文'}], 'text': '中文'}) is True
+    assert transcript_app_decodable({'segments': [{'zh': '中文', 'id': [1]}], 'text': '中文'}) is True
+    assert transcript_app_decodable({'segments': [{'zh': 7, 'text': 'English'}]}) is True
+    assert transcript_app_decodable({'segments': [{'zh': '中文'}], 'text': 5}) is False
+    assert transcript_app_decodable({'segments': [{'zh': '中文'}], 'text': 'a\ud800b'}) is False
+    assert transcript_app_decodable({'segments': 'x', 'text': '中文'}) is False
+    assert transcript_app_decodable({'segments': ['x'], 'text': '中文'}) is False
