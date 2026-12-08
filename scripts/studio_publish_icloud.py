@@ -60,6 +60,8 @@ from studio_sidecars import (
     validate_transcript_zh,
     transcript_loses_published_chinese,
     transcript_drops_published_lines,
+    point_listen_drops_published_rows,
+    _rebind_kept_point_listen_to_incoming,
     restore_published_summary_line,
     restore_published_point_listen_chinese,
     restore_published_extract_body_chinese,
@@ -1708,6 +1710,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
             job_pl_raw = original_pending.read_bytes(job_pl)
             keep_published_pl = False
             published_pl_src = None
+            incoming_pl_obj = None
             if existing and not first_publish and not audio_changed:
                 if (current / POINT_LISTEN_FILE).is_file() and not (current / POINT_LISTEN_FILE).is_symlink():
                     published_pl_src = current / POINT_LISTEN_FILE
@@ -1722,6 +1725,10 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                     except SidecarError:
                         published_pl_obj = incoming_pl_obj = None
                     keep_published_pl = (
+                        isinstance(published_pl_obj, dict)
+                        and isinstance(incoming_pl_obj, dict)
+                        and point_listen_drops_published_rows(published_pl_obj, incoming_pl_obj)
+                    ) or (
                         bool(stage_extract_packets)
                         and isinstance(published_pl_obj, dict)
                         and isinstance(incoming_pl_obj, dict)
@@ -1778,9 +1785,19 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                 )
             if keep_published_pl:
                 # 第二十五 / 三十二关：任务点段条数更少或等量但文案更短 → 保留库里那份。
-                original_pending.write_bytes(
-                    stage / POINT_LISTEN_FILE, original_pending.read_bytes(published_pl_src),
+                # 第四十二关：保留的库里点段若绑定旧导读编号，而本轮任务点段已绑到新编号的 ready 导读
+                # → 只把库里点段的 packet_id 改成任务点段的编号，文案等其余字段保留。
+                kept_pl_raw = original_pending.read_bytes(published_pl_src)
+                try:
+                    kept_pl_obj = decode_json_strict(kept_pl_raw)
+                except SidecarError:
+                    kept_pl_obj = None
+                rebound_kept = _rebind_kept_point_listen_to_incoming(
+                    kept_pl_obj, incoming_pl_obj, stage_extract_packets, new_transcript_hash,
                 )
+                if rebound_kept is not None:
+                    kept_pl_raw = (json.dumps(rebound_kept, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+                original_pending.write_bytes(stage / POINT_LISTEN_FILE, kept_pl_raw)
             elif restored_pl is not None:
                 original_pending.write_bytes(stage / POINT_LISTEN_FILE, restored_pl)
             elif skip_english_pl:

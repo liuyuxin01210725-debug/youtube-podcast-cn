@@ -1645,6 +1645,71 @@ def _displayed_point_listen_texts(index: dict | None) -> list[str] | None:
     return texts
 
 
+def _rebind_kept_point_listen_to_incoming(
+    kept: dict | None,
+    incoming: dict | None,
+    stage_extract_packets: list[dict],
+    staged_transcript_hash: str | None,
+):
+    """Retarget a retained library point-listen onto the packet_id of the incoming index, if valid.
+
+    第四十二关：保留库里点段时，若库里点段的 packet_id 已不对应本轮任何 ready 深度导读，
+    而任务 / 补绑带来的点段 packet_id 对应当前译稿哈希对齐的 ready 深度导读 → 仅改 packet_id。
+    否则返回 None（不改）。
+    """
+    if not isinstance(kept, dict) or not isinstance(incoming, dict):
+        return None
+    staged_hash = normalize_transcript_hash(staged_transcript_hash)
+    if not staged_hash:
+        return None
+    kept_pid = kept.get('packet_id')
+    incoming_pid = incoming.get('packet_id')
+    if not isinstance(incoming_pid, str) or not incoming_pid.strip():
+        return None
+    if normalize_transcript_hash(kept.get('transcript_hash')) != staged_hash:
+        return None
+    ready_ids: set[str] = set()
+    for pkt in stage_extract_packets:
+        if not isinstance(pkt, dict):
+            continue
+        if pkt.get('status') != 'ready' or pkt.get('mode') == 'light' or is_placeholder_deep_packet(pkt):
+            continue
+        if normalize_transcript_hash(pkt.get('transcript_hash')) != staged_hash:
+            continue
+        pid = pkt.get('packet_id')
+        if isinstance(pid, str) and pid.strip():
+            ready_ids.add(pid.strip())
+    if isinstance(kept_pid, str) and kept_pid.strip() in ready_ids:
+        return None
+    if incoming_pid.strip() not in ready_ids:
+        return None
+    updated = copy.deepcopy(kept)
+    updated['packet_id'] = incoming_pid.strip()
+    return updated
+
+
+def point_listen_drops_published_rows(
+    published: dict | None,
+    incoming: dict | None,
+) -> bool:
+    """True when incoming point-listen visible rows are all published rows, yet a published row is gone.
+
+    第四十二关：任务 / 补绑带来的点段可见 viewpoint_text 全部是库里已有的可见点段文案，
+    但库里至少一条可见点段文案不再出现（整条被删，或被另一条的复制顶替）→ 保留库里点段。
+    """
+    published_texts = _displayed_point_listen_texts(published)
+    incoming_texts = _displayed_point_listen_texts(incoming)
+    if not published_texts or not incoming_texts:
+        return False
+    if not any(_text_has_chinese(t) for t in published_texts):
+        return False
+    pub = {t.strip() for t in published_texts}
+    inc = {t.strip() for t in incoming_texts}
+    if any(t not in pub for t in inc):
+        return False
+    return any(t not in inc for t in pub)
+
+
 def point_listen_loses_published_chinese(
     published: dict | None,
     incoming: dict | None,
