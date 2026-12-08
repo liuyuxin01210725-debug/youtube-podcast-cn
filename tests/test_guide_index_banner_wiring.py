@@ -53,7 +53,11 @@ class GuideIndexBannerWiring(unittest.TestCase):
     def test_view_uses_banner_helper(self) -> None:
         body = verify_body(DETAIL.read_text(encoding="utf-8"))
         self.assertIn("GuideIndexBanner.readIndex(at: indexURL)", body)
-        self.assertIn("verificationError = GuideIndexBanner.message(index: indexState)", body)
+        # 第五十一关：同一调用多传 episodeUnavailable（本集不可用优先）。
+        self.assertRegex(
+            body,
+            r"verificationError = GuideIndexBanner\.message\(\s*index: indexState, episodeUnavailable: episode\.unavailableReason != nil\)",
+        )
         self.assertIn(
             "verificationError = GuideIndexBanner.message(index: .decoded, laterVerificationFailed: true)",
             body,
@@ -155,6 +159,28 @@ class GuideRowLabelPlainWordsFiftieth(unittest.TestCase):
         # 小标签仍只在导读页条目上方由 refusal 决定（四十九已核）；本关不动显示位置。
         src = DETAIL.read_text(encoding="utf-8")
         self.assertIn("let reason = refusal(row)", src)
+
+
+class GuideBannerEpisodeUnavailableFiftyFirst(unittest.TestCase):
+    """第五十一关：本集不可用时导读页顶部提示。"""
+
+    def test_banner_constant_and_priority(self) -> None:
+        src = BANNER.read_text(encoding="utf-8")
+        self.assertIn('static let episodeUnavailable = "本集暂时无法播放，以下仅供阅读。"', src)
+        self.assertRegex(src, r"if episodeUnavailable \{ return Self\.episodeUnavailable \}")
+
+    def test_index_url_nil_when_episode_unavailable(self) -> None:
+        # 现象来源：本集不可用时 indexURL 为 nil → readIndex 得 absent。
+        src = DETAIL.read_text(encoding="utf-8")
+        start = src.index("private var indexURL: URL? {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("guard episode.unavailableReason == nil else { return nil }", body)
+
+    def test_shared_unavailable_enum_unchanged(self) -> None:
+        # 共用枚举（资料库行 / 播放器错误区 / 导读小标签）不在本关改动范围。
+        src = (APP / "Episode.swift").read_text(encoding="utf-8")
+        self.assertIn('case audio = "当前音轨缺失或校验失败"', src)
+        self.assertIn('case revision = "节目版本无法验证"', src)
 
 
 if __name__ == "__main__":

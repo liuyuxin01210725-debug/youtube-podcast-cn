@@ -221,6 +221,38 @@ struct GuideIndexBannerChecks {
                   ep == "本集暂不支持跳听" && one == "本条暂不支持跳听" && !oldWords.contains(ep))
         }
 
+        // 第五十一关：本集不可用（episode.unavailableReason != nil）时，导读页顶部不再说「尚无可用点段索引」。
+        // 镜像 ExtractDetailSection：indexURL = unavailable ? nil : publishedAsset(...)；
+        // verify() 在 loaded == nil 时 verificationError = GuideIndexBanner.message(index:state, episodeUnavailable:)。
+        do {
+            let unavailableTop = "本集暂时无法播放，以下仅供阅读。"
+            for fixture in ["absent", "unreadable", "readable"] {
+                let dir = root.appendingPathComponent(fixture)
+                let packet = loadPacket(dir)!
+                for epUnavailable in [false, true] {
+                    let indexURL: URL? = epUnavailable ? nil : dir.appendingPathComponent(PointListening.indexFileName)
+                    let (state, loaded) = GuideIndexBanner.readIndex(at: indexURL)
+                    let top: String? = loaded == nil
+                        ? GuideIndexBanner.message(index: state, episodeUnavailable: epUnavailable)
+                        : GuideIndexBanner.message(index: .decoded)
+                    print("第五十一关 fixture=\(fixture) episodeUnavailable=\(epUnavailable) 顶部=\(top ?? "-")")
+                    if epUnavailable {
+                        check("第五十一关 \(fixture) + 本集不可用 → 顶部「\(unavailableTop)」", top == unavailableTop)
+                        check("第五十一关 \(fixture) + 本集不可用 → 顶部不再说「尚无可用点段索引」",
+                              !(top ?? "").contains("尚无可用点段索引"))
+                    }
+                }
+            }
+            check("第五十一关 本集可用 + 无点段 → 顶部仍「尚无可用点段索引，以下仅供阅读。」（四十八不变）",
+                  GuideIndexBanner.message(index: .absent, episodeUnavailable: false) == unified
+                    && GuideIndexBanner.message(index: .presentUnreadable) == unified)
+            check("第五十一关 本集可用 + 点段已读出后续核实失败 → 顶部原句不变",
+                  GuideIndexBanner.message(index: .decoded, laterVerificationFailed: true)
+                    == "本集索引或成片尚无法核实，跳转已停用。")
+            check("第五十一关 本集可用 + 点段已读出 → 无顶部提示",
+                  GuideIndexBanner.message(index: .decoded) == nil)
+        }
+
         if failures.isEmpty {
             print("GuideIndexBannerChecks: all passed")
         } else {

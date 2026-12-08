@@ -260,7 +260,9 @@ private struct PointListenTimeline: View {
         let (indexState, loadedIndex) = GuideIndexBanner.readIndex(at: indexURL)
         guard let loaded = loadedIndex else {
             // 无点段 / 点段读不出：同一句「无可读点段，回退导读」提示（第四十八关）。
-            verificationError = GuideIndexBanner.message(index: indexState)
+            // 第五十一关：本集不可用时先说本集无法播放，不再说「尚无可用点段索引」。
+            verificationError = GuideIndexBanner.message(
+                index: indexState, episodeUnavailable: episode.unavailableReason != nil)
             return
         }
         do {
