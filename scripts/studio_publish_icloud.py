@@ -54,6 +54,7 @@ from studio_sidecars import (
     materialize_transcript_zh_from_document,
     require_first_publish_seekable_transcript,
     extract_packet_downgrades_showable_deep,
+    point_listen_thins_published,
     validate_extract_packet,
     validate_point_listen,
     validate_transcript_zh,
@@ -1505,7 +1506,40 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
         pl_built_this_publish = False
         job_pl = job / POINT_LISTEN_FILE
         if job_pl.exists() or job_pl.is_symlink():
-            original_pending.write_bytes(stage / POINT_LISTEN_FILE, original_pending.read_bytes(job_pl))
+            job_pl_raw = original_pending.read_bytes(job_pl)
+            keep_published_pl = False
+            published_pl_src = None
+            if existing and not first_publish and not audio_changed:
+                if (current / POINT_LISTEN_FILE).is_file() and not (current / POINT_LISTEN_FILE).is_symlink():
+                    published_pl_src = current / POINT_LISTEN_FILE
+                elif same_audio_legacy and (same_audio_legacy / POINT_LISTEN_FILE).is_file()                         and not (same_audio_legacy / POINT_LISTEN_FILE).is_symlink():
+                    published_pl_src = same_audio_legacy / POINT_LISTEN_FILE
+                if published_pl_src is not None and stage_extract_packets:
+                    try:
+                        published_pl_obj = decode_json_strict(
+                            original_pending.read_bytes(published_pl_src),
+                        )
+                        incoming_pl_obj = decode_json_strict(job_pl_raw)
+                    except SidecarError:
+                        published_pl_obj = incoming_pl_obj = None
+                    keep_published_pl = (
+                        isinstance(published_pl_obj, dict)
+                        and isinstance(incoming_pl_obj, dict)
+                        and point_listen_thins_published(
+                            published_pl_obj,
+                            incoming_pl_obj,
+                            episode_id=job_id,
+                            extract_packets=stage_extract_packets,
+                            duration_sec=record.get('duration_sec'),
+                        )
+                    )
+            if keep_published_pl:
+                # 第二十五关：任务点段合格条数更少 → 保留库里更全的那份。
+                original_pending.write_bytes(
+                    stage / POINT_LISTEN_FILE, original_pending.read_bytes(published_pl_src),
+                )
+            else:
+                original_pending.write_bytes(stage / POINT_LISTEN_FILE, job_pl_raw)
         elif existing:
             if not (stage / POINT_LISTEN_FILE).exists() and not audio_changed:
                 src_pl = None
