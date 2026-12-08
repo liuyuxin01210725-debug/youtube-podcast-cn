@@ -47,6 +47,8 @@ struct LibraryView: View {
                     MiniPlayerBar(
                         episode: episode,
                         isPlaying: player.isCurrent(episode) && player.isPlaying,
+                        transportUsable: miniTransportUsable,
+                        transportBlockedReason: player.errorText,
                         onToggle: { toggleMini(episode) }
                     )
                     .padding(.horizontal, WarmPaperLayout.pageMargin)

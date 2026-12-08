@@ -1336,3 +1336,56 @@ class PlayerMenuReplayFromStartDisabledSeventyNinth(unittest.TestCase):
     def test_menu_label_unchanged(self) -> None:
         menu = self._menu()
         self.assertIn('Image(systemName: "ellipsis")', menu)
+
+
+class MiniPlayerTransportDisabledEightieth(unittest.TestCase):
+    """第八十关（交互 · 第七十六关同款）：迷你播放条有播放器错误时圆钮置灰禁用。
+    旧：圆钮照常可点；`toggleMini` → `player.toggle` → `resume()` 开头 `guard errorText == nil … else { return }` → 点了无反应
+    （错误句只在播放页；t136u 按合理默认置灰/禁用）。
+    新：`MiniPlayerBar` 加 `transportUsable` / `transportBlockedReason`；资料库传入 `miniTransportUsable` 与 `player.errorText`；
+    圆钮 `.disabled(!transportUsable)` + opacity 0.35；无障碍禁用时读既有 errorText（不新造指路）。
+    `toggleMini` / `resume` / 迷你条显示条件不变。"""
+
+    MINI = APP / "MiniPlayerBar.swift"
+    LIBRARY = APP / "LibraryView.swift"
+    PLAYER = APP / "PlayerModel.swift"
+
+    def test_mini_bar_disables_transport_when_unusable(self) -> None:
+        src = self.MINI.read_text(encoding="utf-8")
+        self.assertIn("var transportUsable: Bool = true", src)
+        self.assertIn("var transportBlockedReason: String? = nil", src)
+        self.assertIn(".disabled(!transportUsable)", src)
+        self.assertIn(".opacity(transportUsable ? 1 : 0.35)", src)
+        self.assertIn(
+            'transportUsable\n'
+            '                    ? (isPlaying ? "暂停" : "继续播放")\n'
+            '                    : (transportBlockedReason ?? (isPlaying ? "暂停" : "继续播放"))',
+            src,
+        )
+
+    def test_library_passes_mini_transport_usable(self) -> None:
+        view = self.LIBRARY.read_text(encoding="utf-8")
+        call = re.search(
+            r"MiniPlayerBar\(\s*"
+            r"episode: episode,\s*"
+            r"isPlaying: player\.isCurrent\(episode\) && player\.isPlaying,\s*"
+            r"transportUsable: miniTransportUsable,\s*"
+            r"transportBlockedReason: player\.errorText,\s*"
+            r"onToggle: \{ toggleMini\(episode\) \}\s*"
+            r"\)",
+            view,
+        )
+        self.assertIsNotNone(call, "资料库应把 miniTransportUsable / errorText 传给迷你条")
+
+    def test_mini_transport_usable_matches_error_text(self) -> None:
+        view = self.LIBRARY.read_text(encoding="utf-8")
+        start = view.index("    private var miniTransportUsable: Bool {")
+        body = view[start:view.index("\n    }\n", start)]
+        self.assertIn("if let error = player.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !error.isEmpty {", body)
+        self.assertIn("return false", body)
+
+    def test_resume_guard_unchanged(self) -> None:
+        model = self.PLAYER.read_text(encoding="utf-8")
+        start = model.index("    func resume() {")
+        body = model[start:model.index("\n    }\n", start)]
+        self.assertIn("guard errorText == nil, let item = player.currentItem else { return }", body)

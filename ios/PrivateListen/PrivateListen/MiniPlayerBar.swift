@@ -4,6 +4,10 @@ import SwiftUI
 struct MiniPlayerBar: View {
     let episode: Episode
     let isPlaying: Bool
+    /// 第八十关：与 `LibraryView.miniTransportUsable` 对齐；有播放器错误时禁用圆钮。
+    var transportUsable: Bool = true
+    /// 禁用时无障碍读既有 `player.errorText`（不新造指路）；可播时忽略。
+    var transportBlockedReason: String? = nil
     let onToggle: () -> Void
 
     var body: some View {
@@ -32,7 +36,14 @@ struct MiniPlayerBar: View {
                     .background(WarmPaperColor.accentPrimary, in: Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(isPlaying ? "暂停" : "继续播放")
+            // 第八十关：errorText 非空时 resume() 直接 return → 置灰禁用；播放逻辑不变。
+            .disabled(!transportUsable)
+            .opacity(transportUsable ? 1 : 0.35)
+            .accessibilityLabel(
+                transportUsable
+                    ? (isPlaying ? "暂停" : "继续播放")
+                    : (transportBlockedReason ?? (isPlaying ? "暂停" : "继续播放"))
+            )
             .accessibilityIdentifier("library.miniPlayer.transport")
         }
         .padding(.horizontal, 14)
