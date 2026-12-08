@@ -51,7 +51,7 @@ from studio_sidecars import (
     restore_published_summary_line,
     restore_published_point_listen_chinese,
     restore_published_extract_body_chinese,
-    published_has_chinese_point_listen,
+    _point_listen_is_app_readable_chinese_main_path,
     should_skip_english_point_listen_when_absent,
     rebind_point_listen_to_ready_deep,
     normalize_transcript_hash,
@@ -621,6 +621,8 @@ def apply_incremental_backfill(
                         original_pending.write_bytes(staged_ext, restored)
 
                 # 第四十关：无中文点段主路径时，补绑不得把 extract 正文整份换成纯英文。
+                # 第四十五关：stage 上的 point-listen（库里原有或本轮补绑带来）含中文但 App 严格 Codable
+                # 读不出时，App 导读页退回读 extract → 不算中文点段主路径，仍恢复库里中文导读正文。
                 published_pl_for_body = None
                 old_pl_path = old_dir / POINT_LISTEN_FILE
                 # 以「写入后 stage 上的点段」为准：若本轮补绑写入了中文点段，则已有主路径，不触发。
@@ -637,7 +639,7 @@ def apply_incremental_backfill(
                         )
                     except (SidecarError, OSError):
                         published_pl_for_body = None
-                if not published_has_chinese_point_listen(
+                if not _point_listen_is_app_readable_chinese_main_path(
                     published_pl_for_body if isinstance(published_pl_for_body, dict) else None,
                 ):
                     for ext_name in EXTRACT_FILES:

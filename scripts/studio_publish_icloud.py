@@ -67,7 +67,7 @@ from studio_sidecars import (
     restore_published_summary_line,
     restore_published_point_listen_chinese,
     restore_published_extract_body_chinese,
-    published_has_chinese_point_listen,
+    _point_listen_is_app_readable_chinese_main_path,
     should_skip_english_point_listen_when_absent,
     rebind_point_listen_to_ready_deep,
 )
@@ -1654,6 +1654,8 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
 
         # 第四十关：无中文点段主路径时，同音频再发布不得把 extract 正文整份换成纯英文。
         # 有中文 point-listen 时不触发（用户仍看点段中文，见第三十六关结论）。
+        # 第四十五关：库里 point-listen 含中文但 App 严格 Codable 读不出（index_include "false" 等）时，
+        # App 导读页退回读 extract，这份点段不算中文点段主路径 → 仍恢复库里中文导读正文。
         if existing and not first_publish and not audio_changed:
             published_pl_for_body = None
             if (current / POINT_LISTEN_FILE).is_file() and not (current / POINT_LISTEN_FILE).is_symlink():
@@ -1671,7 +1673,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                     )
                 except SidecarError:
                     published_pl_for_body = None
-            if not published_has_chinese_point_listen(
+            if not _point_listen_is_app_readable_chinese_main_path(
                 published_pl_for_body if isinstance(published_pl_for_body, dict) else None,
             ):
                 for ext_name in EXTRACT_FILES:

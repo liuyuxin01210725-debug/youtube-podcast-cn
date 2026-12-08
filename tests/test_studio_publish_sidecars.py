@@ -2191,3 +2191,99 @@ def test_c44_helper_app_decodable_rules():
     assert transcript_app_decodable({'segments': [{'zh': '中文'}], 'text': 'a\ud800b'}) is False
     assert transcript_app_decodable({'segments': 'x', 'text': '中文'}) is False
     assert transcript_app_decodable({'segments': ['x'], 'text': '中文'}) is False
+
+
+# ---------------------------------------------------------------------------
+# 第四十五关：库里 point-listen 含中文但 App 严格 Codable 读不出（如 index_include "false"），
+# 再发布带来整份纯英文的 extract 正文 → 第四十关不得把这份读不出的点段当作「中文点段主路径」；
+# 恢复库里中文导读正文（App 导读页 index 为 nil，退回读 extract）。再发布仍成功。
+# ---------------------------------------------------------------------------
+
+
+def _c45_rewrite_library_point_listen(library: Path, ep_id: str, mutate) -> Path:
+    """Move the episode to a new CAS object whose point-listen.json is mutated."""
+    import shutil
+    import tempfile
+
+    cur = _current_revision_dir(library, ep_id)
+    listing = library / 'library.json'
+    data = json.loads(listing.read_text(encoding='utf-8'))
+    row = next(r for r in data['episodes'] if r.get('id') == ep_id)
+    old_rev = row['media_revision']
+    with tempfile.TemporaryDirectory(prefix='.c45-badpl-', dir=library) as tmp:
+        stage = Path(tmp)
+        for entry in cur.iterdir():
+            if entry.name == 'point-listen.json':
+                pl = json.loads(entry.read_text(encoding='utf-8'))
+                mutate(pl)
+                (stage / entry.name).write_text(json.dumps(pl, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            else:
+                shutil.copy2(entry, stage / entry.name)
+        files = {entry.name: original_pending.file_digest(entry) for entry in sorted(stage.iterdir())}
+        new_sha = original_pending.digest(original_pending.json_bytes(files))
+        final = library / 'objects' / new_sha
+        if final.exists():
+            raise AssertionError(f'unexpected existing object {new_sha}')
+        stage.rename(final)
+        stage.mkdir()
+    row['media_revision'] = {
+        **old_rev,
+        'sha256': new_sha,
+        'path': f'objects/{new_sha}',
+        'previous_path': old_rev.get('path') or '',
+        'files': files,
+    }
+    listing.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    return _current_revision_dir(library, ep_id)
+
+
+def _c45_ii_str_false(pl: dict) -> None:
+    pl['viewpoints'][-1]['index_include'] = 'false'
+
+
+@pytest.mark.parametrize('job_carries_pl', [False, True])
+def test_c45_revision_republish_restores_chinese_extract_when_library_point_listen_undecodable(tmp_path, job_carries_pl):
+    library, job, first_dir, _pl = _published_revision_with_rich_point_listen(tmp_path)
+    cur0 = _c45_rewrite_library_point_listen(library, job.name, _c45_ii_str_false)
+    zh_body = _c40_body_texts(cur0)
+    assert any('\u4e00' <= ch <= '\u9fff' for text in zh_body for ch in text)
+    bad_pl_bytes = (cur0 / 'point-listen.json').read_bytes()
+
+    for name in ('extract.json', 'extract.live.json', 'point-listen.json'):
+        (job / name).unlink(missing_ok=True)
+    for name in ('extract.json', 'extract.live.json'):
+        pkt = json.loads((cur0 / name).read_text(encoding='utf-8'))
+        _write_json(job / name, _c40_english_extract_body(pkt))
+    if job_carries_pl:
+        (job / 'point-listen.json').write_bytes(bad_pl_bytes)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    after = _c40_body_texts(cur)
+    assert 'English claim text about the topic that is long enough to be comparable' not in after
+    assert any('\u4e00' <= ch <= '\u9fff' for text in after for ch in text)
+
+
+def test_c45_helper_app_readable_chinese_main_path_rules():
+    from studio_sidecars import _point_listen_is_app_readable_chinese_main_path
+
+    base = {
+        'work_id': 'ep',
+        'packet_id': 'pkt',
+        'transcript_hash': '0123456789abcdef',
+        'audio_sha256': 'a' * 64,
+        'timeline': 'output.mp3.seconds',
+    }
+    row = {'id': 'p1', 'viewpoint_text': '中文点段文案足够长', 'span': '句子', 't_start': 0.0, 't_end': 1.0}
+    assert _point_listen_is_app_readable_chinese_main_path({**base, 'viewpoints': [row]}) is True
+    assert _point_listen_is_app_readable_chinese_main_path(
+        {**base, 'viewpoints': [{**row, 'index_include': 'false'}]}
+    ) is False
+    assert _point_listen_is_app_readable_chinese_main_path(
+        {**base, 'output_version': 1, 'viewpoints': [row]}
+    ) is False
+    assert _point_listen_is_app_readable_chinese_main_path(
+        {**base, 'viewpoints': [{**row, 'viewpoint_text': 'English only viewpoint'}]}
+    ) is False
+    assert _point_listen_is_app_readable_chinese_main_path(None) is False

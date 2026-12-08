@@ -2068,6 +2068,19 @@ def extract_packet_body_has_chinese(packet: dict | None) -> bool:
     return any(_text_has_chinese(text) for text in texts)
 
 
+def _point_listen_is_app_readable_chinese_main_path(index: dict | None) -> bool:
+    """True when the point-listen.json is a Chinese point-listen main path the App can actually show.
+
+    第四十五关：第四十关把「点段含中文」当作中文点段主路径，从而不恢复被整份英文化的 extract 正文。
+    但 point-listen.json 若会被 App 严格 Codable 解码失败（如 index_include 为字符串 "false"），
+    App 导读页的 index 为 nil，退回读 extract claims / open_questions；此时点段不是用户能看到的主路径。
+    所以只有「含中文可见点段」且「App 能解码」的点段才算中文点段主路径。
+    """
+    if not isinstance(index, dict):
+        return False
+    return published_has_chinese_point_listen(index) and point_listen_app_decodable(index)
+
+
 def published_has_chinese_point_listen(published: dict | None) -> bool:
     """True when library point-listen.json has at least one displayed Chinese viewpoint_text."""
     texts = _displayed_point_listen_texts(published)
