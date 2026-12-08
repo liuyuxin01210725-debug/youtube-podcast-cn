@@ -16,7 +16,7 @@ struct DiscoverView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    Text("按主题听，不按网红货架。人与节目挂在透镜里。")
+                    Text("按主题听，不按网红货架。人和节目都挂在主题下。")
                         .font(.subheadline)
                         .foregroundStyle(mute)
 
@@ -44,7 +44,7 @@ struct DiscoverView: View {
                     if let lens = selected {
                         lensDetail(lens)
                     } else {
-                        Text("选一个主题透镜")
+                        Text("选一个主题")
                             .font(.footnote)
                             .foregroundStyle(mute)
                     }
