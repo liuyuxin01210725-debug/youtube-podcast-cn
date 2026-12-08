@@ -976,3 +976,113 @@ def test_c27_helper_thinner_visible_count_is_downgrade():
     richer = _rich_deep_packet('ep-h', th, methods=6)
     assert extract_packet_downgrades_showable_deep(rich, richer) is False
 
+
+# ---------------------------------------------------------------------------
+# 第三十关：再发布不得用等量但更短导读正文顶掉更长导读。
+# ---------------------------------------------------------------------------
+
+
+def _with_claim_text(packet: dict, text: str) -> dict:
+    out = json.loads(json.dumps(packet))
+    claims = out.get('claims') or []
+    if not claims:
+        out['claims'] = [{
+            'id': '1',
+            'text': text,
+            'span': '第一段中文译稿内容足够长',
+            'status': 'confirmed',
+            'point_type': 'claim_core',
+        }]
+    else:
+        claims[0] = {**claims[0], 'text': text}
+        out['claims'] = claims
+    return out
+
+
+def test_c30_revision_republish_keeps_longer_extract_text_when_points_equal(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    extract_bytes = (first_dir / 'extract.json').read_bytes()
+    live_bytes = (first_dir / 'extract.live.json').read_bytes()
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    before = json.loads(extract_bytes)
+    long_text = before['claims'][0]['text']
+    th = compute_transcript_hash(_TR_TEXT)
+    short = _with_claim_text(_rich_deep_packet(job.name, th, methods=4), '肌酸有用')
+    _write_json(job / 'extract.json', short)
+    _write_json(job / 'extract.live.json', _with_claim_text(
+        _rich_deep_packet(job.name, th, packet_id='pkt-live', methods=4), '肌酸有用',
+    ))
+    if (job / 'point-listen.json').exists():
+        (job / 'point-listen.json').unlink()
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'extract.json').read_bytes() == extract_bytes
+    assert (cur / 'extract.live.json').read_bytes() == live_bytes
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+    after = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert after['claims'][0]['text'] == long_text
+    assert after['claims'][0]['text'] != '肌酸有用'
+
+
+def test_c30_revision_republish_writes_longer_extract_text(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    th = compute_transcript_hash(_TR_TEXT)
+    longer = '这是一条比原先更完整的深度提炼观点，补充了肌酸剂量与认知表现的细节说明'
+    richer = _with_claim_text(_rich_deep_packet(job.name, th, methods=4), longer)
+    _write_json(job / 'extract.json', richer)
+    _write_json(job / 'extract.live.json', _with_claim_text(
+        _rich_deep_packet(job.name, th, packet_id='pkt-live', methods=4), longer,
+    ))
+    if (job / 'point-listen.json').exists():
+        (job / 'point-listen.json').unlink()
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    after = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert after['claims'][0]['text'] == longer
+
+
+def test_c30_revision_republish_equal_text_refresh_writes(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    before = json.loads((first_dir / 'extract.json').read_text(encoding='utf-8'))
+    th = compute_transcript_hash(_TR_TEXT)
+    same = _with_claim_text(_rich_deep_packet(job.name, th, methods=4), before['claims'][0]['text'])
+    _write_json(job / 'extract.json', same)
+    _write_json(job / 'extract.live.json', _with_claim_text(
+        _rich_deep_packet(job.name, th, packet_id='pkt-live', methods=4), before['claims'][0]['text'],
+    ))
+    if (job / 'point-listen.json').exists():
+        (job / 'point-listen.json').unlink()
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    after = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert after['claims'][0]['text'] == before['claims'][0]['text']
+    assert len(after.get('methods') or []) == 4
+
+
+def test_c30_helper_shorter_visible_text_is_downgrade():
+    from studio_sidecars import (
+        _extract_visible_point_count,
+        _extract_visible_text_len,
+        extract_packet_downgrades_showable_deep,
+    )
+    th = compute_transcript_hash(_TR_TEXT)
+    rich = _with_claim_text(
+        _rich_deep_packet('ep-h', th, methods=2),
+        '这是一条非常完整的深度提炼观点，详细说明肌酸如何影响认知表现与训练恢复',
+    )
+    thin_text = _with_claim_text(_rich_deep_packet('ep-h', th, methods=2), '肌酸有用')
+    assert _extract_visible_point_count(rich) == _extract_visible_point_count(thin_text)
+    assert _extract_visible_text_len(thin_text) < _extract_visible_text_len(rich)
+    assert extract_packet_downgrades_showable_deep(rich, thin_text) is True
+    assert extract_packet_downgrades_showable_deep(rich, rich) is False
+    longer = _with_claim_text(
+        _rich_deep_packet('ep-h', th, methods=2),
+        '这是一条非常完整的深度提炼观点，详细说明肌酸如何影响认知表现与训练恢复，并补充剂量建议',
+    )
+    assert extract_packet_downgrades_showable_deep(rich, longer) is False
+    # 第二十七关邻居：条数更薄仍为降级。
+    thinner_count = _rich_deep_packet('ep-h', th, methods=1)
+    assert extract_packet_downgrades_showable_deep(rich, thinner_count) is True

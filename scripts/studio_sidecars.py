@@ -1252,6 +1252,7 @@ def build_point_listen_from_bound_segments(
 # 第二十二 / 二十三 / 二十四关：再发布 / 补绑不得用「非可展示」或预标 stale 的导读顶替库里已可展示的深度导读。
 # 第二十五关：点段合格条数不得变薄（见 point_listen_thins_published）。
 # 第二十七关：可展示深度导读可见观点数不得变薄（见 extract_packet_downgrades_showable_deep）。
+# 第三十关：等量（或更多）可见观点时，可见正文总长不得变薄（见同上 helper）。
 # 对齐 App ExtractDisplay.shouldReplaceFile / isShowable（Python 侧只用仓内字段）。
 _EXTRACT_POINT_LISTS = ('claims', 'methods', 'entities', 'quotes', 'open_questions')
 _EXTRACT_NON_SHOWABLE_STATUSES = ('queued', 'running', 'failed')
@@ -1267,6 +1268,49 @@ def _extract_visible_point_count(packet: dict) -> int:
             if isinstance(item, dict) and item.get('status') != 'discarded':
                 count += 1
     return count
+
+
+def _extract_item_visible_text_len(key: str, item: dict) -> int:
+    """Sum user-visible body characters for one non-discarded extract point."""
+    total = 0
+    if key == 'methods':
+        title = item.get('title')
+        if isinstance(title, str):
+            total += len(title.strip())
+        steps = item.get('steps')
+        if isinstance(steps, list):
+            for step in steps:
+                if isinstance(step, str):
+                    total += len(step.strip())
+        return total
+    if key == 'entities':
+        for field in ('name_zh', 'name_src', 'text'):
+            value = item.get(field)
+            if isinstance(value, str) and value.strip():
+                return len(value.strip())
+        return 0
+    text = item.get('text')
+    if isinstance(text, str):
+        return len(text.strip())
+    return 0
+
+
+def _extract_visible_text_len(packet: dict) -> int:
+    """Total visible body length across non-discarded extract points.
+
+    第三十关度量：与 `_extract_visible_point_count` 同一批列表；比的是正文厚薄，
+    不是条数。method 计 title+steps；entity 优先 name_zh / name_src / text；
+    其余计 text。
+    """
+    total = 0
+    for key in _EXTRACT_POINT_LISTS:
+        items = packet.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, dict) and item.get('status') != 'discarded':
+                total += _extract_item_visible_text_len(key, item)
+    return total
 
 
 def extract_packet_is_showable(packet: dict | None) -> bool:
@@ -1295,8 +1339,10 @@ def extract_packet_downgrades_showable_deep(existing: dict | None, incoming: dic
     - 库里已是 **ready** 可展示深度时，任务带来的 **stale**（即便仍有观点）不得顶替
       （第二十四关）。真译稿 / 音频变化仍由 preserve_extract_on_republish 在保留字节上标 stale。
     - 双方都可展示深度，但 incoming 可见观点数严格更少（第二十七关）。
+    - 双方都可展示深度，条数未更少，但 incoming 可见正文总长严格更短（第三十关）。
 
-    带可见观点的 ready→ready 更新：等量或更多条目返回 False，允许照写；更薄返回 True。
+    带可见观点的 ready→ready 更新：等量或更多条目且正文不更短 → False，允许照写；
+    条数或正文更薄 → True。
     """
     if not isinstance(existing, dict) or not isinstance(incoming, dict):
         return False
@@ -1315,8 +1361,11 @@ def extract_packet_downgrades_showable_deep(existing: dict | None, incoming: dic
     )
     if not incoming_can_replace:
         return True
-    # 第二十七关：可展示深度但仍更薄 → 不得顶掉库里更全导读。
-    return _extract_visible_point_count(incoming) < _extract_visible_point_count(existing)
+    # 第二十七关：可展示深度但仍更薄（条数）→ 不得顶掉库里更全导读。
+    if _extract_visible_point_count(incoming) < _extract_visible_point_count(existing):
+        return True
+    # 第三十关：条数未更少，但可见正文总长严格更短 → 仍视为降级。
+    return _extract_visible_text_len(incoming) < _extract_visible_text_len(existing)
 
 
 def count_qualified_point_listen_viewpoints(

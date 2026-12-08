@@ -1526,7 +1526,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                             )
                         )
                 if keep_published_extract:
-                    # 第二十二–二十四 / 二十七关：任务导读非可展示、预标 stale、或可见观点更薄 → 保留库里那份。
+                    # 第二十二–二十四 / 二十七 / 三十关：任务导读非可展示、预标 stale、观点更薄或正文更短 → 保留库里那份。
                     if not (stage / ext_name).exists():
                         original_pending.write_bytes(
                             stage / ext_name, original_pending.read_bytes(published_ext),
