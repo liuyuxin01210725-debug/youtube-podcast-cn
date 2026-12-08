@@ -59,6 +59,7 @@ from studio_sidecars import (
     validate_point_listen,
     validate_transcript_zh,
     transcript_loses_published_chinese,
+    restore_published_summary_line,
 )
 from studio_speakers import validate_speaker_voices
 from temporary_audio import sha256_file
@@ -1611,6 +1612,27 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                     )
                     if isinstance(updated, dict):
                         stage_extract_packets.append(updated)
+
+        # 第三十四关：同音频再发布时，库里导读的一句话导读（summary_line）非空，而任务同名导读
+        # 缺失 / 空白，或库里为中文而任务为纯英文 → 只把库里的 summary_line 补回任务导读，其余字段照写。
+        if existing and not first_publish and not audio_changed:
+            for ext_name in EXTRACT_FILES:
+                staged_ext = stage / ext_name
+                if not (staged_ext.is_file() and not staged_ext.is_symlink()):
+                    continue
+                published_ext = _published_extract_source(current, same_audio_legacy, ext_name)
+                if published_ext is None:
+                    continue
+                try:
+                    restored = restore_published_summary_line(
+                        original_pending.read_bytes(staged_ext),
+                        original_pending.read_bytes(published_ext),
+                    )
+                except OSError:
+                    restored = None
+                if restored is not None:
+                    staged_ext.unlink(missing_ok=True)
+                    original_pending.write_bytes(staged_ext, restored)
 
         # Stage / validate / strip point-listen.json.
         pl_built_this_publish = False

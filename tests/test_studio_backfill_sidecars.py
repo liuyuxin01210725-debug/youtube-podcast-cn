@@ -645,3 +645,48 @@ def test_c33_backfill_does_not_replace_chinese_transcript_with_all_english(tmp_p
     cur = _c22_current(library, ep_id)
     assert (cur / 'transcript_zh.json').read_bytes() == tr_before
     assert (cur / 'point-listen.json').read_bytes() == pl_before
+
+
+def test_c34_backfill_restores_dropped_or_english_summary_line(tmp_path, monkeypatch):
+    """第三十四关：补绑导读丢掉 / 英文化库里一句话导读 → 只补回库里的 summary_line。"""
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, _published = _c25_published_library_with_rich_pl(tmp_path)
+    before_dir = _c22_current(library, ep_id)
+    summary = '一句话导读：肌酸对认知和力量的作用'
+    # 通过一次补绑把 summary_line 写进库（补绑不改音频）。
+    seed = {}
+    for name in ('extract.json', 'extract.live.json'):
+        if (before_dir / name).is_file():
+            pkt = json.loads((before_dir / name).read_text(encoding='utf-8'))
+            pkt['summary_line'] = summary
+            seed[name] = (json.dumps(pkt, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: seed},
+    )
+    seeded_dir = _c22_current(library, ep_id)
+    seeded = {name: (seeded_dir / name).read_bytes() for name in seed}
+    for name in seed:
+        assert json.loads(seeded[name])['summary_line'] == summary
+    pl_before = (seeded_dir / 'point-listen.json').read_bytes()
+
+    for incoming_summary in (None, '   ', 'One-line guide about creatine'):
+        listing_before = (library / 'library.json').read_bytes()
+        targets = {}
+        for name in seed:
+            pkt = json.loads(seeded[name])
+            if incoming_summary is None:
+                pkt.pop('summary_line', None)
+            else:
+                pkt['summary_line'] = incoming_summary
+            targets[name] = (json.dumps(pkt, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+        result = backfill.apply_incremental_backfill(
+            library,
+            expected_catalog_sha256=original_pending.digest(listing_before),
+            target_sidecars={ep_id: targets},
+        )
+        cur = _c22_current(library, ep_id)
+        for name in seed:
+            assert json.loads((cur / name).read_text(encoding='utf-8'))['summary_line'] == summary, incoming_summary
+        assert (cur / 'point-listen.json').read_bytes() == pl_before
