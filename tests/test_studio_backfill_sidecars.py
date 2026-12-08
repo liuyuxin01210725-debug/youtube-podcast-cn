@@ -857,3 +857,26 @@ def test_c40_backfill_restores_chinese_extract_body_when_no_point_listen(tmp_pat
     assert after['claims'][0]['text'] == zh_claim
     assert after['methods'][0]['title'] == zh_method
     assert not (cur / 'point-listen.json').exists()
+
+
+def test_c41_backfill_keeps_transcript_when_incoming_drops_a_line(tmp_path, monkeypatch):
+    """第四十一关：补绑译稿显示行全部来自库里已有显示行、却少了库里某条显示行 → 保留库里译稿与点段。"""
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, _published = _c25_published_library_with_rich_pl(tmp_path)
+    listing_before = (library / 'library.json').read_bytes()
+    before_dir = _c22_current(library, ep_id)
+    tr_before = (before_dir / 'transcript_zh.json').read_bytes()
+    pl_before = (before_dir / 'point-listen.json').read_bytes()
+    tr = json.loads(tr_before)
+    assert len(tr['segments']) >= 2
+    tr['segments'] = tr['segments'][:-1]
+    incoming = (json.dumps(tr, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest(listing_before),
+        target_sidecars={ep_id: {'transcript_zh.json': incoming}},
+    )
+    cur = _c22_current(library, ep_id)
+    assert (cur / 'transcript_zh.json').read_bytes() == tr_before
+    assert (cur / 'point-listen.json').read_bytes() == pl_before

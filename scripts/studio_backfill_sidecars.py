@@ -43,6 +43,7 @@ from studio_sidecars import (
     extract_packet_downgrades_showable_deep,
     point_listen_thins_published,
     transcript_loses_published_chinese,
+    transcript_drops_published_lines,
     restore_published_summary_line,
     restore_published_point_listen_chinese,
     restore_published_extract_body_chinese,
@@ -391,7 +392,11 @@ def apply_incremental_backfill(
                             old_tr_summary = validate_transcript_zh(old_tr_raw)
                         except (SidecarError, OSError, OverflowError):
                             old_tr_raw = old_tr_summary = None
-                        if old_tr_raw is not None and transcript_loses_published_chinese(old_tr_summary, tr_summary):
+                        if old_tr_raw is not None and (
+                            transcript_loses_published_chinese(old_tr_summary, tr_summary)
+                            # 第四十一关：补绑译稿显示行全部来自库里已有显示行，却少了库里某条显示行 → 保留库里译稿。
+                            or transcript_drops_published_lines(old_tr_summary, tr_summary)
+                        ):
                             (stage / TRANSCRIPT_FILE).unlink(missing_ok=True)
                             original_pending.write_bytes(stage / TRANSCRIPT_FILE, old_tr_raw)
                             tr_summary = old_tr_summary

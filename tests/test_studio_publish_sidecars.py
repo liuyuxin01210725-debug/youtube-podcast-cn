@@ -1850,3 +1850,92 @@ def test_c40_helper_extract_body_chinese_loss_rules():
         {'viewpoints': [{'id': '1', 'viewpoint_text': 'English only'}]}
     ) is False
     assert published_has_chinese_point_listen(None) is False
+
+
+# ---------------------------------------------------------------------------
+# 第四十一关：同音频再发布，任务译稿显示行全部来自库里已有显示行、却少了库里某条显示行
+# （整句被删 / 被复制句顶替）→ 保留库里译稿字节；点段、导读状态随之保留。
+# ---------------------------------------------------------------------------
+
+
+def _c41_job_transcript_from(first_dir: Path, job: Path, mutate) -> None:
+    tr = json.loads((first_dir / 'transcript_zh.json').read_text(encoding='utf-8'))
+    mutate(tr)
+    tr['text'] = '\n'.join((seg.get('zh') or '') for seg in tr['segments'])
+    _write_json(job / 'transcript_zh.json', tr)
+    for name in ('extract.json', 'extract.live.json', 'point-listen.json'):
+        (job / name).unlink(missing_ok=True)
+
+
+def _c41_drop_last(tr: dict) -> None:
+    tr['segments'] = tr['segments'][:-1]
+
+
+def _c41_duplicate_first_over_last(tr: dict) -> None:
+    tr['segments'][-1]['zh'] = tr['segments'][0]['zh']
+
+
+def test_c41_revision_republish_keeps_transcript_when_job_drops_a_line(tmp_path):
+    library, job, first_dir, _pl = _published_revision_with_rich_point_listen(tmp_path)
+    tr_bytes = (first_dir / 'transcript_zh.json').read_bytes()
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    extract_before = json.loads((first_dir / 'extract.json').read_text(encoding='utf-8'))
+    assert len(json.loads(tr_bytes)['segments']) >= 2
+    _c41_job_transcript_from(first_dir, job, _c41_drop_last)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'transcript_zh.json').read_bytes() == tr_bytes
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+    assert json.loads((cur / 'extract.json').read_text(encoding='utf-8'))['status'] == extract_before['status']
+
+
+def test_c41_revision_republish_keeps_transcript_when_line_replaced_by_duplicate(tmp_path):
+    library, job, first_dir, _pl = _published_revision_with_rich_point_listen(tmp_path)
+    tr_bytes = (first_dir / 'transcript_zh.json').read_bytes()
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    _c41_job_transcript_from(first_dir, job, _c41_duplicate_first_over_last)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'transcript_zh.json').read_bytes() == tr_bytes
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c41_revision_republish_allows_chinese_retranslation_with_new_lines(tmp_path):
+    """任务带来库里没有的新中文显示行（重译）→ 照写；译稿变化按设计标 stale / 剥点段。"""
+    library, job, first_dir, _pl = _published_revision_with_rich_point_listen(tmp_path)
+
+    def _retranslate(tr: dict) -> None:
+        tr['segments'][-1]['zh'] = '最后一段换了一种中文说法内容'
+
+    _c41_job_transcript_from(first_dir, job, _retranslate)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert _zh_lines(cur)[-1] == '最后一段换了一种中文说法内容'
+
+
+def test_c41_helper_dropped_display_lines_rules():
+    from studio_sidecars import transcript_drops_published_lines
+
+    def summary(*texts):
+        return validate_transcript_zh(json.dumps({'segments': [
+            {'id': str(i), 'zh': text} for i, text in enumerate(texts)
+        ]}).encode())
+
+    pub = summary('第一段中文译稿', '第二段中文译稿', '第三段中文译稿')
+    assert transcript_drops_published_lines(pub, summary('第一段中文译稿', '第三段中文译稿')) is True
+    assert transcript_drops_published_lines(pub, summary('第一段中文译稿', '第一段中文译稿', '第三段中文译稿')) is True
+    # 顺序调换但句子都在 → 不拦
+    assert transcript_drops_published_lines(pub, summary('第三段中文译稿', '第二段中文译稿', '第一段中文译稿')) is False
+    # 新的中文译文 → 不拦
+    assert transcript_drops_published_lines(pub, summary('第一段中文译稿', '第二段另一种中文译法')) is False
+    # 合句 → 不拦
+    assert transcript_drops_published_lines(pub, summary('第一段中文译稿和第二段中文译稿合在一起')) is False
+    # 完全相同 → 不拦
+    assert transcript_drops_published_lines(pub, pub) is False
+    assert transcript_drops_published_lines(None, pub) is False
