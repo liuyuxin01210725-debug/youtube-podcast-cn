@@ -123,7 +123,7 @@ struct DiscoverView: View {
             Text("粘贴文章链接")
                 .font(.headline)
                 .foregroundStyle(ink)
-            Text("写入收件箱，Mac 抽正文后入队（DeepSeek + Edge；默认只记账，不立刻整篇 TTS）。")
+            Text("放入收件箱后，会在电脑上抽取正文并加入待处理；默认只记账，不会马上整篇朗读。")
                 .font(.caption)
                 .foregroundStyle(mute)
             TextField("https://…", text: $articleURL)
