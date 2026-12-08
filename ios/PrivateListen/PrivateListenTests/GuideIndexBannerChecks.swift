@@ -30,6 +30,25 @@ struct GuideIndexBannerChecks {
         return Outcome(state: state, banner: banner, rows: rows, showable: showable)
     }
 
+    /// 第四十九关：导读页每条目前的小标签。镜像 ExtractDetailSection.refusal(_:)（本集可用时）：
+    /// PointListening.refusal(row:index:packet:...)，index 为 verify() 装入的那份（GuideIndexBanner.readIndex）。
+    static func loadPacket(_ dir: URL) -> ExtractionPacket? {
+        for name in ["extract.json", "extract.live.json"] {
+            if let d = try? Data(contentsOf: dir.appendingPathComponent(name)),
+               let p = ExtractPacketDecoding.decode(d) { return p }
+        }
+        return nil
+    }
+
+    static func rowLabels(_ dir: URL) -> [String?] {
+        guard let packet = loadPacket(dir) else { return [] }
+        let (_, index) = GuideIndexBanner.readIndex(at: dir.appendingPathComponent(PointListening.indexFileName))
+        return PointListening.rows(packet: packet, index: index).map { row in
+            PointListening.refusal(row: row, index: index, packet: packet, episodeID: packet.workId,
+                                   audioHash: nil, duration: 0, seekableLines: [])
+        }
+    }
+
     static func main() {
         var failures: [String] = []
         func check(_ name: String, _ ok: Bool) {
@@ -78,6 +97,40 @@ struct GuideIndexBannerChecks {
         // 旧的两套口吻不再出现在导读页顶部提示。
         check("统一文案不含「成片绑定」「无法核实」",
               !unified.contains("成片绑定") && !unified.contains("无法核实"))
+
+        // 第四十九关：条目小标签在「无可读点段」时与顶部提示同口径。
+        let label = "尚无可用点段索引"
+        let absentLabels = rowLabels(root.appendingPathComponent("absent"))
+        let unreadableLabels = rowLabels(root.appendingPathComponent("unreadable"))
+        let readableLabels = rowLabels(root.appendingPathComponent("readable"))
+        for (name, labels) in [("absent", absentLabels), ("unreadable", unreadableLabels), ("readable", readableLabels)] {
+            print("row labels \(name): \(labels.map { $0 ?? "-" })")
+        }
+        check("absent: 每条目前小标签 = 「尚无可用点段索引」",
+              !absentLabels.isEmpty && absentLabels.allSatisfy { $0 == label })
+        check("unreadable: 每条目前小标签 = 「尚无可用点段索引」",
+              !unreadableLabels.isEmpty && unreadableLabels.allSatisfy { $0 == label })
+        check("absent 与 unreadable 小标签一致", absentLabels == unreadableLabels)
+        check("小标签是顶部提示的前半句（同口径）",
+              GuideIndexBanner.noReadablePoints == label + "，以下仅供阅读。")
+        check("readable: 小标签不出现「尚无可用点段索引」（点段已读出）",
+              !readableLabels.isEmpty && !readableLabels.contains(label))
+        check("index == nil 时 refusal 不再返回旧「尚无成片绑定索引」",
+              PointListening.noReadablePointsLabel == label
+                && !(absentLabels + unreadableLabels).contains("尚无成片绑定索引"))
+
+        // 提炼包未就绪时，refusal 先返回「提炼尚未就绪或已过期」（不是本关要改的口径）。
+        if var stale = loadPacket(root.appendingPathComponent("absent")) {
+            stale.status = .stale
+            let rows = PointListening.rows(packet: stale, index: nil)
+            check("absent + 提炼包 stale → 小标签仍为「提炼尚未就绪或已过期」",
+                  !rows.isEmpty && rows.allSatisfy {
+                      PointListening.refusal(row: $0, index: nil, packet: stale, episodeID: stale.workId,
+                                             audioHash: nil, duration: 0, seekableLines: []) == "提炼尚未就绪或已过期"
+                  })
+        } else {
+            check("absent 导读包可解码", false)
+        }
 
         if failures.isEmpty {
             print("GuideIndexBannerChecks: all passed")

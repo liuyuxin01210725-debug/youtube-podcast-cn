@@ -6,7 +6,7 @@ import Foundation
 /// 才保留「跳转已停用」那句。
 enum GuideIndexBanner {
     /// 无可读点段：以下仅供阅读。
-    static let noReadablePoints = "尚无可用点段索引，以下仅供阅读。"
+    static let noReadablePoints = PointListening.noReadablePointsLabel + "，以下仅供阅读。"
     /// 点段索引已读出，但成片 / 译稿后续核实失败。
     static let indexVerifiedButAudioUnverified = "本集索引或成片尚无法核实，跳转已停用。"
 
