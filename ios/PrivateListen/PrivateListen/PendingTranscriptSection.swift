@@ -13,16 +13,16 @@ struct PendingTranscriptSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("待核稿")
+            Text("试听稿")
                 .font(WarmPaperFont.sectionHeader())
                 .foregroundStyle(WarmPaperColor.inkPrimary)
             switch result {
             case nil:
-                Text("正在读取待核稿…")
+                Text("正在读取试听稿…")
                     .font(.system(size: 14))
                     .foregroundStyle(WarmPaperColor.inkSecondary)
             case .failure(let reason):
-                Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "待核稿与本集音频对不上，暂时无法显示。")
+                Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "试听稿与本集音频对不上，暂时无法显示。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button("重新读取") { attempt += 1 }

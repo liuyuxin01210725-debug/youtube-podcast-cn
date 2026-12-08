@@ -398,10 +398,11 @@ class PendingTranscriptPlainWordsFiftySixth(unittest.TestCase):
 
     def test_new_wording(self) -> None:
         src = PENDING_SECTION.read_text(encoding="utf-8")
-        self.assertIn('Text("正在读取待核稿…")', src)
+        # 第六十七关：字幕页分区「待核稿」→「试听稿」，与第六十四/六十六关同词。
+        self.assertIn('Text("正在读取试听稿…")', src)
         self.assertIn('Button("重新读取") { attempt += 1 }', src)
         self.assertIn(
-            'Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "待核稿与本集音频对不上，暂时无法显示。")',
+            'Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "试听稿与本集音频对不上，暂时无法显示。")',
             src,
         )
 
@@ -739,3 +740,38 @@ class GuidePendingEmptyShitingPlainWordsSixtySixth(unittest.TestCase):
                 if self.OLD in line or "待核听样暂时没有导读" in line:
                     hits.append(str(p.relative_to(REPO_ROOT)))
         self.assertEqual(hits, [], f"旧空态句仍在: {hits}")
+
+
+class PendingTranscriptSectionShitingPlainWordsSixtySeventh(unittest.TestCase):
+    """第六十七关：字幕页分区「待核稿」三句改「试听稿」，与第六十四/六十六关同词；只换字，不改读取、失败分类与重试逻辑。"""
+
+    NEW_TITLE = '            Text("试听稿")\n'
+    NEW_LOADING = 'Text("正在读取试听稿…")'
+    NEW_MISMATCH = 'Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "试听稿与本集音频对不上，暂时无法显示。")'
+
+    def test_new_wording(self) -> None:
+        src = PENDING_SECTION.read_text(encoding="utf-8")
+        self.assertEqual(src.count(self.NEW_TITLE), 1)
+        self.assertIn(self.NEW_LOADING, src)
+        self.assertIn(self.NEW_MISMATCH, src)
+
+    def test_no_daihe_in_section_literals(self) -> None:
+        hits = []
+        for line in PENDING_SECTION.read_text(encoding="utf-8").splitlines():
+            s = line.lstrip()
+            if s.startswith("//"):
+                continue
+            if "待核" in line:
+                hits.append(line.strip())
+        self.assertEqual(hits, [], f"字幕页分区可见字仍有「待核」: {hits}")
+
+    def test_read_and_failure_branches_unchanged(self) -> None:
+        src = PENDING_SECTION.read_text(encoding="utf-8")
+        self.assertIn(".task(id: attempt)", src)
+        self.assertIn("PendingTranscript.read(id: episodeID, audioURL: audioURL, reference: reference)", src)
+        self.assertIn("case nil:", src)
+        self.assertIn("case .failure(let reason):", src)
+        self.assertIn("case .success(let transcript):", src)
+        self.assertIn('reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。"', src)
+        self.assertIn('Button("重新读取") { attempt += 1 }', src)
+        self.assertIn('DisclosureGroup("阅读分段稿", isExpanded: $expanded)', src)
