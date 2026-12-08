@@ -40,7 +40,7 @@ struct EpisodePlayerChromeView: View {
                 }
 
                 if episode.pendingTranscript != nil {
-                    Text("中文原音／自动识别／未人审")
+                    Text("中文原音 · 机器转写 · 尚未人工核对")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(WarmPaperColor.inkSecondary)
                         .frame(maxWidth: .infinity)

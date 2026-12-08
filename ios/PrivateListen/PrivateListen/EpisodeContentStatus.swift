@@ -33,16 +33,16 @@ struct EpisodeContentStatus: Equatable {
 
     static func resolve(episode: Episode) -> EpisodeContentStatus {
         let review: HumanReviewState = .pending
-        let reviewText = "未人审"
+        let reviewText = "尚未人工核对"
 
         if episode.pendingTranscript == .invalid {
             return EpisodeContentStatus(
                 kind: .pendingSampleInvalid,
                 humanReview: review,
-                primaryLabel: "待核听样暂时无法读取",
+                primaryLabel: "试听稿暂时无法读取",
                 reviewLabel: reviewText,
-                detailLabel: "自动识别 · \(reviewText)",
-                listBadgeLabel: "待核听样暂时无法读取"
+                detailLabel: "机器转写 · \(reviewText)",
+                listBadgeLabel: "试听稿暂时无法读取"
             )
         }
         if episode.unavailableReason == .revision {
@@ -79,10 +79,10 @@ struct EpisodeContentStatus: Equatable {
             return EpisodeContentStatus(
                 kind: .pendingSample,
                 humanReview: review,
-                primaryLabel: "待核听样",
+                primaryLabel: "试听稿",
                 reviewLabel: reviewText,
-                detailLabel: "中文原音 · 自动识别 · \(reviewText)",
-                listBadgeLabel: "待核听样"
+                detailLabel: "中文原音 · 机器转写 · \(reviewText)",
+                listBadgeLabel: "试听稿"
             )
         }
         let hasCompleteRevision = episode.mediaRevision != nil
@@ -101,10 +101,10 @@ struct EpisodeContentStatus: Equatable {
         return EpisodeContentStatus(
             kind: .unverifiedAudio,
             humanReview: review,
-            primaryLabel: "来源待核",
+            primaryLabel: "来源未确认",
             reviewLabel: reviewText,
             detailLabel: "有音频 · 缺成片信息 · \(reviewText)",
-            listBadgeLabel: "来源待核"
+            listBadgeLabel: "来源未确认"
         )
     }
 }

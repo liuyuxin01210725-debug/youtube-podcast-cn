@@ -345,8 +345,8 @@ class ContentStatusPlainWordsFiftyFifth(unittest.TestCase):
 
     def test_pending_invalid_branch(self) -> None:
         b = content_status_branch(CONTENT_STATUS.read_text(encoding="utf-8"), "if episode.pendingTranscript == .invalid {")
-        self.assertIn('primaryLabel: "待核听样暂时无法读取"', b)
-        self.assertIn('listBadgeLabel: "待核听样暂时无法读取"', b)
+        self.assertIn('primaryLabel: "试听稿暂时无法读取"', b)
+        self.assertIn('listBadgeLabel: "试听稿暂时无法读取"', b)
         self.assertNotIn("校验失败", b)
 
     def test_revision_branch_uses_shared_enum(self) -> None:
@@ -620,3 +620,51 @@ class PointSeekErrorPlainWordsSixtyThird(unittest.TestCase):
                 if self.OLD in line:
                     hits.append(str(p.relative_to(REPO_ROOT)))
         self.assertEqual(hits, [], f"旧句「请重新打开音频」仍在: {hits}")
+
+class ContentStatusPlainWordsSixtyFourth(unittest.TestCase):
+    """第六十四关：内容状态「来源待核」「未人审」「待核听样*」与播放器待核听样标签改人话；只换字，不改分支与显示条件。"""
+
+    STATUS = APP / "EpisodeContentStatus.swift"
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+
+    def test_status_labels_plain(self) -> None:
+        src = self.STATUS.read_text(encoding="utf-8")
+        self.assertIn('let reviewText = "尚未人工核对"', src)
+        self.assertIn('primaryLabel: "来源未确认"', src)
+        self.assertIn('listBadgeLabel: "来源未确认"', src)
+        self.assertIn('primaryLabel: "试听稿"', src)
+        self.assertIn('listBadgeLabel: "试听稿"', src)
+        self.assertIn('primaryLabel: "试听稿暂时无法读取"', src)
+        self.assertIn('listBadgeLabel: "试听稿暂时无法读取"', src)
+        self.assertIn(r'detailLabel: "中文原音 · 机器转写 · \(reviewText)"', src)
+        self.assertIn(r'detailLabel: "机器转写 · \(reviewText)"', src)
+
+    def test_player_pending_label_aligned(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertIn('Text("中文原音 · 机器转写 · 尚未人工核对")', src)
+        self.assertNotIn("中文原音／自动识别／未人审", src)
+
+    def test_no_internal_words_in_runtime_literals(self) -> None:
+        hits = []
+        for path in (self.STATUS, self.CHROME):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                s = line.lstrip()
+                if s.startswith("//") or s.startswith("///"):
+                    continue
+                if any(w in line for w in ("待核", "人审", "自动识别")):
+                    hits.append(f"{path.name}:{line.strip()}")
+        self.assertEqual(hits, [], f"运行时字面量仍有内部词: {hits}")
+
+    def test_branch_order_and_pending_condition_unchanged(self) -> None:
+        src = self.STATUS.read_text(encoding="utf-8")
+        order = [src.index(c) for c in (
+            "if episode.pendingTranscript == .invalid {",
+            "if episode.unavailableReason == .revision {",
+            "if episode.downloading {",
+            "if episode.unavailableReason == .audio || !episode.isPlayableNow {",
+            "if episode.pendingTranscript != nil {",
+        )]
+        self.assertEqual(order, sorted(order))
+        chrome = self.CHROME.read_text(encoding="utf-8")
+        self.assertIn("if episode.pendingTranscript != nil {", chrome)
+
