@@ -1490,3 +1490,51 @@ def transcript_loses_published_chinese(
     if not isinstance(published_summary, dict) or not isinstance(incoming_summary, dict):
         return False
     return transcript_lines_contain_cjk(published_summary) and not transcript_lines_contain_cjk(incoming_summary)
+
+
+def extract_summary_line_text(packet: dict | None) -> str:
+    """Trimmed summary_line of an extract packet ('' when missing / not a string)."""
+    if not isinstance(packet, dict):
+        return ''
+    value = packet.get('summary_line')
+    return value.strip() if isinstance(value, str) else ''
+
+
+def extract_loses_published_summary_line(published: dict | None, incoming: dict | None) -> bool:
+    """True when a republish / backfill would drop or de-Chinese the library's 一句话导读.
+
+    第三十四关：App 播放页「导读」面板顶部的「一句话导读」取自 extract 包的 summary_line，
+    且只在包为 ready 深度、summary_line 去空白后非空时显示。
+    - 库里 summary_line 非空，任务 / 补绑带来的同名导读 summary_line 缺失或空白 → True。
+    - 库里 summary_line 含中文，带来的 summary_line 非空但完全没有中文（纯英文）→ True。
+    其余（新 summary 仍含中文、库里本无 summary）→ False。调用方只在同音频时使用，
+    且只把库里的 summary_line 字段补回带来的包，不整包替换。
+    """
+    published_text = extract_summary_line_text(published)
+    if not published_text:
+        return False
+    incoming_text = extract_summary_line_text(incoming)
+    if not incoming_text:
+        return True
+    published_cjk = any('\u4e00' <= char <= '\u9fff' for char in published_text)
+    incoming_cjk = any('\u4e00' <= char <= '\u9fff' for char in incoming_text)
+    return published_cjk and not incoming_cjk
+
+
+def restore_published_summary_line(staged_raw: bytes, published_raw: bytes) -> bytes | None:
+    """Return staged extract bytes with the published summary_line restored, or None if no change.
+
+    Only the summary_line field changes; every other field of the staged packet is kept.
+    Unparseable input → None (leave the staged bytes to the existing validation).
+    """
+    try:
+        staged = decode_json_strict(staged_raw)
+        published = decode_json_strict(published_raw)
+    except (SidecarError, ValueError, RecursionError):
+        return None
+    if not isinstance(staged, dict) or not isinstance(published, dict):
+        return None
+    if not extract_loses_published_summary_line(published, staged):
+        return None
+    staged['summary_line'] = published['summary_line']
+    return (json.dumps(staged, ensure_ascii=False, indent=2) + '\n').encode('utf-8')

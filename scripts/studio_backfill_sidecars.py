@@ -43,6 +43,7 @@ from studio_sidecars import (
     extract_packet_downgrades_showable_deep,
     point_listen_thins_published,
     transcript_loses_published_chinese,
+    restore_published_summary_line,
     normalize_transcript_hash,
     validate_extract_packet,
     validate_point_listen,
@@ -464,6 +465,27 @@ def apply_incremental_backfill(
                         for info in extract_infos
                     ):
                         raise BackfillError(INCREMENTAL_EXTRACT_HASH_MISMATCH_ERROR)
+
+                # 第三十四关：补绑带来的导读丢掉库里的一句话导读（summary_line 缺失 / 空白），
+                # 或库里中文 summary_line 被纯英文顶掉 → 只把库里的 summary_line 补回，其余字段照写。
+                # 补绑不改音频（上方已核对音频 SHA）。
+                for ext_name in EXTRACT_FILES:
+                    staged_ext = stage / ext_name
+                    old_ext = old_dir / ext_name
+                    if not (staged_ext.is_file() and not staged_ext.is_symlink()):
+                        continue
+                    if not (old_ext.is_file() and not old_ext.is_symlink()):
+                        continue
+                    try:
+                        restored = restore_published_summary_line(
+                            original_pending.read_bytes(staged_ext),
+                            original_pending.read_bytes(old_ext),
+                        )
+                    except OSError:
+                        restored = None
+                    if restored is not None:
+                        staged_ext.unlink(missing_ok=True)
+                        original_pending.write_bytes(staged_ext, restored)
 
                 new_files = _revision_files(stage)
                 new_sha = original_pending.digest(original_pending.json_bytes(new_files))

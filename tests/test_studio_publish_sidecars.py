@@ -1235,3 +1235,125 @@ def test_c33_helper_chinese_to_all_english_is_loss():
     # 部分句变英文：任务仍有中文行 → 本关不拦（留给产品口径）
     assert transcript_loses_published_chinese(zh, mixed) is False
     assert transcript_loses_published_chinese(None, en) is False
+
+
+# ---------------------------------------------------------------------------
+# 第三十四关：同音频再发布时，任务导读丢掉库里的一句话导读（summary_line 缺失 / 空白），
+# 或库里中文 summary_line 被纯英文顶掉 → 只把库里的 summary_line 补回，其余字段照写。
+# ---------------------------------------------------------------------------
+
+_C34_SUMMARY = '一句话导读：肌酸对认知和力量的作用'
+
+
+def _c34_published_with_summary(tmp_path: Path):
+    library = tmp_path / 'library'
+    job = tmp_path / 'jobs' / 'ep-c34'
+    _make_render_job(job)
+    th = compute_transcript_hash(_TR_TEXT)
+    for name, pid in (('extract.json', 'pkt-deep-1'), ('extract.live.json', 'pkt-live')):
+        pkt = _rich_deep_packet(job.name, th, packet_id=pid, methods=4)
+        pkt['summary_line'] = _C34_SUMMARY
+        _write_json(job / name, pkt)
+    first = publisher.publish_job(job, library)
+    first_dir = Path(first['episode_dir'])
+    assert json.loads((first_dir / 'extract.json').read_text(encoding='utf-8'))['summary_line'] == _C34_SUMMARY
+    return library, job, first_dir
+
+
+def _c34_job_extract_from_library(job: Path, published_dir: Path, mutate) -> None:
+    for name in ('extract.json', 'extract.live.json'):
+        pkt = json.loads((published_dir / name).read_text(encoding='utf-8'))
+        mutate(pkt)
+        _write_json(job / name, pkt)
+    (job / 'point-listen.json').unlink(missing_ok=True)
+
+
+def _c34_summaries(folder: Path) -> dict:
+    return {
+        name: json.loads((folder / name).read_text(encoding='utf-8')).get('summary_line')
+        for name in ('extract.json', 'extract.live.json')
+    }
+
+
+def test_c34_revision_republish_restores_dropped_summary_line(tmp_path):
+    library, job, first_dir = _c34_published_with_summary(tmp_path)
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+
+    def drop(pkt):
+        pkt.pop('summary_line', None)
+
+    _c34_job_extract_from_library(job, first_dir, drop)
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert _c34_summaries(cur) == {'extract.json': _C34_SUMMARY, 'extract.live.json': _C34_SUMMARY}
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+    for name in ('extract.json', 'extract.live.json'):
+        assert json.loads((cur / name).read_text(encoding='utf-8'))['status'] == 'ready'
+
+
+def test_c34_revision_republish_restores_blank_summary_line(tmp_path):
+    library, job, first_dir = _c34_published_with_summary(tmp_path)
+
+    def blank(pkt):
+        pkt['summary_line'] = '   '
+
+    _c34_job_extract_from_library(job, first_dir, blank)
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert _c34_summaries(cur) == {'extract.json': _C34_SUMMARY, 'extract.live.json': _C34_SUMMARY}
+
+
+def test_c34_revision_republish_restores_chinese_summary_line_over_english(tmp_path):
+    library, job, first_dir = _c34_published_with_summary(tmp_path)
+
+    def english(pkt):
+        pkt['summary_line'] = 'One-line guide about creatine'
+
+    _c34_job_extract_from_library(job, first_dir, english)
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert _c34_summaries(cur) == {'extract.json': _C34_SUMMARY, 'extract.live.json': _C34_SUMMARY}
+
+
+def test_c34_revision_republish_keeps_other_extract_updates_when_restoring_summary(tmp_path):
+    library, job, first_dir = _c34_published_with_summary(tmp_path)
+
+    def drop_and_add(pkt):
+        pkt.pop('summary_line', None)
+        pkt['claims'].append({
+            'id': 'c34-new', 'text': '新增的第二条深度观点文本足够长', 'span': '第二段中文译稿内容足够长',
+            'status': 'confirmed', 'point_type': 'claim_core',
+        })
+
+    _c34_job_extract_from_library(job, first_dir, drop_and_add)
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    pkt = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert pkt['summary_line'] == _C34_SUMMARY
+    assert 'c34-new' in [c.get('id') for c in pkt['claims']]
+
+
+def test_c34_revision_republish_allows_new_chinese_summary_line(tmp_path):
+    library, job, first_dir = _c34_published_with_summary(tmp_path)
+
+    def new_zh(pkt):
+        pkt['summary_line'] = '一句话导读：新的中文概括'
+
+    _c34_job_extract_from_library(job, first_dir, new_zh)
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert _c34_summaries(cur) == {
+        'extract.json': '一句话导读：新的中文概括', 'extract.live.json': '一句话导读：新的中文概括',
+    }
+
+
+def test_c34_helper_summary_line_loss_rules():
+    from studio_sidecars import extract_loses_published_summary_line
+    zh = {'summary_line': '一句话导读：中文概括'}
+    assert extract_loses_published_summary_line(zh, {}) is True
+    assert extract_loses_published_summary_line(zh, {'summary_line': '  '}) is True
+    assert extract_loses_published_summary_line(zh, {'summary_line': 'English only'}) is True
+    assert extract_loses_published_summary_line(zh, {'summary_line': '另一句中文概括'}) is False
+    assert extract_loses_published_summary_line({}, {'summary_line': 'English only'}) is False
+    assert extract_loses_published_summary_line({'summary_line': 'English published'}, {}) is True
+    assert extract_loses_published_summary_line(None, zh) is False
