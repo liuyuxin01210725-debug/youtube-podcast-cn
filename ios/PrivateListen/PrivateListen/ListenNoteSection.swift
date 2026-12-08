@@ -17,6 +17,8 @@ struct ListenNoteSection: View {
     @State private var loadedEpisodeId: String?
     @State private var commitTask: Task<Void, Never>?
     @State private var savedFlash = false
+    /// 第七十五关：清除成功后的闪示显示「已清除」，保存成功仍显示「已保存至本机」。
+    @State private var flashCleared = false
     @State private var saveFailed = false
     @State private var confirmClear = false
     @State private var hideDownstream = false
@@ -63,11 +65,11 @@ struct ListenNoteSection: View {
                         .font(.system(size: 12))
                         .foregroundStyle(WarmPaperColor.accentPrimary)
                 } else if savedFlash {
-                    Text("已保存至本机")
+                    Text(flashCleared ? "已清除" : "已保存至本机")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(WarmPaperColor.inkTertiary)
                         .transition(.opacity.combined(with: .move(edge: .trailing)))
-                        .accessibilityLabel("听后感已保存")
+                        .accessibilityLabel(flashCleared ? "听后感已清除" : "听后感已保存")
                 }
             }
             if listenNotes.isReadOnly {
@@ -183,7 +185,7 @@ struct ListenNoteSection: View {
                 libraryChecked = false
                 insightSaved = false
                 UIEventLog.note("listen_note_clear", episodeId: episodeId)
-                flashSaved()
+                flashSaved(cleared: true)
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -529,7 +531,8 @@ struct ListenNoteSection: View {
         return saved
     }
 
-    private func flashSaved() {
+    private func flashSaved(cleared: Bool = false) {
+        flashCleared = cleared
         withAnimation(.easeInOut(duration: 0.15)) {
             savedFlash = true
         }
