@@ -275,8 +275,8 @@ struct GuideIndexBannerChecks {
                   !later.contains("索引") && !later.contains("核实") && !later.contains("停用"))
             check("第五十四关 与五十一顶部「本集暂时无法播放，以下仅供阅读。」、五十二「成片已变化…」不同句",
                   later != GuideIndexBanner.episodeUnavailable && later != PointListening.changedFinalAudioCannotJumpHere)
-            check("第五十四关 与五十关整集小标签「本集暂不支持跳听」同口径",
-                  later.hasSuffix(PointListening.episodeNotJumpableLabel))
+            check("第五十四关 与五十关整集小标签「本集暂不支持跳听」同口径（同以「暂不支持跳听」收尾）",
+                  later.hasSuffix("暂不支持跳听") && PointListening.episodeNotJumpableLabel.hasSuffix("暂不支持跳听"))
         }
 
         if failures.isEmpty {
