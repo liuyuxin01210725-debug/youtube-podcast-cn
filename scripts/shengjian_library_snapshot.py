@@ -471,6 +471,112 @@ def _assert_snapshot_does_not_empty_live_sidecars(snap: Path, roots: dict) -> No
             ) from exc
 
 
+
+def _assert_snapshot_matches_manifest(snap: Path, manifest: dict, roots: dict) -> None:
+    """Refuse whole restore when snapshot bytes no longer match their own manifest.
+
+    At snapshot time every metadata file records size / symlink / sha256. Restore
+    previously only checked library.json against that record. If a sidecar is later
+    truncated, swapped for a broken symlink, deleted, or an unrecorded file appears
+    under snap/roots, restore must refuse the whole swap so the live library stays
+    intact. Publish-failure rollback is NOT exempt. Designed time-travel (file
+    absent at snapshot / listed in manifest['absent']) is unchanged.
+    """
+    snap = Path(snap)
+    files = manifest.get('files')
+    if not isinstance(files, list):
+        raise SnapshotError(
+            f'快照 manifest 缺 files 或格式不对，拒绝恢复: {snap}'
+        )
+    expected: set[tuple[str, str]] = set()
+    for index, item in enumerate(files):
+        if not isinstance(item, dict):
+            raise SnapshotError(
+                f'快照 manifest files[{index}] 格式不对，拒绝恢复: {snap}'
+            )
+        root_name = item.get('root')
+        rel = item.get('rel')
+        if not isinstance(root_name, str) or not root_name:
+            raise SnapshotError(
+                f'快照 manifest files[{index}] 缺 root，拒绝恢复: {snap}'
+            )
+        if not isinstance(rel, str) or not rel or rel.startswith('/') or '..' in Path(rel).parts:
+            raise SnapshotError(
+                f'快照 manifest files[{index}] rel 非法，拒绝恢复: {snap}'
+            )
+        if root_name not in roots:
+            continue
+        expected.add((root_name, rel))
+        snap_path = snap / 'roots' / root_name / rel
+        expected_symlink = bool(item.get('symlink'))
+        try:
+            is_symlink = snap_path.is_symlink()
+            is_file = snap_path.is_file()
+        except OSError as exc:
+            raise SnapshotError(
+                f'无法读取快照文件 {root_name}:{rel}，拒绝恢复: {exc}'
+            ) from exc
+        if expected_symlink:
+            if not is_symlink:
+                raise SnapshotError(
+                    f'快照文件 {root_name}:{rel} 应为符号链接但已损坏或缺失，'
+                    f'与自身 manifest 不符，拒绝恢复: {snap}'
+                )
+            continue
+        if is_symlink or not is_file:
+            raise SnapshotError(
+                f'快照文件 {root_name}:{rel} 缺失或类型不符（manifest 记普通文件），'
+                f'拒绝恢复: {snap}'
+            )
+        expected_size = item.get('size')
+        expected_sha = item.get('sha256')
+        if not isinstance(expected_size, int) or expected_size < 0:
+            raise SnapshotError(
+                f'快照 manifest 未记有效 size（{root_name}:{rel}），拒绝恢复: {snap}'
+            )
+        if not isinstance(expected_sha, str) or not expected_sha:
+            raise SnapshotError(
+                f'快照 manifest 未记有效 sha256（{root_name}:{rel}），拒绝恢复: {snap}'
+            )
+        try:
+            actual_size = snap_path.stat().st_size
+            actual_sha = _sha256(snap_path)
+        except OSError as exc:
+            raise SnapshotError(
+                f'无法核对快照文件 {root_name}:{rel}，拒绝恢复: {exc}'
+            ) from exc
+        if actual_size != expected_size or actual_sha != expected_sha:
+            raise SnapshotError(
+                f'快照文件 {root_name}:{rel} 已与自身 manifest 不符'
+                f'（size/sha256），拒绝恢复: {snap}'
+            )
+
+    for root_name in roots:
+        snap_root = snap / 'roots' / root_name
+        try:
+            snap_is_dir = snap_root.is_dir()
+        except OSError as exc:
+            raise SnapshotError(
+                f'无法读取快照根 {root_name} 以核对照 manifest，拒绝恢复: {exc}'
+            ) from exc
+        if not snap_is_dir:
+            continue
+        try:
+            for path in iter_metadata_files(snap_root):
+                rel = path.relative_to(snap_root).as_posix()
+                if (root_name, rel) not in expected:
+                    raise SnapshotError(
+                        f'快照多出 manifest 未记录的文件 {root_name}:{rel}，'
+                        f'拒绝恢复: {snap}'
+                    )
+        except SnapshotError:
+            raise
+        except OSError as exc:
+            raise SnapshotError(
+                f'无法遍历快照元数据以核对照 manifest，拒绝恢复: {exc}'
+            ) from exc
+
+
 def restore(
     snap,
     *,
@@ -498,6 +604,10 @@ def restore(
     # Class 20: refuse replacing non-empty live sidecars with empty snapshot files
     # (publish-failure rollback is NOT exempt).
     _assert_snapshot_does_not_empty_live_sidecars(snap, roots)
+    # Class 21: refuse when snapshot files no longer match their own manifest
+    # fingerprints (truncated / lost / type-changed / unrecorded extras).
+    # Publish-failure rollback is NOT exempt.
+    _assert_snapshot_matches_manifest(snap, manifest, roots)
     # Bind restore targets to the same role names used at snapshot time.
     started = time.perf_counter()
     # Stage a complete replacement tree per root, then swap, so gen2 is not
