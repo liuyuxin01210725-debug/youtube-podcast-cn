@@ -620,3 +620,28 @@ def test_c27_backfill_does_not_replace_richer_extract_with_thinner(tmp_path, mon
     assert (cur / 'extract.json').read_bytes() == published['extract.json']
     assert (cur / 'point-listen.json').read_bytes() == published['point-listen.json']
 
+
+
+def test_c33_backfill_does_not_replace_chinese_transcript_with_all_english(tmp_path, monkeypatch):
+    """第三十三关：补绑显示行完全没有中文的译稿不得顶替库里中文译稿。"""
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c25_published_library_with_rich_pl(tmp_path)
+    listing_before = (library / 'library.json').read_bytes()
+    before_dir = _c22_current(library, ep_id)
+    tr_before = (before_dir / 'transcript_zh.json').read_bytes()
+    pl_before = (before_dir / 'point-listen.json').read_bytes()
+    tr = json.loads(tr_before)
+    for seg in tr['segments']:
+        seg['zh'] = 'English only sentence here long'
+    incoming = (json.dumps(tr, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+    result = backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest(listing_before),
+        target_sidecars={ep_id: {'transcript_zh.json': incoming}},
+    )
+    assert result['changed'] is False
+    assert (library / 'library.json').read_bytes() == listing_before
+    cur = _c22_current(library, ep_id)
+    assert (cur / 'transcript_zh.json').read_bytes() == tr_before
+    assert (cur / 'point-listen.json').read_bytes() == pl_before
