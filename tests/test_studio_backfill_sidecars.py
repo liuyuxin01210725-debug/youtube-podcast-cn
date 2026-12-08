@@ -880,3 +880,54 @@ def test_c41_backfill_keeps_transcript_when_incoming_drops_a_line(tmp_path, monk
     cur = _c22_current(library, ep_id)
     assert (cur / 'transcript_zh.json').read_bytes() == tr_before
     assert (cur / 'point-listen.json').read_bytes() == pl_before
+
+
+# ---------------------------------------------------------------------------
+# 第四十二关：补绑点段可见文案全部来自库里已有可见点段文案、却少了库里某条（复制顶替 /
+# 整条被删，含导读换编号）→ 保留库里点段；必要时只改绑 packet_id。
+# ---------------------------------------------------------------------------
+
+
+def test_c42_backfill_keeps_point_listen_when_row_replaced_by_duplicate(tmp_path, monkeypatch):
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, _published = _c25_published_library_with_rich_pl(tmp_path)
+    before_dir = _c22_current(library, ep_id)
+    pl_before = (before_dir / 'point-listen.json').read_bytes()
+    pl = json.loads(pl_before)
+    assert len(pl['viewpoints']) >= 3
+    pl['viewpoints'][-1]['viewpoint_text'] = pl['viewpoints'][0]['viewpoint_text']
+    incoming = (json.dumps(pl, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: {'point-listen.json': incoming}},
+    )
+    cur = _c22_current(library, ep_id)
+    assert (cur / 'point-listen.json').read_bytes() == pl_before
+
+
+def test_c42_backfill_keeps_and_rebinds_point_listen_when_extract_renumbered(tmp_path, monkeypatch):
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, _published = _c25_published_library_with_rich_pl(tmp_path)
+    before_dir = _c22_current(library, ep_id)
+    pl = json.loads((before_dir / 'point-listen.json').read_text(encoding='utf-8'))
+    before_texts = [row['viewpoint_text'] for row in pl['viewpoints']]
+    pl['viewpoints'] = pl['viewpoints'][:-1]
+    sidecars = {}
+    for name in ('extract.json', 'extract.live.json'):
+        pkt = json.loads((before_dir / name).read_text(encoding='utf-8'))
+        pkt['packet_id'] = 'pkt-c42-new' if name == 'extract.json' else 'pkt-c42-new-live'
+        sidecars[name] = (json.dumps(pkt, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    pl['packet_id'] = 'pkt-c42-new'
+    sidecars['point-listen.json'] = (json.dumps(pl, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: sidecars},
+    )
+    cur = _c22_current(library, ep_id)
+    after = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
+    assert [row['viewpoint_text'] for row in after['viewpoints']] == before_texts
+    assert after['packet_id'] == 'pkt-c42-new'

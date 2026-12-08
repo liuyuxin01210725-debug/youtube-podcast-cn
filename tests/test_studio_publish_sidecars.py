@@ -1939,3 +1939,116 @@ def test_c41_helper_dropped_display_lines_rules():
     # 完全相同 → 不拦
     assert transcript_drops_published_lines(pub, pub) is False
     assert transcript_drops_published_lines(None, pub) is False
+
+
+# ---------------------------------------------------------------------------
+# 第四十二关：同音频再发布，任务点段可见 viewpoint_text 全部来自库里已有可见点段文案、
+# 却少了库里某条可见点段文案（整条被删 / 被另一条的复制顶替；含导读换编号导致第二十五关
+# 按合格条数比较失效的情形）→ 保留库里点段；保留的点段若绑旧导读编号则只改绑 packet_id。
+# ---------------------------------------------------------------------------
+
+
+def _c42_job_point_listen(first_dir: Path, job: Path, mutate, *, renumber: bool = False) -> dict:
+    pl = json.loads((first_dir / 'point-listen.json').read_text(encoding='utf-8'))
+    mutate(pl)
+    for name in ('extract.json', 'extract.live.json'):
+        (job / name).unlink(missing_ok=True)
+        pkt = json.loads((first_dir / name).read_text(encoding='utf-8'))
+        if renumber:
+            pkt['packet_id'] = 'pkt-c42-new' if name == 'extract.json' else 'pkt-c42-new-live'
+        _write_json(job / name, pkt)
+    if renumber:
+        pl['packet_id'] = 'pkt-c42-new'
+    _write_json(job / 'point-listen.json', pl)
+    return pl
+
+
+def _c42_duplicate_first_over_last(pl: dict) -> None:
+    pl['viewpoints'][-1]['viewpoint_text'] = pl['viewpoints'][0]['viewpoint_text']
+
+
+def _c42_drop_last(pl: dict) -> None:
+    pl['viewpoints'] = pl['viewpoints'][:-1]
+
+
+def _c42_texts(folder: Path) -> list[str]:
+    pl = json.loads((folder / 'point-listen.json').read_text(encoding='utf-8'))
+    return [row.get('viewpoint_text') for row in pl['viewpoints'] if row.get('index_include') is not False]
+
+
+def test_c42_revision_republish_keeps_point_listen_when_row_replaced_by_duplicate(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    before = _c42_texts(first_dir)
+    assert len(set(before)) == len(before)
+    _c42_job_point_listen(first_dir, job, _c42_duplicate_first_over_last)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+    assert before[-1] in _c42_texts(cur)
+
+
+def test_c42_revision_republish_keeps_and_rebinds_point_listen_when_extract_renumbered(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    before = _c42_texts(first_dir)
+    _c42_job_point_listen(first_dir, job, _c42_duplicate_first_over_last, renumber=True)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    after = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
+    assert _c42_texts(cur) == before
+    assert after['packet_id'] == 'pkt-c42-new'
+
+
+def test_c42_revision_republish_keeps_point_listen_when_row_dropped_and_extract_renumbered(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    before = _c42_texts(first_dir)
+    _c42_job_point_listen(first_dir, job, _c42_drop_last, renumber=True)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert _c42_texts(cur) == before
+
+
+def test_c42_revision_republish_allows_new_chinese_point_listen_text(tmp_path):
+    """任务点段带来库里没有的新中文文案（改写）→ 照写。"""
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+
+    def _rewrite(index: dict) -> None:
+        index['viewpoints'][-1]['viewpoint_text'] = '最后一条换了一种更完整的中文说法内容足够长了'
+
+    _c42_job_point_listen(first_dir, job, _rewrite)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert _c42_texts(cur)[-1] == '最后一条换了一种更完整的中文说法内容足够长了'
+
+
+def test_c42_helper_point_listen_dropped_rows_rules():
+    from studio_sidecars import point_listen_drops_published_rows
+
+    def index(*texts, excluded=()):
+        return {'viewpoints': [
+            {'id': str(i), 'viewpoint_text': text, 'index_include': i not in excluded}
+            for i, text in enumerate(texts)
+        ]}
+
+    pub = index('中文点段一足够长', '中文点段二足够长', '中文点段三足够长')
+    assert point_listen_drops_published_rows(pub, index('中文点段一足够长', '中文点段二足够长')) is True
+    assert point_listen_drops_published_rows(
+        pub, index('中文点段一足够长', '中文点段二足够长', '中文点段一足够长')) is True
+    # 任务把库里一条标为不进索引 → 该条对用户不再可见 → 视为丢
+    assert point_listen_drops_published_rows(
+        pub, index('中文点段一足够长', '中文点段二足够长', '中文点段三足够长', excluded=(2,))) is True
+    # 顺序调换 → 不拦
+    assert point_listen_drops_published_rows(
+        pub, index('中文点段三足够长', '中文点段二足够长', '中文点段一足够长')) is False
+    # 新的中文文案 → 不拦
+    assert point_listen_drops_published_rows(pub, index('中文点段一足够长', '另一条新的中文点段')) is False
+    assert point_listen_drops_published_rows(pub, pub) is False
+    assert point_listen_drops_published_rows(None, pub) is False

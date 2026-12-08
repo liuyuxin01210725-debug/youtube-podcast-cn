@@ -44,6 +44,8 @@ from studio_sidecars import (
     point_listen_thins_published,
     transcript_loses_published_chinese,
     transcript_drops_published_lines,
+    point_listen_drops_published_rows,
+    _rebind_kept_point_listen_to_incoming,
     restore_published_summary_line,
     restore_published_point_listen_chinese,
     restore_published_extract_body_chinese,
@@ -305,6 +307,10 @@ def apply_incremental_backfill(
                         keep_published_pl = (
                             isinstance(published_pl_obj, dict)
                             and isinstance(incoming_pl_obj, dict)
+                            and point_listen_drops_published_rows(published_pl_obj, incoming_pl_obj)
+                        ) or (
+                            isinstance(published_pl_obj, dict)
+                            and isinstance(incoming_pl_obj, dict)
                             and point_listen_thins_published(
                                 published_pl_obj,
                                 incoming_pl_obj,
@@ -363,7 +369,47 @@ def apply_incremental_backfill(
                             original_pending.write_bytes(
                                 pl_target, restored_pl if restored_pl is not None else pending_point_listen_raw,
                             )
-                    # else: 第二十五 / 三十二关保留库里更全或等量更长点段
+                    elif keep_published_pl and pl_target.is_file() and not pl_target.is_symlink():
+                        # 第四十二关：保留的库里点段若绑定旧导读编号，而本轮补绑点段已绑到新编号的 ready 导读
+                        # → 只把库里点段的 packet_id 改成补绑点段的编号。
+                        stage_packets_for_rebind: list[dict] = []
+                        for ext_name in EXTRACT_FILES:
+                            ext_path = stage / ext_name
+                            if not ext_path.is_file() or ext_path.is_symlink():
+                                continue
+                            try:
+                                stage_packets_for_rebind.append(
+                                    validate_extract_packet(
+                                        original_pending.read_bytes(ext_path), episode_id=ep_id,
+                                    )['packet']
+                                )
+                            except SidecarError:
+                                continue
+                        kept_tr_hash = None
+                        if (stage / TRANSCRIPT_FILE).is_file():
+                            try:
+                                kept_tr_hash = validate_transcript_zh(
+                                    original_pending.read_bytes(stage / TRANSCRIPT_FILE),
+                                ).get('transcript_hash')
+                            except (SidecarError, OverflowError):
+                                kept_tr_hash = None
+                        try:
+                            kept_pl_obj = decode_json_strict(original_pending.read_bytes(pl_target))
+                        except SidecarError:
+                            kept_pl_obj = None
+                        try:
+                            incoming_pl_for_rebind = decode_json_strict(pending_point_listen_raw)
+                        except SidecarError:
+                            incoming_pl_for_rebind = None
+                        rebound_kept = _rebind_kept_point_listen_to_incoming(
+                            kept_pl_obj, incoming_pl_for_rebind, stage_packets_for_rebind, kept_tr_hash,
+                        )
+                        if rebound_kept is not None:
+                            pl_target.unlink()
+                            original_pending.write_bytes(
+                                pl_target,
+                                (json.dumps(rebound_kept, ensure_ascii=False, indent=2) + '\n').encode('utf-8'),
+                            )
 
                 audio_sha = original_pending.file_digest(stage / AUDIO_NAME)
                 if audio_sha != old_files.get(AUDIO_NAME):
