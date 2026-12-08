@@ -1549,6 +1549,55 @@ def _displayed_transcript_texts(transcript_summary: dict | None) -> list[str] | 
     return texts
 
 
+_TRANSCRIPT_TOP_OPTIONAL = (
+    ('text', 'string'),
+    ('audio_sha256', 'string'),
+    ('timeline', 'string'),
+)
+
+
+def transcript_app_decodable(data: object) -> bool:
+    """True when the App's `JSONDecoder().decode(PlayerReading.Transcript.self, …)` would succeed.
+
+    第四十四关：`PlayerReading.Transcript` 顶层为合成 Codable（segments: [Segment]?、text /
+    audio_sha256 / timeline: String?）；Segment 自身字段用 try? 容错，但 segments 不是数组、
+    数组元素不是对象、顶层 text 等不是字符串、被解码字符串含孤立代理项 → 整份 Transcript 解码失败，
+    播放页字幕正文为空。
+    """
+    if not isinstance(data, dict):
+        return False
+    for key, kind in _TRANSCRIPT_TOP_OPTIONAL:
+        if not _swift_optional_ok(data, key, kind):
+            return False
+    segments = data.get('segments', _SWIFT_MISSING)
+    if segments is _SWIFT_MISSING or segments is None:
+        return True
+    if not isinstance(segments, list):
+        return False
+    return all(isinstance(seg, dict) for seg in segments)
+
+
+def transcript_incoming_undecodable_by_app(
+    published_summary: dict | None,
+    incoming_summary: dict | None,
+) -> bool:
+    """True when incoming transcript would not decode in the App but the library's would.
+
+    第四十四关：同音频再发布 / 补绑带来的 transcript_zh.json 会被 App 严格 Codable 解码失败
+    （播放页中文译稿正文读不出）→ 保留库里那份译稿字节。发布 / 补绑仍成功。
+    入参为 validate_transcript_zh 的 summary（取其 'data'）。
+    """
+    if not isinstance(published_summary, dict) or not isinstance(incoming_summary, dict):
+        return False
+    published = published_summary.get('data')
+    incoming = incoming_summary.get('data')
+    if not isinstance(published, dict) or not isinstance(incoming, dict):
+        return False
+    if transcript_app_decodable(incoming):
+        return False
+    return transcript_app_decodable(published)
+
+
 def transcript_drops_published_lines(
     published_summary: dict | None,
     incoming_summary: dict | None,
@@ -1686,6 +1735,111 @@ def _rebind_kept_point_listen_to_incoming(
     updated = copy.deepcopy(kept)
     updated['packet_id'] = incoming_pid.strip()
     return updated
+
+
+_SWIFT_MISSING = object()
+
+
+def _swift_optional_ok(container: dict, key: str, kind: str) -> bool:
+    """Mirrors `try values.decodeIfPresent(T.self, forKey:)`: absent / null OK; wrong type fails."""
+    value = container.get(key, _SWIFT_MISSING)
+    if value is _SWIFT_MISSING or value is None:
+        return True
+    return _swift_value_ok(value, kind)
+
+
+def _swift_value_ok(value: object, kind: str) -> bool:
+    if kind == 'string':
+        if not isinstance(value, str):
+            return False
+        try:
+            # JSONDecoder rejects unpaired UTF-16 surrogates (\ud800–\udfff) in decoded strings.
+            value.encode('utf-8')
+        except UnicodeEncodeError:
+            return False
+        return True
+    if kind == 'bool':
+        return isinstance(value, bool)
+    if kind == 'double':
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        try:
+            # JSONDecoder rejects number literals outside the Double range (e.g. 1e400).
+            return math.isfinite(float(value))
+        except OverflowError:
+            return False
+    raise ValueError(kind)
+
+
+_POINT_LISTEN_TOP_REQUIRED = (
+    ('work_id', 'string'),
+    ('packet_id', 'string'),
+    ('transcript_hash', 'string'),
+    ('audio_sha256', 'string'),
+    ('timeline', 'string'),
+)
+_POINT_LISTEN_TOP_OPTIONAL = (('output_version', 'string'),)
+_POINT_LISTEN_ROW_REQUIRED = (('id', 'string'), ('viewpoint_text', 'string'))
+_POINT_LISTEN_ROW_OPTIONAL = (
+    ('span', 'string'),
+    ('t_start', 'double'),
+    ('t_end', 'double'),
+    ('index_include', 'bool'),
+    ('source_kind', 'string'),
+    ('source_point_id', 'string'),
+)
+
+
+def point_listen_app_decodable(index: object) -> bool:
+    """True when the App's `JSONDecoder().decode(PointListenIndex.self, …)` would succeed.
+
+    第四十四关：App `PointListening` 用严格 Codable 读 point-listen.json（`ListenViewpoint` 无自定义
+    解码；`PointListenIndex.init(from:)` 逐字段 `decode`）。任一被解码字段类型不符（如
+    `index_include` 为字符串 "false" / 0、`output_version` 为数字、隐藏条目的 span / t_start /
+    source_point_id 类型不符）、必填字段缺失、被解码字符串含孤立代理项、数字超出 Double 范围，
+    整份索引解码失败：播放页点段（reading.nodes）为空，导读页「点段跳听」退回只读的 claims /
+    open_questions 并停用跳转。未知键 App 忽略，这里也不看。
+    """
+    if not isinstance(index, dict):
+        return False
+    for key, kind in _POINT_LISTEN_TOP_REQUIRED:
+        if key not in index or not _swift_value_ok(index[key], kind):
+            return False
+    for key, kind in _POINT_LISTEN_TOP_OPTIONAL:
+        if not _swift_optional_ok(index, key, kind):
+            return False
+    if 'viewpoints' not in index:
+        return False
+    viewpoints = index['viewpoints']
+    if not isinstance(viewpoints, list):
+        return False
+    for row in viewpoints:
+        if not isinstance(row, dict):
+            return False
+        for key, kind in _POINT_LISTEN_ROW_REQUIRED:
+            if key not in row or not _swift_value_ok(row[key], kind):
+                return False
+        for key, kind in _POINT_LISTEN_ROW_OPTIONAL:
+            if not _swift_optional_ok(row, key, kind):
+                return False
+    return True
+
+
+def point_listen_incoming_undecodable_by_app(
+    published: dict | None,
+    incoming: dict | None,
+) -> bool:
+    """True when incoming point-listen would not decode in the App but the library's would.
+
+    第四十四关：同音频再发布 / 补绑带来的 point-listen.json 会被 App 严格 Codable 解码失败
+    （整份点段读不出）→ 调用方并入 keep_published_pl，保留库里那份点段。发布 / 补绑仍成功。
+    库里那份本身也读不出、或任一侧不是对象 → False（保留无意义）。
+    """
+    if not isinstance(published, dict) or not isinstance(incoming, dict):
+        return False
+    if point_listen_app_decodable(incoming):
+        return False
+    return point_listen_app_decodable(published)
 
 
 def point_listen_drops_published_rows(
