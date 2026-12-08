@@ -21,6 +21,18 @@ struct ListenAlongSection: View {
         listenAlongNotes.notes(for: episode.mediaKey, legacyEpisodeId: episode.id)
     }
 
+    /// 第八十四关：点听中笔记时间戳 / 关联点段跳播，与 performPolicySeek 闸对齐。
+    private var canJumpPlayback: Bool {
+        episode.unavailableReason == nil
+            && episode.isPlayableNow
+            && player.errorText == nil
+            && player.isCurrent(episode)
+    }
+
+    private var jumpBlockedReason: String? {
+        episode.unavailableReason?.rawValue ?? player.errorText
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center) {
@@ -142,6 +154,14 @@ struct ListenAlongSection: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                // 第八十四关：不可播时 onJumpToSeconds → performPolicySeek 直接 return → 置灰禁用。
+                .disabled(!canJumpPlayback)
+                .opacity(canJumpPlayback ? 1 : 0.35)
+                .accessibilityLabel(
+                    canJumpPlayback
+                        ? "跳到 \(listenClock(note.positionSec))"
+                        : (jumpBlockedReason ?? "跳到 \(listenClock(note.positionSec))")
+                )
                 .accessibilityIdentifier("player.listenAlong.note.\(note.id)")
 
                 if !listenAlongNotes.isReadOnly {
@@ -193,6 +213,12 @@ struct ListenAlongSection: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            // 第八十四关：关联点段跳播同样在不可播时禁用。
+            .disabled(!canJumpPlayback)
+            .opacity(canJumpPlayback ? 1 : 0.35)
+            .accessibilityLabel(
+                canJumpPlayback ? text : (jumpBlockedReason ?? text)
+            )
             .accessibilityIdentifier("player.listenAlong.link.\(link.id)")
         case let .listenNote(_, summary, reason):
             Button {

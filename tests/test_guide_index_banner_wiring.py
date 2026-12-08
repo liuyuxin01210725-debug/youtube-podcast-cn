@@ -1489,3 +1489,48 @@ class ReturnBackDisabledWhenUnplayableEightyThird(unittest.TestCase):
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("        guard episode.unavailableReason == nil,", body)
         self.assertIn("              episode.isPlayableNow,", body)
+
+
+class ListenAlongJumpDisabledEightyFourth(unittest.TestCase):
+    """第八十四关（交互 · 第七十六关同款）：听中笔记时间戳 / 关联点段在不可播时置灰禁用。
+    旧：笔记行与关联点段照常可点；`onJumpToSeconds` / `onJumpToPoint` → `performPolicySeek` 在不可播时
+    直接 return → 点了无反应（t137u 继续改）。
+    新：`canJumpPlayback`（unavailableReason == nil && isPlayableNow && errorText == nil && isCurrent）；
+    两处跳播按钮 `.disabled(!canJumpPlayback)` + opacity 0.35；无障碍读既有原因。
+    「记下此刻」、删除、滚到听后感、保存失败文案不变。"""
+
+    ALONG = APP / "ListenAlongSection.swift"
+
+    def test_can_jump_playback_gate(self) -> None:
+        src = self.ALONG.read_text(encoding="utf-8")
+        self.assertIn("private var canJumpPlayback: Bool {", src)
+        self.assertIn("episode.unavailableReason == nil", src)
+        self.assertIn("episode.isPlayableNow", src)
+        self.assertIn("player.errorText == nil", src)
+        self.assertIn("player.isCurrent(episode)", src)
+        self.assertIn("private var jumpBlockedReason: String? {", src)
+
+    def test_note_row_jump_disabled(self) -> None:
+        src = self.ALONG.read_text(encoding="utf-8")
+        start = src.index("    private func noteRow(_ note: ListenAlongNote) -> some View {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("onJumpToSeconds(note.positionSec)", body)
+        self.assertIn(".disabled(!canJumpPlayback)", body)
+        self.assertIn(".opacity(canJumpPlayback ? 1 : 0.35)", body)
+
+    def test_point_link_jump_disabled(self) -> None:
+        src = self.ALONG.read_text(encoding="utf-8")
+        start = src.index("        case let .point(id, text, _, reason):")
+        body = src[start:src.index("        case let .listenNote", start)]
+        self.assertIn("onJumpToPoint(node, reading)", body)
+        self.assertIn(".disabled(!canJumpPlayback)", body)
+
+    def test_capture_delete_listen_note_link_unchanged(self) -> None:
+        src = self.ALONG.read_text(encoding="utf-8")
+        self.assertIn('Button("+ 记下此刻（\\(listenClock(currentSec))）")', src)
+        self.assertIn('Text("保存失败")', src)
+        self.assertIn("listenAlongNotes.delete(id: note.id)", src)
+        # 滚到听后感的链接不加跳播闸
+        listen = src[src.index("        case let .listenNote"): src.index("    private func saveCapture()")]
+        self.assertIn("onScrollToListenNote()", listen)
+        self.assertNotIn(".disabled(!canJumpPlayback)", listen)
