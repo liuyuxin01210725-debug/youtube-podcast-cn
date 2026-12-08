@@ -65,6 +65,8 @@ struct GuideIndexBannerChecks {
         }
 
         let unified = "尚无可用点段索引，以下仅供阅读。"
+        // 第五十四关：点段已读出、后续核实失败的导读顶部句。
+        let laterFailPlain = "本集暂时无法确认，暂不支持跳听"
 
         check("absent: 无 point-listen.json → absent", absent.state == .absent)
         check("unreadable: 文件在但严格 Codable 读不出 → presentUnreadable", unreadable.state == .presentUnreadable)
@@ -86,10 +88,10 @@ struct GuideIndexBannerChecks {
                 "末十五秒内点击不等于完成，实际播放后仍沿用原完成规则。",
               ])
 
-        // 点段已读出、之后成片 / 译稿核实失败：保留原「跳转已停用」文案（不回归）。
-        check("decoded + 后续核实失败 → 保留「本集索引或成片尚无法核实，跳转已停用。」",
+        // 点段已读出、之后成片 / 译稿核实失败：第五十四关起为人话「本集暂时无法确认，暂不支持跳听」。
+        check("decoded + 后续核实失败 → 「本集暂时无法确认，暂不支持跳听」（第五十四关）",
               GuideIndexBanner.message(index: .decoded, laterVerificationFailed: true)
-                == "本集索引或成片尚无法核实，跳转已停用。")
+                == laterFailPlain)
         check("absent / unreadable 即使标记后续核实失败也不换成吓人句",
               GuideIndexBanner.message(index: .absent, laterVerificationFailed: true) == unified
                 && GuideIndexBanner.message(index: .presentUnreadable, laterVerificationFailed: true) == unified)
@@ -246,9 +248,9 @@ struct GuideIndexBannerChecks {
             check("第五十一关 本集可用 + 无点段 → 顶部仍「尚无可用点段索引，以下仅供阅读。」（四十八不变）",
                   GuideIndexBanner.message(index: .absent, episodeUnavailable: false) == unified
                     && GuideIndexBanner.message(index: .presentUnreadable) == unified)
-            check("第五十一关 本集可用 + 点段已读出后续核实失败 → 顶部原句不变",
+            check("第五十一关 本集可用 + 点段已读出后续核实失败 → 顶部跳听失败句（第五十四关人话）",
                   GuideIndexBanner.message(index: .decoded, laterVerificationFailed: true)
-                    == "本集索引或成片尚无法核实，跳转已停用。")
+                    == laterFailPlain)
             check("第五十一关 本集可用 + 点段已读出 → 无顶部提示",
                   GuideIndexBanner.message(index: .decoded) == nil)
         }
@@ -262,6 +264,19 @@ struct GuideIndexBannerChecks {
                   !shared.contains("或无法定位") && !shared.contains("请重新打开本集核对") && !shared.contains("精选"))
             check("第五十二关 与五十一顶部「本集暂时无法播放」不同句（跳听被拒 ≠ 本集不可播）",
                   shared != GuideIndexBanner.episodeUnavailable)
+        }
+
+        // 第五十四关：点段已读出、后续核实失败时的导读顶部句改人话。
+        do {
+            let later = GuideIndexBanner.indexVerifiedButAudioUnverified
+            print("第五十四关 后续核实失败顶部句=\(later)")
+            check("第五十四关 后续核实失败句 = 「本集暂时无法确认，暂不支持跳听」", later == laterFailPlain)
+            check("第五十四关 不再有「索引」「核实」「停用」",
+                  !later.contains("索引") && !later.contains("核实") && !later.contains("停用"))
+            check("第五十四关 与五十一顶部「本集暂时无法播放，以下仅供阅读。」、五十二「成片已变化…」不同句",
+                  later != GuideIndexBanner.episodeUnavailable && later != PointListening.changedFinalAudioCannotJumpHere)
+            check("第五十四关 与五十关整集小标签「本集暂不支持跳听」同口径",
+                  later.hasSuffix(PointListening.episodeNotJumpableLabel))
         }
 
         if failures.isEmpty {

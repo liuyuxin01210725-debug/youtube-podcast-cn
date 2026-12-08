@@ -30,7 +30,9 @@ OLD_ABSENT = "尚无成片绑定索引，以下仅供阅读。"
 OLD_LABEL = "尚无成片绑定索引"
 LABEL = "尚无可用点段索引"
 POINT_LISTENING = APP / "PointListening.swift"
-LATER_FAIL = "本集索引或成片尚无法核实，跳转已停用。"
+# 第五十四关起的人话；旧句「本集索引或成片尚无法核实，跳转已停用。」
+LATER_FAIL = "本集暂时无法确认，暂不支持跳听"
+LATER_FAIL_OLD = "本集索引或成片尚无法核实，跳转已停用。"
 
 
 def verify_body(src: str) -> str:
@@ -279,3 +281,46 @@ class UnavailableReasonPlainWordsFiftyThird(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+LATER_FAIL_TECH_WORDS = ["索引", "核实", "停用"]
+
+
+class GuideLaterFailBannerPlainWordsFiftyFourth(unittest.TestCase):
+    """第五十四关：点段已读出、后续成片 / 译稿核实失败时，导读页顶部句改人话。"""
+
+    def test_constant(self) -> None:
+        src = BANNER.read_text(encoding="utf-8")
+        self.assertIn(f'static let indexVerifiedButAudioUnverified = "{LATER_FAIL}"', src)
+
+    def test_branch_unchanged(self) -> None:
+        # 只换字：decoded 且 laterVerificationFailed 才给这句；episodeUnavailable 仍优先。
+        src = BANNER.read_text(encoding="utf-8")
+        self.assertRegex(src, r"case \.decoded:\s*\n\s*return laterVerificationFailed \? indexVerifiedButAudioUnverified : nil")
+        self.assertRegex(src, r"if episodeUnavailable \{ return Self\.episodeUnavailable \}")
+        body = verify_body(DETAIL.read_text(encoding="utf-8"))
+        self.assertIn(
+            "verificationError = GuideIndexBanner.message(index: .decoded, laterVerificationFailed: true)",
+            body,
+        )
+
+    def test_plain_words(self) -> None:
+        for w in LATER_FAIL_TECH_WORDS:
+            self.assertNotIn(w, LATER_FAIL)
+        # 与第五十关整集小标签同口径。
+        self.assertTrue(LATER_FAIL.endswith("暂不支持跳听"))
+        # 与第五十一 / 五十二句不同（分别是本集不可播、成片已变化）。
+        self.assertNotEqual(LATER_FAIL, "本集暂时无法播放，以下仅供阅读。")
+        self.assertNotEqual(LATER_FAIL, CHANGED_AUDIO_NEW)
+        self.assertFalse(LATER_FAIL.endswith("。"))
+
+    def test_old_later_fail_wording_gone(self) -> None:
+        hits = []
+        for root in (APP, UI_TESTS, REPO_ROOT / "ios/PrivateListen/PrivateListenTests"):
+            for p in root.rglob("*.swift"):
+                for line in p.read_text(encoding="utf-8").splitlines():
+                    if line.lstrip().startswith("//"):
+                        continue
+                    if f'"{LATER_FAIL_OLD}"' in line:
+                        hits.append(str(p.relative_to(REPO_ROOT)))
+        self.assertEqual(hits, [], f"旧「跳转已停用」句仍是字面量: {hits}")
