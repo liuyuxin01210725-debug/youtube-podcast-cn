@@ -8,6 +8,8 @@ struct ExtractDetailSection: View {
     var onJumpViewpoint: ((ListenViewpoint) -> Void)? = nil
 
     @EnvironmentObject private var pointStars: PointStarStore
+    /// 第七十八关：导读页空态「或直接听音频」与第七十二关同款窄显示闸，需要播放器错误状态。
+    @EnvironmentObject private var player: PlayerModel
     @State private var filterStarredOnly = false
 
     var body: some View {
@@ -26,7 +28,11 @@ struct ExtractDetailSection: View {
                     .font(.system(size: 15.5, weight: .medium))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .multilineTextAlignment(.center)
-                Text("可以先切回「字幕」或直接听音频")
+                Text(
+                    episode.unavailableReason == nil && player.errorText == nil
+                        ? "可以先切回「字幕」或直接听音频"
+                        : "可以先切回「字幕」。"
+                )
                     .font(.system(size: 13))
                     .foregroundStyle(WarmPaperColor.inkTertiary)
                     .multilineTextAlignment(.center)
