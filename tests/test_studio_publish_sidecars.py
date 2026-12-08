@@ -632,3 +632,49 @@ def test_c23_revision_republish_still_writes_ready_deep_with_visible_points(tmp_
     assert written['status'] == 'ready'
     assert (cur / 'extract.json').read_bytes() != published['extract.json']
     assert (cur / 'point-listen.json').is_file()
+
+
+def test_c24_revision_republish_keeps_ready_deep_when_job_extract_stale_with_points(tmp_path):
+    """第二十四关：任务 stale deep（仍有观点）不得顶掉库里 ready；点段保留。"""
+    library, job, published, pl_bytes = _published_revision_with_deep_extract(tmp_path)
+    th = compute_transcript_hash(_TR_TEXT)
+    for name, pid in (('extract.json', 'pkt-deep-1'), ('extract.live.json', 'pkt-live')):
+        stale = _deep_packet(job.name, th, packet_id=pid)
+        stale['status'] = 'stale'
+        stale['stale_reason'] = 'transcript_hash_changed'
+        _write_json(job / name, stale)
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    for name, raw in published.items():
+        assert (cur / name).read_bytes() == raw
+    assert json.loads((cur / 'extract.json').read_text(encoding='utf-8'))['status'] == 'ready'
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c24_legacy_in_place_refresh_keeps_ready_deep_when_job_extract_stale_with_points(tmp_path):
+    library, job, pkt, _ = _legacy_published(tmp_path)
+    legacy = library / 'episodes' / job.name
+    published_extract = (legacy / 'extract.json').read_bytes()
+    pl_bytes = (legacy / 'point-listen.json').read_bytes()
+
+    (job / 'point-listen.json').unlink()
+    stale = json.loads(json.dumps(pkt))
+    stale['status'] = 'stale'
+    stale['stale_reason'] = 'transcript_hash_changed'
+    _write_json(job / 'extract.json', stale)
+    publisher.publish_job(job, library)
+
+    assert (legacy / 'extract.json').read_bytes() == published_extract
+    assert json.loads((legacy / 'extract.json').read_text(encoding='utf-8'))['status'] == 'ready'
+    assert (legacy / 'point-listen.json').read_bytes() == pl_bytes
+
+
+def test_c24_helper_ready_vs_stale_with_points_is_downgrade():
+    from studio_sidecars import extract_packet_downgrades_showable_deep
+    th = compute_transcript_hash(_TR_TEXT)
+    ready = _deep_packet('ep-h', th)
+    stale = json.loads(json.dumps(ready))
+    stale['status'] = 'stale'
+    assert extract_packet_downgrades_showable_deep(ready, stale) is True
+    assert extract_packet_downgrades_showable_deep(ready, ready) is False

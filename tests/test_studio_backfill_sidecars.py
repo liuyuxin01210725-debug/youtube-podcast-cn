@@ -466,3 +466,26 @@ def test_c23_backfill_does_not_replace_published_deep_with_empty_extract(tmp_pat
     cur = _c22_current(library, ep_id)
     for name, raw in published.items():
         assert (cur / name).read_bytes() == raw
+
+
+def test_c24_backfill_does_not_replace_ready_deep_with_stale_extract(tmp_path, monkeypatch):
+    """第二十四关：补绑 stale（仍有观点）不得顶替库里 ready 可展示深度。"""
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c22_published_library(tmp_path)
+    listing_before = (library / 'library.json').read_bytes()
+    packet = json.loads(published['extract.json'])
+    packet['status'] = 'stale'
+    packet['stale_reason'] = 'transcript_hash_changed'
+    incoming = (json.dumps(packet, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+    result = backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest(listing_before),
+        target_sidecars={ep_id: {'extract.json': incoming}},
+    )
+    assert result['changed'] is False
+    assert result['skipped_ids'] == [ep_id]
+    assert (library / 'library.json').read_bytes() == listing_before
+    cur = _c22_current(library, ep_id)
+    for name, raw in published.items():
+        assert (cur / name).read_bytes() == raw

@@ -1249,7 +1249,7 @@ def build_point_listen_from_bound_segments(
     return candidate
 
 
-# 第二十二 / 二十三关：再发布 / 补绑不得用「非可展示」导读顶替库里已可展示的深度导读。
+# 第二十二 / 二十三 / 二十四关：再发布 / 补绑不得用「非可展示」或预标 stale 的导读顶替库里已可展示的深度导读。
 # 对齐 App ExtractDisplay.shouldReplaceFile / isShowable（Python 侧只用仓内字段）。
 _EXTRACT_POINT_LISTS = ('claims', 'methods', 'entities', 'quotes', 'open_questions')
 _EXTRACT_NON_SHOWABLE_STATUSES = ('queued', 'running', 'failed')
@@ -1285,14 +1285,15 @@ def extract_packet_is_showable(packet: dict | None) -> bool:
 
 
 def extract_packet_downgrades_showable_deep(existing: dict | None, incoming: dict | None) -> bool:
-    """True when `existing` 是可展示深度，而 `incoming` 按 App shouldReplaceFile 不得盖掉它。
+    """True when `existing` 是可展示深度，而 `incoming` 按产品闸不得盖掉它。
 
-    App 规则：库里已是可展示深度时，仅当 incoming 也是「非 light 且 isShowable」才允许替换。
-    因此下列 incoming 都会触发保留库里字节：
+    与 App shouldReplaceFile / isShowable 对齐，并多护一层发布残留壳：
     - 排队 / 运行中 / 失败壳、轻摘、占位 mock（第二十二关）
     - ready / stale deep 但可见观点 = 0 的空深度包（第二十三关）
+    - 库里已是 **ready** 可展示深度时，任务带来的 **stale**（即便仍有观点）不得顶替
+      （第二十四关）。真译稿 / 音频变化仍由 preserve_extract_on_republish 在保留字节上标 stale。
 
-    带可见观点的 ready/stale 更新（可增减条目）返回 False，允许照写。
+    带可见观点的 ready→ready 更新（可增减条目）返回 False，允许照写。
     """
     if not isinstance(existing, dict) or not isinstance(incoming, dict):
         return False
@@ -1302,6 +1303,9 @@ def extract_packet_downgrades_showable_deep(existing: dict | None, incoming: dic
     )
     if not existing_showable_deep:
         return False
+    # 第二十四关：ready 不得被预标 stale 的任务包顶掉（即使 incoming 仍可展示）。
+    if existing.get('status') == 'ready' and incoming.get('status') == 'stale':
+        return True
     incoming_can_replace = (
         incoming.get('mode') != 'light'
         and extract_packet_is_showable(incoming)
