@@ -259,7 +259,7 @@ final class PlayerModel: ObservableObject {
                     } else {
                         self.resumeSeekInFlight = false
                         self.playWhenReady = false
-                        self.errorText = "未能恢复上次播放位置，请重新检查音频。"
+                        self.errorText = "未能恢复上次播放位置，请点「重新读取」。"
                         self.updateNowPlaying()
                     }
                     return

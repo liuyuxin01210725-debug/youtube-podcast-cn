@@ -549,3 +549,38 @@ class InboxWaitingComputerPlainWordsSixtyFirst(unittest.TestCase):
                     if re.search(r'"[^"]*Mac[^"]*"', line):
                         hits.append(str(p.relative_to(REPO_ROOT)))
         self.assertEqual(hits, [], f"App 可见字仍有「Mac」: {hits}")
+
+
+class ResumePositionErrorPlainWordsSixtySecond(unittest.TestCase):
+    """第六十二关：恢复上次播放位置失败的错误句里「请重新检查音频」→「请点「重新读取」」，指向同块下方第六十关按钮「重新读取」。"""
+
+    NEW = 'self.errorText = "未能恢复上次播放位置，请点「重新读取」。"'
+    OLD = "请重新检查音频"
+
+    def test_error_sentence_points_to_reread_button(self) -> None:
+        src = (APP / "PlayerModel.swift").read_text(encoding="utf-8")
+        self.assertEqual(src.count(self.NEW), 1)
+        chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
+        block = chrome[chrome.index("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {"):]
+        self.assertIn('Button("重新读取", action: onRetry)', block[:400])
+
+    def test_retry_then_error_logic_unchanged(self) -> None:
+        src = (APP / "PlayerModel.swift").read_text(encoding="utf-8")
+        i = src.index(self.NEW)
+        block = src[i - 500:i + 200]
+        self.assertIn("if allowRetry {", block)
+        self.assertIn("self.seekToResumePoint(start, generation: generation, seekID: seekID, allowRetry: false)", block)
+        self.assertIn("self.resumeSeekInFlight = false", block)
+        self.assertIn("self.playWhenReady = false", block)
+
+    def test_old_wording_gone_and_sibling_unchanged(self) -> None:
+        hits = []
+        for p in (REPO_ROOT / "ios").rglob("*.swift"):
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("//"):
+                    continue
+                if self.OLD in line:
+                    hits.append(str(p.relative_to(REPO_ROOT)))
+        self.assertEqual(hits, [], f"旧句「请重新检查音频」仍在: {hits}")
+        src = (APP / "PlayerModel.swift").read_text(encoding="utf-8")
+        self.assertIn('self.errorText = "未能定位到这一段，请重新打开音频。"', src)
