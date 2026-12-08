@@ -257,13 +257,13 @@ private struct PointListenTimeline: View {
         audio = nil
         verifiedTranscript = nil
         verificationError = nil
-        guard let url = indexURL,
-              FileManager.default.fileExists(atPath: url.path) else {
-            verificationError = "尚无成片绑定索引，以下仅供阅读。"
+        let (indexState, loadedIndex) = GuideIndexBanner.readIndex(at: indexURL)
+        guard let loaded = loadedIndex else {
+            // 无点段 / 点段读不出：同一句「无可读点段，回退导读」提示（第四十八关）。
+            verificationError = GuideIndexBanner.message(index: indexState)
             return
         }
         do {
-            let loaded = try JSONDecoder().decode(PointListenIndex.self, from: Data(contentsOf: url))
             index = loaded
             guard packet.status == .ready else { return }
             let source = PlayerReading.transcriptVersion(for: episode)
@@ -290,7 +290,7 @@ private struct PointListenTimeline: View {
             audio = verified
         } catch {
             guard !Task.isCancelled else { return }
-            verificationError = "本集索引或成片尚无法核实，跳转已停用。"
+            verificationError = GuideIndexBanner.message(index: .decoded, laterVerificationFailed: true)
         }
     }
 }

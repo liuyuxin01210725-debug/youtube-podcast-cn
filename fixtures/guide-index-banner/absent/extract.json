@@ -1,0 +1,52 @@
+{
+  "packet_id": "pkt",
+  "work_id": "ep-probe",
+  "schema_id": "general",
+  "mode": "deep",
+  "status": "ready",
+  "created_at": "2026-11-26T00:00:00+00:00",
+  "transcript_hash": "47c6d0a618ac7bb5",
+  "summary_line": "一句话导读：肌酸对认知和力量的作用",
+  "claims": [
+    {
+      "id": "1",
+      "text": "深度提炼观点文本足够长1",
+      "span": "第一段中文译稿内容足够长",
+      "status": "confirmed",
+      "point_type": "claim_core"
+    }
+  ],
+  "methods": [
+    {
+      "id": "1",
+      "title": "实操方法1",
+      "steps": [
+        "额外步骤1内容足够长"
+      ],
+      "span": "第二段中文译稿内容足够长",
+      "status": "candidate",
+      "point_type": "method_craft"
+    },
+    {
+      "id": "2",
+      "title": "实操方法2",
+      "steps": [
+        "额外步骤2内容足够长"
+      ],
+      "span": "第二段中文译稿内容足够长",
+      "status": "candidate",
+      "point_type": "method_craft"
+    }
+  ],
+  "entities": [],
+  "quotes": [],
+  "open_questions": [
+    {
+      "id": "1",
+      "text": "开放问题一内容足够长吗",
+      "span": "第一段中文译稿内容足够长",
+      "status": "candidate"
+    }
+  ],
+  "actions": []
+}

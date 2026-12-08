@@ -112,7 +112,7 @@ test-player-listen-note-ui:
 
 
 # Native execution of the App's real catalog and disk commit paths.
-.PHONY: test-library-snapshot
+.PHONY: test-library-snapshot test-guide-index-banner
 test-library-snapshot:
 	@tmp=$$(mktemp -d "$${TMPDIR:-/tmp}/shengjian-snapshot-probe.XXXXXX") && \
 	trap 'rm -rf "$$tmp"' EXIT && \
@@ -136,6 +136,53 @@ test-library-snapshot:
 		ios/PrivateListen/PrivateListenUnitTests/LibrarySnapshotChecks.swift \
 		ios/PrivateListen/PrivateListenTests/LibrarySnapshotProbe.swift && \
 	"$$tmp/library-snapshot" --adapter-documents "$$tmp/adapter-docs" $(if $(MIGRATION_FIXTURE),--migration-fixture "$(MIGRATION_FIXTURE)") $(if $(SNAPSHOT_FIXTURE_DOCUMENTS),"$(SNAPSHOT_FIXTURE_DOCUMENTS)")
+
+# 第四十八关：导读页顶部提示——无点段 / 点段读不出时同一句「尚无可用点段索引，以下仅供阅读。」；正常可读点段无提示。
+# macOS 用 App 原依赖全集编译；Linux 没有 AVFoundation / CryptoKit，用 scripts/guide_index_banner_linux_stubs.swift 同模块替身。
+test-guide-index-banner:
+	@SWIFTC=$$(command -v swiftc || true); \
+	if [ -z "$$SWIFTC" ] && command -v xcrun >/dev/null 2>&1; then \
+		SWIFTC=$$(xcrun --find swiftc 2>/dev/null || true); \
+	fi; \
+	if [ -z "$$SWIFTC" ]; then \
+		echo "swiftc not found; skip guide index banner swift checks (python wiring test still runs)"; \
+	else \
+		tmp=$$(mktemp -d) && \
+		if [ "$$(uname -s)" = Darwin ]; then \
+			"$$SWIFTC" -parse-as-library -o "$$tmp/checks" \
+				ios/PrivateListen/PrivateListen/ExtractionModels.swift \
+				ios/PrivateListen/PrivateListen/ExtractSchemaMap.swift \
+				ios/PrivateListen/PrivateListen/MockExtractor.swift \
+				ios/PrivateListen/PrivateListen/ExtractDisplay.swift \
+				ios/PrivateListen/PrivateListen/ContinueListening.swift \
+				ios/PrivateListen/PrivateListen/PointListening.swift \
+				ios/PrivateListen/PrivateListen/PlayerReading.swift \
+				ios/PrivateListen/PrivateListen/ListenPicks.swift \
+				ios/PrivateListen/PrivateListen/EpisodePresentationPolicy.swift \
+				ios/PrivateListen/PrivateListen/ExtractStore.swift \
+				ios/PrivateListen/PrivateListen/Episode.swift \
+				ios/PrivateListen/PrivateListen/LibrarySnapshot.swift \
+				ios/PrivateListen/PrivateListen/LibraryStore.swift \
+				ios/PrivateListen/PrivateListen/DiscoverCatalog.swift \
+				ios/PrivateListen/PrivateListen/PendingTranscript.swift \
+				ios/PrivateListen/PrivateListen/OSSConfig.swift \
+				ios/PrivateListen/PrivateListen/OSSLibraryClient.swift \
+				ios/PrivateListen/PrivateListen/OSSEpisodePuller.swift \
+				ios/PrivateListen/PrivateListen/ArtworkImageValidator.swift \
+				ios/PrivateListen/Shared/InboxDrop.swift \
+				ios/PrivateListen/PrivateListen/GuideIndexBanner.swift \
+				ios/PrivateListen/PrivateListenTests/GuideIndexBannerChecks.swift || exit 1; \
+		else \
+			for f in ExtractionModels ExtractSchemaMap ExtractDisplay PointListening MockExtractor GuideIndexBanner; do \
+				sed -E 's/^import (CryptoKit|AVFoundation)$$/\/\/ import \1 (linux stub)/' ios/PrivateListen/PrivateListen/$$f.swift > "$$tmp/$$f.swift"; \
+			done && \
+			"$$SWIFTC" -parse-as-library -o "$$tmp/checks" "$$tmp"/*.swift \
+				scripts/guide_index_banner_linux_stubs.swift \
+				ios/PrivateListen/PrivateListenTests/GuideIndexBannerChecks.swift || exit 1; \
+		fi && \
+		"$$tmp/checks" fixtures/guide-index-banner; rc=$$?; rm -rf "$$tmp"; exit $$rc; \
+	fi
+	@$(PYTHON) -m unittest tests.test_guide_index_banner_wiring
 
 # 点段跳听：实际本地音频绑定 + PL-D* + seek/播放完成边界；AVFoundation 验证需要 macOS。
 test-point-listen:
