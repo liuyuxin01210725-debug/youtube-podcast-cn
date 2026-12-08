@@ -732,3 +732,36 @@ def test_c35_backfill_keeps_chinese_point_listen_when_incoming_all_english(tmp_p
     staged = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
     assert staged['packet_id'] == incoming_pid['packet_id']
     assert [row.get('viewpoint_text') for row in staged['viewpoints']] == zh_texts
+
+
+def test_c37_backfill_rebinds_point_listen_when_extract_packet_id_changes_without_pl(tmp_path, monkeypatch):
+    """第三十七关：补绑换导读编号且不带点段 → 保留点段并改绑到新 extract id，不剥掉。"""
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, _published = _c25_published_library_with_rich_pl(tmp_path)
+    before_dir = _c22_current(library, ep_id)
+    pl_before = json.loads((before_dir / 'point-listen.json').read_text(encoding='utf-8'))
+    zh_texts = [row.get('viewpoint_text') for row in pl_before['viewpoints']]
+    old_pid = pl_before['packet_id']
+    assert any('\u4e00' <= ch <= '\u9fff' for text in zh_texts for ch in text)
+
+    targets = {}
+    new_pids = {}
+    for name in ('extract.json', 'extract.live.json'):
+        if (before_dir / name).is_file():
+            pkt = json.loads((before_dir / name).read_text(encoding='utf-8'))
+            pkt['packet_id'] = pkt['packet_id'] + '-new'
+            new_pids[name] = pkt['packet_id']
+            targets[name] = (json.dumps(pkt, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    assert 'point-listen.json' not in targets
+
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: targets},
+    )
+    cur = _c22_current(library, ep_id)
+    assert (cur / 'point-listen.json').is_file()
+    staged = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
+    assert staged['packet_id'] != old_pid
+    assert staged['packet_id'] in set(new_pids.values())
+    assert [row.get('viewpoint_text') for row in staged['viewpoints']] == zh_texts

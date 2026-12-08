@@ -1232,7 +1232,7 @@ def test_c33_helper_chinese_to_all_english_is_loss():
     assert transcript_loses_published_chinese(zh, en) is True
     assert transcript_loses_published_chinese(zh, zh) is False
     assert transcript_loses_published_chinese(en, zh) is False
-    # 部分句变英文：任务仍有中文行 → 本关不拦（留给产品口径）
+    # 一行中文 + 多一行英文：中文行数未下降 → 不拦；中文行数下降见第三十八关
     assert transcript_loses_published_chinese(zh, mixed) is False
     assert transcript_loses_published_chinese(None, en) is False
 
@@ -1486,3 +1486,92 @@ def test_c35_helper_point_listen_chinese_loss_rules():
     assert restored['packet_id'] == 'p2'
     assert [r['viewpoint_text'] for r in restored['viewpoints']] == ['中文点段文案一足够长', '中文点段文案二足够长']
     assert restore_published_point_listen_chinese(dump(mixed), dump(zh)) is None
+
+
+# ---------------------------------------------------------------------------
+# 第三十七关：同音频再发布换导读编号且任务不带点段 → 保留库里点段并改绑，不失败、不剥掉。
+# ---------------------------------------------------------------------------
+
+
+def test_c37_revision_republish_rebinds_point_listen_when_extract_pid_changes_job_no_pl(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    zh_texts = [row.get('viewpoint_text') for row in pl['viewpoints']]
+    old_pid = pl['packet_id']
+    for name in ('extract.json', 'extract.live.json'):
+        pkt = json.loads((first_dir / name).read_text(encoding='utf-8'))
+        pkt['packet_id'] = pkt['packet_id'] + '-new'
+        _write_json(job / name, pkt)
+    (job / 'point-listen.json').unlink(missing_ok=True)
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    staged = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
+    assert staged['packet_id'] != old_pid
+    assert staged['packet_id'].endswith('-new')
+    assert [row.get('viewpoint_text') for row in staged['viewpoints']] == zh_texts
+
+
+def test_c37_helper_rebind_point_listen_to_ready_deep():
+    from studio_sidecars import normalize_transcript_hash, rebind_point_listen_to_ready_deep
+    th = normalize_transcript_hash('a' * 64)
+    other = normalize_transcript_hash('b' * 64)
+    index = {'packet_id': 'old-pid', 'transcript_hash': th, 'viewpoints': [{'id': '1', 'viewpoint_text': '中文'}]}
+    ready = [{'packet_id': 'new-pid', 'status': 'ready', 'mode': 'deep', 'transcript_hash': th}]
+    out = rebind_point_listen_to_ready_deep(index, ready_deep_packets=ready, staged_transcript_hash=th)
+    assert out is not None
+    assert out['packet_id'] == 'new-pid'
+    assert out['viewpoints'][0]['viewpoint_text'] == '中文'
+    # already aligned
+    assert rebind_point_listen_to_ready_deep(
+        {**index, 'packet_id': 'new-pid'}, ready_deep_packets=ready, staged_transcript_hash=th,
+    ) is None
+    # hash mismatch
+    assert rebind_point_listen_to_ready_deep(
+        index, ready_deep_packets=ready, staged_transcript_hash=other,
+    ) is None
+
+
+# ---------------------------------------------------------------------------
+# 第三十八关：同音频再发布时，含中文显示行数量下降且纯英文行上升 → 保留库里译稿。
+# ---------------------------------------------------------------------------
+
+
+def test_c38_helper_partial_english_line_count_drop_is_loss():
+    from studio_sidecars import transcript_loses_published_chinese
+    zh2 = validate_transcript_zh(json.dumps({'segments': [
+        {'id': 'a', 'zh': '第一段中文译稿'}, {'id': 'b', 'zh': '第二段中文译稿'},
+    ]}).encode())
+    # 一行变英文：中文行下降且纯英文行上升 → 拦
+    partial = validate_transcript_zh(json.dumps({'segments': [
+        {'id': 'a', 'zh': '第一段中文译稿'}, {'id': 'b', 'zh': 'English only line'},
+    ]}).encode())
+    assert transcript_loses_published_chinese(zh2, partial) is True
+    # 合句精简：中文行变少但没有新增纯英文行 → 不拦
+    merged = validate_transcript_zh(json.dumps({'segments': [
+        {'id': 'a', 'zh': '第一段中文译稿和第二段合在一起'},
+    ]}).encode())
+    assert transcript_loses_published_chinese(zh2, merged) is False
+    # 整份英文：仍拦（三十三）
+    en = validate_transcript_zh(json.dumps({'segments': [
+        {'id': 'a', 'zh': 'English only'}, {'id': 'b', 'zh': 'More English'},
+    ]}).encode())
+    assert transcript_loses_published_chinese(zh2, en) is True
+
+
+def test_c38_revision_republish_keeps_chinese_when_some_lines_turn_english(tmp_path):
+    library, job, first_dir, _pl = _published_revision_with_rich_point_listen(tmp_path)
+    tr_bytes = (first_dir / 'transcript_zh.json').read_bytes()
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    # 把一半显示行换成英文（含中文行数下降 + 纯英文行上升）
+    def _half_en(i, z):
+        return z if i % 2 == 0 else 'English replacement line that has no chinese'
+    _rewrite_job_transcript_zh(job, _half_en)
+    for name in ('extract.json', 'extract.live.json'):
+        _write_json(job / name, json.loads((first_dir / name).read_text(encoding='utf-8')))
+
+    publisher.publish_job(job, library)
+
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'transcript_zh.json').read_bytes() == tr_bytes
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
