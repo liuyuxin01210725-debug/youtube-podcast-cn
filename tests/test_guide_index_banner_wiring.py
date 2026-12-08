@@ -1026,3 +1026,45 @@ class CaptionsEmptyPlayableClaimGateSeventySecond(unittest.TestCase):
         )
         model = self.PLAYER_MODEL.read_text(encoding="utf-8")
         self.assertIn("errorText = unavailable.rawValue", model)
+
+
+class ListenNoteLibraryHitOpenViewWordsSeventyFourth(unittest.TestCase):
+    """第七十四关（软口径）：听后感「库内关联」卡副标题「点开即播 · 库内已有」→「点开查看 · 库内已有」。
+    点卡走资料库 navigationDestination(for: Episode.self) → PlayerView.openEpisode()，
+    autoplay: !library.isFinished(episode) && !isPassiveOpen；已听完 / 试听稿（isPassiveOpen 含 pendingTranscript）/
+    不可用 / 音频未落地时点开不自动播，「即播」承诺过满（post72 Neon D 可选下一轴 1；t134u 按合理默认开刀）。
+    只换字，不引入按目标集状态分别显示的新判断；卡片跳转、日志、无障碍标签不变。"""
+
+    NOTE_SECTION = APP / "ListenNoteSection.swift"
+    PLAYER_VIEW = APP / "PlayerView.swift"
+
+    NEW = 'Text("点开查看 · 库内已有")'
+    OLD = "点开即播"
+
+    def _card(self) -> str:
+        src = self.NOTE_SECTION.read_text(encoding="utf-8")
+        start = src.index("    private var libraryRelateCard: some View {")
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_new_wording(self) -> None:
+        src = self.NOTE_SECTION.read_text(encoding="utf-8")
+        self.assertEqual(src.count(self.NEW), 1)
+        self.assertNotIn(self.OLD, src)
+
+    def test_card_caption_does_not_promise_autoplay(self) -> None:
+        card = self._card()
+        self.assertIn(self.NEW, card)
+        self.assertNotIn("即播", card)
+        self.assertNotIn("自动播放", card)
+
+    def test_card_navigation_unchanged(self) -> None:
+        card = self._card()
+        self.assertIn("NavigationLink(value: ep) {", card)
+        self.assertIn('.accessibilityLabel("库内关联 \\(ep.title)")', card)
+        self.assertIn('"listen_note_library_hit_open"', card)
+
+    def test_target_open_does_not_always_autoplay(self) -> None:
+        # 过满前提：打开播放页时 autoplay 取决于已听完 / 被动打开（试听稿），不是恒为 true。
+        player = self.PLAYER_VIEW.read_text(encoding="utf-8")
+        self.assertIn("autoplay: !library.isFinished(episode) && !isPassiveOpen", player)
+        self.assertIn("private var isPassiveOpen: Bool { opensPaused || episode.pendingTranscript != nil }", player)
