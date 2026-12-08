@@ -280,7 +280,7 @@ struct EpisodePlayerChromeView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(WarmPaperColor.inkSecondary)
                         .multilineTextAlignment(.center)
-                    Button("重新检查", action: onRetry)
+                    Button("重新读取", action: onRetry)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(WarmPaperColor.accentPrimary)
                 }

@@ -503,3 +503,21 @@ class GuidePendingEmptyPlainWordsFiftyNinth(unittest.TestCase):
                 if self.OLD in line or "成片导读" in line:
                     hits.append(str(p.relative_to(REPO_ROOT)))
         self.assertEqual(hits, [], f"旧空态句 / 「成片导读」仍在: {hits}")
+
+
+class PlayerErrorRetryPlainWordsSixtieth(unittest.TestCase):
+    """第六十关：播放器错误区重试按钮「重新检查」→「重新读取」，与第五十六关字幕页待核稿区、听中/听后感区重试按钮同词。"""
+
+    def test_button_uses_reread(self) -> None:
+        src = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
+        self.assertIn('Button("重新读取", action: onRetry)', src)
+        self.assertNotIn('Button("重新检查"', src)
+
+    def test_button_action_unchanged(self) -> None:
+        src = (APP / "PlayerView.swift").read_text(encoding="utf-8")
+        self.assertRegex(src, r"onRetry: \{\s*library\.reload\(\)\s*openEpisode\(force: true\)\s*\}")
+
+    def test_other_reread_buttons_unchanged(self) -> None:
+        for name in ("PendingTranscriptSection.swift", "ListenNoteSection.swift", "ListenAlongSection.swift"):
+            src = (APP / name).read_text(encoding="utf-8")
+            self.assertIn('Button("重新读取")', src, name)
