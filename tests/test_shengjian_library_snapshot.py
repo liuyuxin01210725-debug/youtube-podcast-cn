@@ -470,3 +470,125 @@ class RestoreSidecarPlaceholderGateTests(unittest.TestCase):
             )
             restore(snap, library=library, documents=documents)
             self.assertFalse((documents / 'listen_along_notes.json').exists())
+
+
+class RestoreEmptySidecarGateTests(unittest.TestCase):
+    """Class 20: snapshot restore must not replace non-empty live sidecars with empty files."""
+
+    def _v2_catalog(self, ids, generation=75):
+        return {
+            'schema': 'private-listen.library.v2',
+            'generation': generation,
+            'updated_at': '2026-12-01T00:00:00+00:00',
+            'episodes': [
+                {'id': eid, 'title': eid, 'created_at': '2026-01-01T00:00:00Z', 'pending': {'state': 'ready'}}
+                for eid in ids
+            ],
+        }
+
+    def _write_catalog(self, library, ids, generation=75):
+        payload = (json.dumps(self._v2_catalog(ids, generation), ensure_ascii=False) + '\n').encode('utf-8')
+        (library / 'library.json').write_bytes(payload)
+        return payload
+
+    def test_restore_refuses_empty_transcript_over_live_nonempty(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            catalog_bytes = self._write_catalog(library, ['a', 'b'], 75)
+            live_tr = library / 'episodes' / 'a' / 'transcript_zh.json'
+            live_tr.write_text(
+                '{"timeline":"output.mp3.seconds","segments":[{"id":"s1","zh":"第一段中文译稿内容足够长","t_start":0,"t_end":1}]}',
+                encoding='utf-8',
+            )
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='with-transcript')
+            for path in (snap / 'roots').rglob('transcript_zh.json'):
+                path.write_bytes(b'')
+            live_before = live_tr.read_bytes()
+            with self.assertRaises(SnapshotError) as ctx:
+                restore(snap, library=library)
+            self.assertIn('空文件', str(ctx.exception))
+            self.assertEqual(live_tr.read_bytes(), live_before)
+            self.assertEqual((library / 'library.json').read_bytes(), catalog_bytes)
+
+    def test_restore_refuses_empty_point_listen_over_live_nonempty(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            self._write_catalog(library, ['a'], 75)
+            live_pl = library / 'episodes' / 'a' / 'point-listen.json'
+            live_pl.write_text('{"schema_version":1,"viewpoints":[{"id":"v1"}]}', encoding='utf-8')
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='with-pl')
+            for path in (snap / 'roots').rglob('point-listen.json'):
+                path.write_bytes(b'')
+            live_before = live_pl.read_bytes()
+            with self.assertRaises(SnapshotError) as ctx:
+                restore(snap, library=library)
+            self.assertIn('空文件', str(ctx.exception))
+            self.assertEqual(live_pl.read_bytes(), live_before)
+
+    def test_restore_refuses_empty_extract_over_live_nonempty(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            self._write_catalog(library, ['a'], 75)
+            live_ex = library / 'episodes' / 'a' / 'extract.json'
+            live_ex.write_text('{"status":"ready","mode":"deep","summary":"导读"}', encoding='utf-8')
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='with-extract')
+            for path in (snap / 'roots').rglob('extract.json'):
+                path.write_bytes(b'')
+            live_before = live_ex.read_bytes()
+            with self.assertRaises(SnapshotError) as ctx:
+                restore(snap, library=library)
+            self.assertIn('空文件', str(ctx.exception))
+            self.assertEqual(live_ex.read_bytes(), live_before)
+
+    def test_publish_rollback_also_refuses_empty_sidecar(self):
+        import studio_publish_icloud as publisher
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'old-ep').mkdir(parents=True)
+            (library / 'episodes' / 'old-ep' / 'output.mp3').write_bytes(b'OLD-AUDIO')
+            self._write_catalog(library, ['old-ep'], 75)
+            live_tr = library / 'episodes' / 'old-ep' / 'transcript_zh.json'
+            live_pl = library / 'episodes' / 'old-ep' / 'point-listen.json'
+            live_tr.write_text('{"timeline":"output.mp3.seconds","text":"成片轴"}', encoding='utf-8')
+            live_pl.write_text('{"segments":[1]}', encoding='utf-8')
+            snap = publisher._snapshot_library_or_refuse(library)
+            for name in ('transcript_zh.json', 'point-listen.json'):
+                for path in Path(snap).rglob(name):
+                    if 'roots' in path.parts:
+                        path.write_bytes(b'')
+            tr_before = live_tr.read_bytes()
+            pl_before = live_pl.read_bytes()
+            with self.assertRaises(SnapshotError) as ctx:
+                publisher._restore_library_snapshot(snap, library)
+            self.assertIn('空文件', str(ctx.exception))
+            self.assertEqual(live_tr.read_bytes(), tr_before)
+            self.assertEqual(live_pl.read_bytes(), pl_before)
+            self.assertEqual((library / 'episodes' / 'old-ep' / 'output.mp3').read_bytes(), b'OLD-AUDIO')
+
+    def test_restore_allows_nonempty_to_nonempty_time_travel(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            library = root / 'library'
+            (library / 'episodes' / 'a').mkdir(parents=True)
+            self._write_catalog(library, ['a'], 75)
+            old_tr = b'{"timeline":"output.mp3.seconds","rev":"old"}'
+            (library / 'episodes' / 'a' / 'transcript_zh.json').write_bytes(old_tr)
+            snap = root / 'snap'
+            snapshot(snap, library=library, label='older-nonempty')
+            (library / 'episodes' / 'a' / 'transcript_zh.json').write_text(
+                '{"timeline":"output.mp3.seconds","rev":"newer-longer"}', encoding='utf-8'
+            )
+            report = restore(snap, library=library)
+            self.assertTrue(report.get('ok'))
+            self.assertEqual((library / 'episodes' / 'a' / 'transcript_zh.json').read_bytes(), old_tr)
