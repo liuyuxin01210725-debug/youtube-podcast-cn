@@ -267,20 +267,21 @@ def test_guard_refuses_shrink_from_many_to_one(tmp_path):
     assert len(json.loads(listing.read_bytes())['episodes']) == 5
 
 
-def test_rebuild_refuses_shrink_when_episodes_partially_synced(tmp_path):
+def test_rebuild_preserves_catalog_when_episodes_partially_synced(tmp_path):
     library = tmp_path / 'lib'
     ids = [f'ep-0{i}' for i in range(1, 6)]
     before = _seed_library(library, ids)
     listing = library / 'library.json'
     # Remove 4 episode directories to simulate partial iCloud sync.
     for ident in ids[1:]:
-        for p in (library / 'episodes' / ident).iterdir():
-            p.unlink()
+        for path in (library / 'episodes' / ident).iterdir():
+            path.unlink()
         (library / 'episodes' / ident).rmdir()
 
-    with pytest.raises(publisher.PublishError, match='集数.*少于'):
-        publisher.rebuild_library(library)
-    assert listing.read_bytes() == before
+    # Merge-preserve: incomplete episodes/ must not shrink or flatten the catalog.
+    payload = publisher.rebuild_library(library)
+    assert len(payload['episodes']) == 5
+    assert {row['id'] for row in payload['episodes']} == set(ids)
     assert len(json.loads(listing.read_bytes())['episodes']) == 5
 
 
