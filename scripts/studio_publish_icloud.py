@@ -59,6 +59,7 @@ from studio_sidecars import (
     validate_point_listen,
     validate_transcript_zh,
     transcript_loses_published_chinese,
+    transcript_drops_published_lines,
     restore_published_summary_line,
     restore_published_point_listen_chinese,
     restore_published_extract_body_chinese,
@@ -1546,7 +1547,12 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
             except (SidecarError, OSError, OverflowError):
                 prior_tr_summary = None
                 prior_tr_raw = None
-            if prior_tr_raw is not None and transcript_loses_published_chinese(prior_tr_summary, tr_summary):
+            if prior_tr_raw is not None and (
+                transcript_loses_published_chinese(prior_tr_summary, tr_summary)
+                # 第四十一关：任务译稿显示行全部来自库里已有显示行，却少了库里某条显示行
+                # （整句被删 / 被复制句顶替）→ 保留库里译稿字节，点段也不再因此被剥。
+                or transcript_drops_published_lines(prior_tr_summary, tr_summary)
+            ):
                 staged_transcript.unlink(missing_ok=True)
                 original_pending.write_bytes(staged_transcript, prior_tr_raw)
                 tr_summary = prior_tr_summary

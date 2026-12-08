@@ -1531,6 +1531,51 @@ def transcript_loses_published_chinese(
     return incoming_cjk < published_cjk and incoming_non > published_non
 
 
+def _displayed_transcript_texts(transcript_summary: dict | None) -> list[str] | None:
+    """Displayed transcript lines (zh, else text) the App lists, stripped; blank lines skipped.
+
+    Uses validate_transcript_zh(...)['lines'] so it mirrors PlayerReading.Transcript.
+    """
+    if not isinstance(transcript_summary, dict):
+        return None
+    lines = transcript_summary.get('lines')
+    if not isinstance(lines, list):
+        return None
+    texts: list[str] = []
+    for line in lines:
+        text = line.get('display_text') if isinstance(line, dict) else None
+        if isinstance(text, str) and text.strip():
+            texts.append(text.strip())
+    return texts
+
+
+def transcript_drops_published_lines(
+    published_summary: dict | None,
+    incoming_summary: dict | None,
+) -> bool:
+    """True when a same-audio republish / backfill would delete published transcript lines.
+
+    第四十一关：同音频再发布 / 补绑带来的译稿，其显示行全部是库里已有的显示行（没有带来
+    任何新句子：不是重译、不是合句、不是改写），但库里至少有一条显示行在带来的译稿里
+    不再出现（整句被删，或被另一句的复制顶替）→ 保留库里那份译稿字节。
+    保留后其后的导读 preserve / 点段保留按库里译稿哈希判断，点段不再因这次删句被剥。
+
+    不拦：带来任何库里没有的显示行（新译文 / 合句 / 改写 / 标点变动）；显示行完全相同
+    （含只改 en 原文）；任务显示行为空；库里显示行不含中文。任一侧无法读取 → False。
+    """
+    published = _displayed_transcript_texts(published_summary)
+    incoming = _displayed_transcript_texts(incoming_summary)
+    if not published or not incoming:
+        return False
+    if not any(_text_has_chinese(text) for text in published):
+        return False
+    published_set = set(published)
+    if any(text not in published_set for text in incoming):
+        return False
+    incoming_set = set(incoming)
+    return any(text not in incoming_set for text in published)
+
+
 def extract_summary_line_text(packet: dict | None) -> str:
     """Trimmed summary_line of an extract packet ('' when missing / not a string)."""
     if not isinstance(packet, dict):
