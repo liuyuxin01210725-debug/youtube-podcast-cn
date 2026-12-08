@@ -14,6 +14,11 @@ enum EpisodeContentKind: Equatable {
     case unavailableRevision
 }
 
+/// 第五十五关：「本集信息」弹窗（PlayerView）与资料库行待核稿徽章（LibraryView）的内容状态字改人话。
+/// 版本 / 音频不可用两支的主标签与徽章直接取第五十三关共用枚举 `Episode.UnavailableReason` 的展示字
+/// （「本集版本暂时无法确认」/「本集音频暂不可用」），与资料库行 meta、播放器错误区同句。
+/// 旧字：「待核听样（校验失败）」/「待核听样·校验失败」、「版本待核」/「版本校验未通过 · 暂不可播」、「音轨不可用」/「暂无可用音频」。
+/// 只换字：分支顺序、kind 与 humanReview 判定不变。
 struct EpisodeContentStatus: Equatable {
     let kind: EpisodeContentKind
     let humanReview: HumanReviewState
@@ -34,20 +39,20 @@ struct EpisodeContentStatus: Equatable {
             return EpisodeContentStatus(
                 kind: .pendingSampleInvalid,
                 humanReview: review,
-                primaryLabel: "待核听样（校验失败）",
+                primaryLabel: "待核听样暂时无法读取",
                 reviewLabel: reviewText,
-                detailLabel: "自动识别 · 校验失败 · \(reviewText)",
-                listBadgeLabel: "待核听样·校验失败"
+                detailLabel: "自动识别 · \(reviewText)",
+                listBadgeLabel: "待核听样暂时无法读取"
             )
         }
         if episode.unavailableReason == .revision {
             return EpisodeContentStatus(
                 kind: .unavailableRevision,
                 humanReview: review,
-                primaryLabel: "版本待核",
+                primaryLabel: Episode.UnavailableReason.revision.rawValue,
                 reviewLabel: reviewText,
-                detailLabel: "版本校验未通过 · 暂不可播 · \(reviewText)",
-                listBadgeLabel: "版本待核"
+                detailLabel: "暂不可播 · \(reviewText)",
+                listBadgeLabel: Episode.UnavailableReason.revision.rawValue
             )
         }
         if episode.downloading {
@@ -64,10 +69,10 @@ struct EpisodeContentStatus: Equatable {
             return EpisodeContentStatus(
                 kind: .unavailableAudio,
                 humanReview: review,
-                primaryLabel: "音轨不可用",
+                primaryLabel: Episode.UnavailableReason.audio.rawValue,
                 reviewLabel: reviewText,
-                detailLabel: "暂无可用音频 · \(reviewText)",
-                listBadgeLabel: "音轨不可用"
+                detailLabel: reviewText,
+                listBadgeLabel: Episode.UnavailableReason.audio.rawValue
             )
         }
         if episode.pendingTranscript != nil {

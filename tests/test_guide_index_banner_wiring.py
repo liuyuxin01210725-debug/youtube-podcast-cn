@@ -324,3 +324,67 @@ class GuideLaterFailBannerPlainWordsFiftyFourth(unittest.TestCase):
                     if f'"{LATER_FAIL_OLD}"' in line:
                         hits.append(str(p.relative_to(REPO_ROOT)))
         self.assertEqual(hits, [], f"旧「跳转已停用」句仍是字面量: {hits}")
+
+
+CONTENT_STATUS = APP / "EpisodeContentStatus.swift"
+CONTENT_STATUS_OLD = [
+    "待核听样（校验失败）", "待核听样·校验失败",
+    "版本待核", "版本校验未通过 · 暂不可播",
+    "音轨不可用", "暂无可用音频",
+]
+
+
+def content_status_branch(src: str, cond: str) -> str:
+    start = src.index(cond)
+    end = src.index("\n        }\n", start)
+    return src[start:end]
+
+
+class ContentStatusPlainWordsFiftyFifth(unittest.TestCase):
+    """第五十五关：内容状态标签（本集信息弹窗 / 资料库行待核稿徽章）改人话，与第五十三关共用枚举同句。"""
+
+    def test_pending_invalid_branch(self) -> None:
+        b = content_status_branch(CONTENT_STATUS.read_text(encoding="utf-8"), "if episode.pendingTranscript == .invalid {")
+        self.assertIn('primaryLabel: "待核听样暂时无法读取"', b)
+        self.assertIn('listBadgeLabel: "待核听样暂时无法读取"', b)
+        self.assertNotIn("校验失败", b)
+
+    def test_revision_branch_uses_shared_enum(self) -> None:
+        b = content_status_branch(CONTENT_STATUS.read_text(encoding="utf-8"), "if episode.unavailableReason == .revision {")
+        self.assertIn("primaryLabel: Episode.UnavailableReason.revision.rawValue", b)
+        self.assertIn("listBadgeLabel: Episode.UnavailableReason.revision.rawValue", b)
+        self.assertNotIn("校验未通过", b)
+
+    def test_audio_branch_uses_shared_enum(self) -> None:
+        b = content_status_branch(CONTENT_STATUS.read_text(encoding="utf-8"), "if episode.unavailableReason == .audio || !episode.isPlayableNow {")
+        self.assertIn("primaryLabel: Episode.UnavailableReason.audio.rawValue", b)
+        self.assertIn("listBadgeLabel: Episode.UnavailableReason.audio.rawValue", b)
+
+    def test_branch_order_unchanged(self) -> None:
+        src = CONTENT_STATUS.read_text(encoding="utf-8")
+        order = [src.index(c) for c in (
+            "if episode.pendingTranscript == .invalid {",
+            "if episode.unavailableReason == .revision {",
+            "if episode.downloading {",
+            "if episode.unavailableReason == .audio || !episode.isPlayableNow {",
+            "if episode.pendingTranscript != nil {",
+        )]
+        self.assertEqual(order, sorted(order))
+
+    def test_display_sites_unchanged(self) -> None:
+        player = (APP / "PlayerView.swift").read_text(encoding="utf-8")
+        self.assertIn('Text("\\(episode.dateLabel) · \\(status.primaryLabel) · \\(status.detailLabel)")', player)
+        lib = (APP / "LibraryView.swift").read_text(encoding="utf-8")
+        self.assertIn("segments.append(statusLabel)", lib)
+
+    def test_old_content_status_wording_gone(self) -> None:
+        hits = []
+        for root in (APP, UI_TESTS):
+            for p in root.rglob("*.swift"):
+                for line in p.read_text(encoding="utf-8").splitlines():
+                    if line.lstrip().startswith("//"):
+                        continue
+                    for w in CONTENT_STATUS_OLD:
+                        if f'"{w}' in line:
+                            hits.append((str(p.relative_to(REPO_ROOT)), w))
+        self.assertEqual(hits, [], f"旧内容状态字仍是字面量: {hits}")
