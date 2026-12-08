@@ -1000,3 +1000,109 @@ def test_c44_backfill_keeps_transcript_when_incoming_undecodable_by_app(tmp_path
     )
     cur = _c22_current(library, ep_id)
     assert (cur / 'transcript_zh.json').read_bytes() == tr_before
+
+
+# ---------------------------------------------------------------------------
+# 第四十五关：补绑后 stage 上的 point-listen（库里原有，或库里无点段时本轮补绑带来）含中文但
+# App 严格 Codable 读不出，同时补绑带来整份纯英文的 extract 正文 → 第四十关不得把这份读不出的
+# 点段当作「中文点段主路径」；恢复库里中文导读正文。补绑仍成功。
+# ---------------------------------------------------------------------------
+
+
+def _c45_bf_rewrite_library_point_listen(library: Path, ep_id: str, mutate) -> Path:
+    import shutil
+    import tempfile
+
+    cur = _c22_current(library, ep_id)
+    listing = library / 'library.json'
+    data = json.loads(listing.read_text(encoding='utf-8'))
+    row = next(r for r in data['episodes'] if r.get('id') == ep_id)
+    old_rev = row['media_revision']
+    with tempfile.TemporaryDirectory(prefix='.c45-badpl-', dir=library) as tmp:
+        stage = Path(tmp)
+        for entry in cur.iterdir():
+            if entry.name == 'point-listen.json':
+                pl = json.loads(entry.read_text(encoding='utf-8'))
+                mutate(pl)
+                (stage / entry.name).write_text(json.dumps(pl, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+            else:
+                shutil.copy2(entry, stage / entry.name)
+        files = {entry.name: original_pending.file_digest(entry) for entry in sorted(stage.iterdir())}
+        new_sha = original_pending.digest(original_pending.json_bytes(files))
+        final = library / 'objects' / new_sha
+        if final.exists():
+            raise AssertionError(f'unexpected existing object {new_sha}')
+        stage.rename(final)
+        stage.mkdir()
+    row['media_revision'] = {
+        **old_rev,
+        'sha256': new_sha,
+        'path': f'objects/{new_sha}',
+        'previous_path': old_rev.get('path') or '',
+        'files': files,
+    }
+    _write_json(listing, data)
+    return final
+
+
+def _c45_bf_ii_str_false(pl: dict) -> None:
+    pl['viewpoints'][-1]['index_include'] = 'false'
+
+
+def _c45_bf_english_extracts(published: dict[str, bytes]) -> dict[str, bytes]:
+    targets = {}
+    for name in ('extract.json', 'extract.live.json'):
+        pkt = json.loads(published[name])
+        for claim in pkt.get('claims') or []:
+            claim['text'] = 'English claim text about the topic that is long enough to be comparable'
+        for method in pkt.get('methods') or []:
+            method['title'] = 'English method title long enough to compare'
+            method['steps'] = ['English step content that is long enough to compare here']
+        for question in pkt.get('open_questions') or []:
+            question['text'] = 'English open question text long enough to compare'
+        targets[name] = (json.dumps(pkt, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    return targets
+
+
+@pytest.mark.parametrize('library_pl', ['absent', 'undecodable'])
+def test_c45_backfill_restores_chinese_extract_when_stage_point_listen_undecodable(tmp_path, monkeypatch, library_pl):
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c25_published_library_with_rich_pl(tmp_path)
+    rich_pl = published['point-listen.json']
+    if library_pl == 'absent':
+        _c39_remove_library_point_listen(library, ep_id)
+    else:
+        _c45_bf_rewrite_library_point_listen(library, ep_id, _c45_bf_ii_str_false)
+    zh_claim = json.loads(published['extract.json'])['claims'][0]['text']
+    zh_method = json.loads(published['extract.json'])['methods'][0]['title']
+
+    targets = _c45_bf_english_extracts(published)
+    bad_pl = json.loads(rich_pl)
+    _c45_bf_ii_str_false(bad_pl)
+    targets['point-listen.json'] = (json.dumps(bad_pl, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: targets},
+    )
+    cur = _c22_current(library, ep_id)
+    after = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert after['claims'][0]['text'] == zh_claim
+    assert after['methods'][0]['title'] == zh_method
+
+
+def test_c45_backfill_restores_chinese_extract_when_library_point_listen_undecodable_and_none_incoming(tmp_path, monkeypatch):
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c25_published_library_with_rich_pl(tmp_path)
+    _c45_bf_rewrite_library_point_listen(library, ep_id, _c45_bf_ii_str_false)
+    zh_claim = json.loads(published['extract.json'])['claims'][0]['text']
+
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: _c45_bf_english_extracts(published)},
+    )
+    cur = _c22_current(library, ep_id)
+    after = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert after['claims'][0]['text'] == zh_claim
