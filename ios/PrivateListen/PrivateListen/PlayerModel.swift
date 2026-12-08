@@ -509,11 +509,11 @@ final class PlayerModel: ObservableObject {
                     self.playWhenReady = false
                     self.player.pause()
                     self.isPlaying = false
-                    self.errorText = "未能定位到这一段，请重新打开音频。"
+                    self.errorText = "未能定位到这一段，请点「重新读取」。"
                     self.updateNowPlaying()
                     return
                 }
-                if self.errorText == "未能定位到这一段，请重新打开音频。" {
+                if self.errorText == "未能定位到这一段，请点「重新读取」。" {
                     self.errorText = nil
                 }
                 self.reachedEnd = false

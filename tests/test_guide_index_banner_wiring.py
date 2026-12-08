@@ -583,4 +583,40 @@ class ResumePositionErrorPlainWordsSixtySecond(unittest.TestCase):
                     hits.append(str(p.relative_to(REPO_ROOT)))
         self.assertEqual(hits, [], f"旧句「请重新检查音频」仍在: {hits}")
         src = (APP / "PlayerModel.swift").read_text(encoding="utf-8")
-        self.assertIn('self.errorText = "未能定位到这一段，请重新打开音频。"', src)
+        self.assertIn('self.errorText = "未能定位到这一段，请点「重新读取」。"', src)
+
+class PointSeekErrorPlainWordsSixtyThird(unittest.TestCase):
+    """第六十三关：点段定位失败错误句「请重新打开音频」→「请点「重新读取」」，与同屏第六十关按钮「重新读取」、第六十二关恢复位置失败句同词。"""
+
+    NEW = '未能定位到这一段，请点「重新读取」。'
+    OLD = '请重新打开音频'
+    ASSIGN = 'self.errorText = "未能定位到这一段，请点「重新读取」。"'
+
+    def test_error_sentence_points_to_reread_button(self) -> None:
+        src = (APP / "PlayerModel.swift").read_text(encoding="utf-8")
+        self.assertEqual(src.count(self.ASSIGN), 1)
+        self.assertEqual(src.count(self.NEW), 2)  # 报错赋值 + 成功后清错比对
+        chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
+        block = chrome[chrome.index("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {"):]
+        self.assertIn('Button("重新读取", action: onRetry)', block[:400])
+
+    def test_seek_fail_logic_unchanged(self) -> None:
+        src = (APP / "PlayerModel.swift").read_text(encoding="utf-8")
+        i = src.index(self.ASSIGN)
+        block = src[i - 450:i + 280]
+        self.assertIn("self.playWhenReady = false", block)
+        self.assertIn("self.player.pause()", block)
+        self.assertIn("self.isPlaying = false", block)
+        self.assertIn("self.updateNowPlaying()", block)
+        self.assertIn(f'if self.errorText == "{self.NEW}"', block)
+        self.assertIn("self.errorText = nil", block)
+
+    def test_old_wording_gone(self) -> None:
+        hits = []
+        for p in (REPO_ROOT / "ios").rglob("*.swift"):
+            for line in p.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("//"):
+                    continue
+                if self.OLD in line:
+                    hits.append(str(p.relative_to(REPO_ROOT)))
+        self.assertEqual(hits, [], f"旧句「请重新打开音频」仍在: {hits}")
