@@ -926,3 +926,49 @@ class LibraryUnreadableMissingPickerPlainWordsSeventieth(unittest.TestCase):
         view = self.LIBRARY_VIEW.read_text(encoding="utf-8")
         self.assertIn("if let message = library.message, !message.isEmpty {", view)
         self.assertIn("Text(message)", view)
+
+
+class LibraryLocalCopyFooterGateSeventyFirst(unittest.TestCase):
+    """第七十一关：资料库底部页脚「当前浏览本机副本 · 新节目随下次同步更新」只在真的只读本机副本
+    （library.readingLocalCopyOnly = hasFolder && !hasCloudFolder）时显示（post69 Neon 裁定升项 2）。
+    暖纸改版 cee5210 删掉了旧的条件横幅（if library.readingLocalCopyOnly）与 iCloud 选择器，换成无条件页脚；
+    连着 iCloud 资料库时，节目行可显示「正在从 iCloud 下载」，与页脚「本机副本」同屏矛盾。
+    窄显示闸：页脚文字、列表数据、reload 逻辑不变。"""
+
+    STORE = REPO_ROOT / "ios/PrivateListen/PrivateListen/LibraryStore.swift"
+    LIBRARY_VIEW = REPO_ROOT / "ios/PrivateListen/PrivateListen/LibraryView.swift"
+    FOOTER = 'Text("当前浏览本机副本 · 新节目随下次同步更新")'
+
+    def _scroll_content(self) -> str:
+        view = self.LIBRARY_VIEW.read_text(encoding="utf-8")
+        start = view.index("    private var scrollContent: some View {")
+        return view[start:view.index("\n    }\n", start)]
+
+    def test_footer_text_unchanged(self) -> None:
+        view = self.LIBRARY_VIEW.read_text(encoding="utf-8")
+        self.assertEqual(view.count(self.FOOTER), 1)
+
+    def test_footer_gated_by_reading_local_copy_only(self) -> None:
+        body = self._scroll_content()
+        gated = re.search(
+            r"if library\.readingLocalCopyOnly \{\s*localCopyFooter\s*"
+            r"\.padding\(\.bottom, shouldShowFloatingMiniBar \? 84 : 28\)\s*"
+            r"\.modifier\(WarmPaperListRow\(\)\)\s*\}",
+            body,
+        )
+        self.assertIsNotNone(gated, "页脚应只在 library.readingLocalCopyOnly 时渲染")
+        # 列表里不再有闸外的无条件 localCopyFooter
+        self.assertEqual(body.count("localCopyFooter"), 1)
+
+    def test_reading_local_copy_only_definition_unchanged(self) -> None:
+        src = self.STORE.read_text(encoding="utf-8")
+        self.assertIn("var readingLocalCopyOnly: Bool { hasFolder && !hasCloudFolder }", src)
+        self.assertIn("hasCloudFolder = folderURL != nil", src)
+
+    def test_downloading_row_label_is_icloud_only(self) -> None:
+        # 矛盾前提：行「正在从 iCloud 下载」只在读 iCloud 文件夹（!localCopy）时出现，此时页脚被闸隐藏。
+        view = self.LIBRARY_VIEW.read_text(encoding="utf-8")
+        self.assertIn('segments: ["正在从 iCloud 下载"]', view)
+        src = self.STORE.read_text(encoding="utf-8")
+        self.assertIn("downloading: !localCopy,", src)
+        self.assertIn("localCopy: folderURL == nil,", src)

@@ -377,9 +377,13 @@ struct LibraryView: View {
                 )
             }
 
-            localCopyFooter
-                .padding(.bottom, shouldShowFloatingMiniBar ? 84 : 28)
-                .modifier(WarmPaperListRow())
+            // 第七十一关：只在真的只读本机副本时才说「当前浏览本机副本」，避免连着 iCloud 资料库时
+            // 与节目行「正在从 iCloud 下载」同屏矛盾。页脚文字不变。
+            if library.readingLocalCopyOnly {
+                localCopyFooter
+                    .padding(.bottom, shouldShowFloatingMiniBar ? 84 : 28)
+                    .modifier(WarmPaperListRow())
+            }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
