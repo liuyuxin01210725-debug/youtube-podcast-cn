@@ -557,10 +557,12 @@ struct PlayerView: View {
     }
 
     private func handleSearchHit(_ hit: EpisodeSearchHit) {
+        // 第八十五关：不可跳的「译稿」命中也滚到该句，避免点了无反应；可跳时仍先跳播。
         switch hit.kind {
         case .node(let node):
-            guard let reading, hit.canSeek, node.tStart != nil else { return }
-            jumpNode(node, in: reading, ignoreScrollLock: false)
+            if hit.canSeek, let reading, node.tStart != nil {
+                jumpNode(node, in: reading, ignoreScrollLock: false)
+            }
             dismissKeyboard()
             searchQuery = ""
             scrollToNodeID = node.id
@@ -1069,6 +1071,27 @@ private struct EpisodeCaptionsPane: View {
                         .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    // 第八十五关：可跳命中在不可播时禁用（跳播会空返）；「译稿」不可跳命中仍可点以滚到该句。
+                    .disabled(
+                        hit.canSeek
+                            && (
+                                episode.unavailableReason != nil
+                                    || !episode.isPlayableNow
+                                    || player.errorText != nil
+                                    || !player.isCurrent(episode)
+                            )
+                    )
+                    .opacity(
+                        (
+                            !hit.canSeek
+                                || (
+                                    episode.unavailableReason == nil
+                                        && episode.isPlayableNow
+                                        && player.errorText == nil
+                                        && player.isCurrent(episode)
+                                )
+                        ) ? 1 : 0.35
+                    )
                     .simultaneousGesture(
                         LongPressGesture(minimumDuration: 0.45).onEnded { _ in
                             switch hit.kind {
