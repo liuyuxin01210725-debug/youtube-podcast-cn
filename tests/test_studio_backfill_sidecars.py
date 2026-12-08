@@ -690,3 +690,45 @@ def test_c34_backfill_restores_dropped_or_english_summary_line(tmp_path, monkeyp
         for name in seed:
             assert json.loads((cur / name).read_text(encoding='utf-8'))['summary_line'] == summary, incoming_summary
         assert (cur / 'point-listen.json').read_bytes() == pl_before
+
+
+def test_c35_backfill_keeps_chinese_point_listen_when_incoming_all_english(tmp_path, monkeypatch):
+    """第三十五关：补绑 point-listen.json 可见点段整份纯英文 → 留住库里中文点段文案。"""
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, _published = _c25_published_library_with_rich_pl(tmp_path)
+    before_dir = _c22_current(library, ep_id)
+    pl_before = (before_dir / 'point-listen.json').read_bytes()
+    zh_texts = [row.get('viewpoint_text') for row in json.loads(pl_before)['viewpoints']]
+    assert any('\u4e00' <= ch <= '\u9fff' for text in zh_texts for ch in text)
+
+    incoming = json.loads(pl_before)
+    for row in incoming['viewpoints']:
+        row['viewpoint_text'] = 'English viewpoint text long enough to keep length comparable'
+    result = backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: {'point-listen.json': (json.dumps(incoming, ensure_ascii=False, indent=2) + '\n').encode('utf-8')}},
+    )
+    assert result['changed'] is False
+    cur = _c22_current(library, ep_id)
+    assert (cur / 'point-listen.json').read_bytes() == pl_before
+
+    # 换导读编号：绑定字段跟补绑，只把对应条目 viewpoint_text 换回库里中文。
+    targets = {}
+    for name in ('extract.json', 'extract.live.json'):
+        if (before_dir / name).is_file():
+            pkt = json.loads((before_dir / name).read_text(encoding='utf-8'))
+            pkt['packet_id'] = pkt['packet_id'] + '-new'
+            targets[name] = (json.dumps(pkt, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    incoming_pid = json.loads(json.dumps(incoming))
+    incoming_pid['packet_id'] = incoming_pid['packet_id'] + '-new'
+    targets['point-listen.json'] = (json.dumps(incoming_pid, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest((library / 'library.json').read_bytes()),
+        target_sidecars={ep_id: targets},
+    )
+    cur = _c22_current(library, ep_id)
+    staged = json.loads((cur / 'point-listen.json').read_text(encoding='utf-8'))
+    assert staged['packet_id'] == incoming_pid['packet_id']
+    assert [row.get('viewpoint_text') for row in staged['viewpoints']] == zh_texts
