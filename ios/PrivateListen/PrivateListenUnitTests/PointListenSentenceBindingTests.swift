@@ -26,7 +26,7 @@ final class PointListenSentenceBindingTests: XCTestCase {
         }
         XCTAssertNil(refusal(index.viewpoints[1]))
         XCTAssertNil(refusal(index.viewpoints[2]))
-        XCTAssertEqual(refusal(index.viewpoints[0]), "本条未绑定成片译稿句子")
+        XCTAssertEqual(refusal(index.viewpoints[0]), "本条暂不支持跳听")
         XCTAssertEqual(reading.nodes.map(\.id), ["B", "C"])
         XCTAssertEqual(reading.picks.map(\.id), ["B", "C"])
         let picks = ListenPicks.select(
@@ -136,14 +136,14 @@ final class PointListenSentenceBindingTests: XCTestCase {
             XCTAssertEqual(PointListening.refusal(
                 row: row, index: index, packet: packet, episodeID: fixture.episode.id,
                 audioHash: audio.sha256, duration: audio.duration, seekableLines: lines
-            ), vector.bound ? nil : "本条未绑定成片译稿句子", vector.id)
+            ), vector.bound ? nil : "本条暂不支持跳听", vector.id)
             if vector.id == "exact" {
                 row.tEnd = nil
                 index.viewpoints = [row]
                 XCTAssertEqual(PointListening.refusal(
                     row: row, index: index, packet: packet, episodeID: fixture.episode.id,
                     audioHash: audio.sha256, duration: audio.duration, seekableLines: lines
-                ), "本条未绑定成片译稿句子")
+                ), "本条暂不支持跳听")
             }
         }
     }
@@ -172,7 +172,7 @@ final class PointListenSentenceBindingTests: XCTestCase {
         try fixture.write(transcript, to: "transcript_zh.json")
         XCTAssertEqual(ExtractStore.transcriptBodyFingerprint(for: fixture.episode), reading.transcriptBodyHash)
         XCTAssertEqual(packet.status, .ready)
-        XCTAssertEqual(currentRefusal(row, index), "本条未绑定成片译稿句子")
+        XCTAssertEqual(currentRefusal(row, index), "本条暂不支持跳听")
         XCTAssertNil(currentRefusal(index.viewpoints[2], index))
         let moved = await PlayerReading.load(fixture.episode)
         XCTAssertEqual(moved.packet?.status, .ready)
@@ -235,7 +235,7 @@ final class PointListenSentenceBindingTests: XCTestCase {
             XCTAssertFalse(loaded.hasSeekableTranscript, name)
             XCTAssertTrue(loaded.nodes.isEmpty, name)
             XCTAssertTrue(loaded.picks.isEmpty, name)
-            XCTAssertEqual(currentRefusal(), "暂无可核对的成片译稿句轴", name)
+            XCTAssertEqual(currentRefusal(), "本集暂不支持跳听", name)
         }
         try fixture.write(original, to: "transcript_zh.json")
         XCTAssertNil(currentRefusal())

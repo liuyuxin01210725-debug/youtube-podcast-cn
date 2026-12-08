@@ -130,17 +130,17 @@ final class TranscriptBodyFingerprintTests: XCTestCase {
         XCTAssertEqual(PointListening.currentRefusal(
             row: node, index: reading.index, packet: packet, episode: episode,
             audio: audio, knownTranscriptHash: reading.transcriptBodyHash
-        ), "索引译稿版本已过期")
+        ), "本集暂不支持跳听")
         XCTAssertEqual(PointListening.refusal(
             row: node, index: reading.index, packet: packet, episodeID: episode.id,
             audioHash: audio.sha256, duration: audio.duration, seekableLines: [], currentTranscriptHash: changedHash
-        ), "索引译稿版本已过期")
+        ), "本集暂不支持跳听")
         var stalePacket = packet
         stalePacket.status = .stale
         XCTAssertEqual(PointListening.currentRefusal(
             row: node, index: reading.index, packet: stalePacket, episode: episode,
             audio: audio, knownTranscriptHash: reading.transcriptBodyHash
-        ), "提炼尚未就绪或已过期")
+        ), "本集暂不支持跳听")
     }
 
     @MainActor
