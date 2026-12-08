@@ -93,6 +93,11 @@ struct PointListenAudio {
 enum PointListening {
     static let indexFileName = "point-listen.json"
 
+    /// 第四十九关：无可读点段（index == nil：库里无 point-listen.json，或文件在但 App 严格解码读不出，
+    /// 导读页 verify() 都不会装入 index）时，导读页每条目前的小标签。
+    /// 与顶部提示 `GuideIndexBanner.noReadablePoints` 同口径，只取前半句，避免小标签过长。
+    static let noReadablePointsLabel = "尚无可用点段索引"
+
     /// Re-read the body and sentence axis at the transport boundary.
     static func currentRefusal(
         row: ListenViewpoint, index: PointListenIndex?, packet: ExtractionPacket,
@@ -143,7 +148,7 @@ enum PointListening {
     ) -> String? {
         guard packet.status == .ready, packet.mode != .light,
               !ExtractDisplay.isPlaceholderDeep(packet) else { return "提炼尚未就绪或已过期" }
-        guard let index else { return "尚无成片绑定索引" }
+        guard let index else { return noReadablePointsLabel }
         guard index.workId == episodeID, packet.workId == episodeID,
               !index.packetId.isEmpty, index.packetId == packet.packetId else { return "索引不属于当前提炼包" }
         guard let fingerprint = TranscriptFingerprint.normalized(index.transcriptHash),
