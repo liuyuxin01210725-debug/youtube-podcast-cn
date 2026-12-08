@@ -775,3 +775,73 @@ class PendingTranscriptSectionShitingPlainWordsSixtySeventh(unittest.TestCase):
         self.assertIn('reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。"', src)
         self.assertIn('Button("重新读取") { attempt += 1 }', src)
         self.assertIn('DisclosureGroup("阅读分段稿", isExpanded: $expanded)', src)
+
+
+class LibraryMissingPickerPlainWordsSixtyEighth(unittest.TestCase):
+    """第六十八关：资料库提示不再指向 App 内不存在的「选择资料库」按钮（post67 Neon 裁定升项 1）。
+    只换字：restore() 书签解析失败后的回落（knownLibraryURL / release）、reload() 本机副本回落、
+    分享暂存 pendingShares 与写入收件箱逻辑一律不变。adopt() 失败句只被单测调用，本关不动。"""
+
+    STORE = REPO_ROOT / "ios/PrivateListen/PrivateListen/LibraryStore.swift"
+    LIBRARY_VIEW = REPO_ROOT / "ios/PrivateListen/PrivateListen/LibraryView.swift"
+    SHARE_EXT = REPO_ROOT / "ios/PrivateListen/ShareExtension/ShareViewController.swift"
+
+    NEW_AUTH = 'message = "iCloud 资料库暂时连不上了。"'
+    NEW_WRITE_FAIL = 'message = "没能写入收件箱，请稍后再试。"'
+    NEW_NO_FOLDER = 'message = "还没连上「中文播客私人库」，这条链接暂时放不进收件箱。"'
+    OLD_AUTH = "iCloud 资料库的授权失效了，请点「选择资料库」重新选中「中文播客私人库」。"
+    OLD_WRITE_FAIL = "没能写入收件箱，请重新选择资料库。"
+    OLD_NO_FOLDER = "先选择「中文播客私人库」，这条链接会放进收件箱。"
+
+    def test_new_wording(self) -> None:
+        src = self.STORE.read_text(encoding="utf-8")
+        self.assertEqual(src.count(self.NEW_AUTH), 1)
+        self.assertEqual(src.count(self.NEW_WRITE_FAIL), 1)
+        self.assertEqual(src.count(self.NEW_NO_FOLDER), 1)
+
+    def test_old_wording_gone(self) -> None:
+        src = self.STORE.read_text(encoding="utf-8")
+        for old in (self.OLD_AUTH, self.OLD_WRITE_FAIL, self.OLD_NO_FOLDER):
+            self.assertNotIn(old, src)
+
+    def test_main_app_never_names_missing_picker_button(self) -> None:
+        # 主 App 源码（非注释行）不再出现「选择资料库」这颗不存在的按钮名。
+        hits = []
+        app = REPO_ROOT / "ios/PrivateListen/PrivateListen"
+        for path in sorted(app.rglob("*.swift")):
+            if path.name.startswith("Debug"):
+                continue
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.lstrip().startswith("//"):
+                    continue
+                if "选择资料库" in line:
+                    hits.append(f"{path.name}: {line.strip()}")
+        self.assertEqual(hits, [], f"主 App 仍指向不存在的「选择资料库」: {hits}")
+
+    def test_main_app_has_no_folder_picker(self) -> None:
+        # 事实前提：主 App 没有文件夹选择器；只有分享扩展有，且按钮叫「选择中文播客私人库」。
+        app = REPO_ROOT / "ios/PrivateListen/PrivateListen"
+        for path in sorted(app.rglob("*.swift")):
+            src = path.read_text(encoding="utf-8")
+            self.assertNotIn("UIDocumentPickerViewController", src, path.name)
+            self.assertNotIn(".fileImporter(", src, path.name)
+        ext = self.SHARE_EXT.read_text(encoding="utf-8")
+        self.assertIn('chooseButton.setTitle("选择中文播客私人库", for: .normal)', ext)
+
+    def test_restore_and_share_logic_unchanged(self) -> None:
+        src = self.STORE.read_text(encoding="utf-8")
+        start = src.index("    private func restore() {")
+        restore = src[start:src.index("\n    }\n", start)]
+        self.assertIn("URL(resolvingBookmarkData: data", restore)
+        self.assertIn(self.NEW_AUTH, restore)
+        self.assertIn("if allowHostCloudDiscovery, let known = knownLibraryURL() {", restore)
+        self.assertIn("release()", restore)
+        self.assertIn("pendingShares.append(PendingShare(url: url.absoluteString", src)
+        self.assertIn("try InboxDrop.write(url: url, sourceApp: sourceApp, into: folderURL", src)
+        self.assertIn("let root = folderURL ?? documentsLibraryURL()", src)
+        # adopt() 失败句本关不动
+        self.assertIn('message = "无法记住这个文件夹，请再选一次「中文播客私人库」。"', src)
+
+    def test_library_view_still_shows_store_message(self) -> None:
+        view = self.LIBRARY_VIEW.read_text(encoding="utf-8")
+        self.assertIn("if let message = library.message, !message.isEmpty {", view)

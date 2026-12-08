@@ -206,7 +206,7 @@ final class LibraryStore: ObservableObject {
         guard let folderURL else {
             pendingShares.append(PendingShare(url: url.absoluteString, sourceApp: sourceApp, sharedAt: Date()))
             savePending()
-            message = "先选择「中文播客私人库」，这条链接会放进收件箱。"
+            message = "还没连上「中文播客私人库」，这条链接暂时放不进收件箱。"
             return
         }
         do {
@@ -218,7 +218,7 @@ final class LibraryStore: ObservableObject {
             }
             reload()
         } catch {
-            message = "没能写入收件箱，请重新选择资料库。"
+            message = "没能写入收件箱，请稍后再试。"
         }
     }
 
@@ -1206,7 +1206,7 @@ final class LibraryStore: ObservableObject {
                     return
                 }
             } catch {
-                message = "iCloud 资料库的授权失效了，请点「选择资料库」重新选中「中文播客私人库」。"
+                message = "iCloud 资料库暂时连不上了。"
             }
         }
         if allowHostCloudDiscovery, let known = knownLibraryURL() {
