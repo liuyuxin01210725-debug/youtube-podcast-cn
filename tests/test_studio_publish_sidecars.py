@@ -617,17 +617,21 @@ def test_c23_legacy_in_place_refresh_keeps_published_deep_when_job_extract_empty
     assert (legacy / 'point-listen.json').read_bytes() == pl_bytes
 
 
-def test_c23_revision_republish_still_writes_ready_deep_with_visible_points(tmp_path):
-    """对照：仍有可见观点的 ready deep（哪怕 claims 变少）照写。"""
+def test_c23_revision_republish_still_writes_ready_deep_with_equal_or_more_visible_points(tmp_path):
+    """对照：等量 / 更多可见观点的 ready deep 仍照写（第二十七关只挡更薄）。"""
     library, job, published, pl_bytes = _published_revision_with_deep_extract(tmp_path)
     th = compute_transcript_hash(_TR_TEXT)
-    slim = _deep_packet(job.name, th)
-    slim['claims'] = []  # methods 仍保留 → 可见观点 > 0
-    _write_json(job / 'extract.json', slim)
+    equal = _deep_packet(job.name, th)
+    equal['claims'][0]['text'] = '刷新后的深度提炼观点文本足够长'
+    _write_json(job / 'extract.json', equal)
+    # Keep live extract aligned so PL binding still finds a ready deep packet.
+    live = _deep_packet(job.name, th, packet_id='pkt-live')
+    live['claims'][0]['text'] = '刷新后的深度提炼观点文本足够长'
+    _write_json(job / 'extract.live.json', live)
     publisher.publish_job(job, library)
     cur = _current_revision_dir(library, job.name)
     written = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
-    assert written['claims'] == []
+    assert written['claims'][0]['text'].startswith('刷新后的')
     assert len(written['methods']) == 1
     assert written['status'] == 'ready'
     assert (cur / 'extract.json').read_bytes() != published['extract.json']
@@ -830,4 +834,145 @@ def test_c25_helper_thinner_qualified_count_is_downgrade():
     assert point_listen_thins_published(
         rich, rich, episode_id='ep-h', extract_packets=[pkt], duration_sec=4.0,
     ) is False
+
+# ---------------------------------------------------------------------------
+# 第二十七关：再发布不得用更薄但仍可展示的深度导读顶掉更全导读。
+# ---------------------------------------------------------------------------
+
+
+def test_c27_revision_republish_keeps_richer_extract_when_job_methods_thinner(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    extract_bytes = (first_dir / 'extract.json').read_bytes()
+    live_bytes = (first_dir / 'extract.live.json').read_bytes()
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    th = compute_transcript_hash(_TR_TEXT)
+    thin = _rich_deep_packet(job.name, th, methods=1)
+    _write_json(job / 'extract.json', thin)
+    _write_json(job / 'extract.live.json', _rich_deep_packet(job.name, th, packet_id='pkt-live', methods=1))
+    if (job / 'point-listen.json').exists():
+        (job / 'point-listen.json').unlink()
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'extract.json').read_bytes() == extract_bytes
+    assert (cur / 'extract.live.json').read_bytes() == live_bytes
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+    after = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert len(after.get('methods') or []) == 4
+
+
+def test_c27_revision_republish_keeps_richer_extract_when_job_only_open_questions(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    extract_bytes = (first_dir / 'extract.json').read_bytes()
+    pl_bytes = (first_dir / 'point-listen.json').read_bytes()
+    th = compute_transcript_hash(_TR_TEXT)
+    only_oq = {
+        'packet_id': 'pkt-oq', 'work_id': job.name, 'schema_id': 'general', 'mode': 'deep',
+        'status': 'ready', 'created_at': '2026-11-26T00:00:00+00:00', 'transcript_hash': th,
+        'claims': [], 'methods': [], 'entities': [], 'quotes': [],
+        'open_questions': [{
+            'id': '1', 'text': '仅剩一条开放问题仍算可展示', 'span': '第一段中文译稿内容足够长',
+            'status': 'candidate',
+        }],
+        'actions': [],
+    }
+    _write_json(job / 'extract.json', only_oq)
+    _write_json(job / 'extract.live.json', {**only_oq, 'packet_id': 'pkt-oq-live'})
+    if (job / 'point-listen.json').exists():
+        (job / 'point-listen.json').unlink()
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    assert (cur / 'extract.json').read_bytes() == extract_bytes
+    assert (cur / 'point-listen.json').read_bytes() == pl_bytes
+    after = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert len(after.get('claims') or []) == 1
+    assert len(after.get('methods') or []) == 4
+
+
+def test_c27_revision_republish_writes_richer_extract(tmp_path):
+    library, job, first_dir, pl = _published_revision_with_rich_point_listen(tmp_path)
+    th = compute_transcript_hash(_TR_TEXT)
+    richer = _rich_deep_packet(job.name, th, methods=6)
+    richer['claims'] = [
+        {'id': '1', 'text': '第一条深度提炼观点文本足够长', 'span': '第一段中文译稿内容足够长',
+         'status': 'confirmed', 'point_type': 'claim_core'},
+        {'id': '2', 'text': '第二条深度提炼观点文本足够长', 'span': '第一段中文译稿内容足够长',
+         'status': 'confirmed', 'point_type': 'claim_core'},
+    ]
+    _write_json(job / 'extract.json', richer)
+    _write_json(job / 'extract.live.json', {**richer, 'packet_id': 'pkt-live'})
+    if (job / 'point-listen.json').exists():
+        (job / 'point-listen.json').unlink()
+
+    publisher.publish_job(job, library)
+    cur = _current_revision_dir(library, job.name)
+    after = json.loads((cur / 'extract.json').read_text(encoding='utf-8'))
+    assert len(after.get('methods') or []) == 6
+    assert len(after.get('claims') or []) == 2
+
+
+def test_c27_legacy_in_place_refresh_keeps_richer_extract(tmp_path):
+    library = tmp_path / 'library'
+    job = tmp_path / 'jobs' / 'ep-c27-legacy'
+    job.mkdir(parents=True)
+    _, mp3 = _make_wav_and_mp3(job, freq=440, seconds=4)
+    _write_json(job / 'state.json', {'title': '旧集导读变薄测试'})
+    audio_sha = sha256_file(mp3)
+    tr_data = {
+        'timeline': 'output.mp3.seconds',
+        'audio_sha256': audio_sha,
+        'segments': [
+            {'id': 's1', 'zh': '第一段中文译稿内容足够长', 't_start': 0.0, 't_end': 1.5},
+            {'id': 's2', 'zh': '第二段中文译稿内容足够长', 't_start': 2.0, 't_end': 3.5},
+        ],
+    }
+    _write_json(job / 'transcript_zh.json', tr_data)
+    th = compute_transcript_hash(_TR_TEXT)
+    pkt = _rich_deep_packet(job.name, th, methods=3)
+    _write_json(job / 'extract.json', pkt)
+    rich_pl = {
+        'schema_version': 1, 'work_id': job.name, 'packet_id': pkt['packet_id'],
+        'transcript_hash': th, 'audio_sha256': audio_sha, 'timeline': 'output.mp3.seconds',
+        'viewpoints': [
+            {'id': 'claim-1', 'viewpoint_text': '第一条深度提炼观点文本足够长', 'span': '第一段中文译稿内容足够长',
+             't_start': 0.0, 't_end': 1.5, 'source_kind': 'claim', 'source_point_id': '1'},
+            {'id': 'method-1', 'viewpoint_text': '实操方法1：按照第二段中文译稿执行步骤1', 'span': '第二段中文译稿内容足够长',
+             't_start': 2.0, 't_end': 3.5, 'source_kind': 'method', 'source_point_id': '1'},
+            {'id': 'method-2', 'viewpoint_text': '实操方法2：按照第二段中文译稿执行步骤2', 'span': '第二段中文译稿内容足够长',
+             't_start': 2.0, 't_end': 3.5, 'source_kind': 'method', 'source_point_id': '2'},
+            {'id': 'method-3', 'viewpoint_text': '实操方法3：按照第二段中文译稿执行步骤3', 'span': '第二段中文译稿内容足够长',
+             't_start': 2.0, 't_end': 3.5, 'source_kind': 'method', 'source_point_id': '3'},
+        ],
+    }
+    _write_json(job / 'point-listen.json', rich_pl)
+    publisher.publish_job(job, library)
+    legacy = library / 'episodes' / job.name
+    extract_bytes = (legacy / 'extract.json').read_bytes()
+    assert len(json.loads(extract_bytes)['methods']) == 3
+
+    _write_json(job / 'extract.json', _rich_deep_packet(job.name, th, methods=1))
+    if (job / 'point-listen.json').exists():
+        (job / 'point-listen.json').unlink()
+    publisher.publish_job(job, library)
+    assert (legacy / 'extract.json').read_bytes() == extract_bytes
+
+
+def test_c27_helper_thinner_visible_count_is_downgrade():
+    from studio_sidecars import extract_packet_downgrades_showable_deep
+    th = compute_transcript_hash(_TR_TEXT)
+    rich = _rich_deep_packet('ep-h', th, methods=4)
+    thin = _rich_deep_packet('ep-h', th, methods=1)
+    only_oq = {
+        'packet_id': 'pkt-oq', 'work_id': 'ep-h', 'schema_id': 'general', 'mode': 'deep',
+        'status': 'ready', 'created_at': '2026-11-26T00:00:00+00:00', 'transcript_hash': th,
+        'claims': [], 'methods': [], 'entities': [], 'quotes': [],
+        'open_questions': [{'id': '1', 'text': '仅剩开放问题', 'span': '第一段中文译稿内容足够长', 'status': 'candidate'}],
+        'actions': [],
+    }
+    assert extract_packet_downgrades_showable_deep(rich, thin) is True
+    assert extract_packet_downgrades_showable_deep(rich, only_oq) is True
+    assert extract_packet_downgrades_showable_deep(rich, rich) is False
+    richer = _rich_deep_packet('ep-h', th, methods=6)
+    assert extract_packet_downgrades_showable_deep(rich, richer) is False
 

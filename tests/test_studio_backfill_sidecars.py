@@ -572,3 +572,24 @@ def test_c25_backfill_does_not_replace_richer_point_listen_with_thinner(tmp_path
     cur = _c22_current(library, ep_id)
     assert (cur / 'point-listen.json').read_bytes() == published['point-listen.json']
 
+def test_c27_backfill_does_not_replace_richer_extract_with_thinner(tmp_path, monkeypatch):
+    """第二十七关：补绑更薄但仍可展示的深度导读不得顶替库里更全导读。"""
+    monkeypatch.setattr(publisher, '_require_audio_preflight', lambda *a, **k: None)
+    library, ep_id, published = _c25_published_library_with_rich_pl(tmp_path)
+    listing_before = (library / 'library.json').read_bytes()
+    packet = json.loads(published['extract.json'])
+    packet['methods'] = packet['methods'][:1]
+    incoming = (json.dumps(packet, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+
+    result = backfill.apply_incremental_backfill(
+        library,
+        expected_catalog_sha256=original_pending.digest(listing_before),
+        target_sidecars={ep_id: {'extract.json': incoming}},
+    )
+    assert result['changed'] is False
+    assert result['skipped_ids'] == [ep_id]
+    assert (library / 'library.json').read_bytes() == listing_before
+    cur = _c22_current(library, ep_id)
+    assert (cur / 'extract.json').read_bytes() == published['extract.json']
+    assert (cur / 'point-listen.json').read_bytes() == published['point-listen.json']
+
