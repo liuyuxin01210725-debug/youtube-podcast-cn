@@ -177,7 +177,9 @@ struct EpisodePlayerChromeView: View {
                         set: { scrub = $0 }
                     ),
                     upperBound: sliderUpper,
-                    disabled: episode.unavailableReason != nil,
+                    // 第九十三关：与播控同一闸（含 errorText）；旧只闸 unavailableReason，
+                    // 下载失败/打不开时仍可拖，seek 早退无反馈。
+                    disabled: transportDisabled,
                     onEditingChanged: { editing in
                         if editing {
                             scrub = player.current
@@ -188,7 +190,8 @@ struct EpisodePlayerChromeView: View {
                         }
                     }
                 )
-                .accessibilityLabel("播放进度")
+                .opacity(transportDisabled ? 0.4 : 1)
+                .accessibilityLabel(scrubberAccessibilityLabel)
                 .accessibilityIdentifier("player.timeline.slider")
 
                 HStack {
@@ -367,6 +370,16 @@ struct EpisodePlayerChromeView: View {
                 ?? enabledLabel
         }
         return enabledLabel
+    }
+
+    /// 第九十三关：进度条禁用时改读既有原因，避免仍说「播放进度」像还能拖。
+    private var scrubberAccessibilityLabel: String {
+        if transportDisabled {
+            return episode.unavailableReason?.rawValue
+                ?? player.errorText
+                ?? "播放进度"
+        }
+        return "播放进度"
     }
 }
 
