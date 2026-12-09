@@ -185,7 +185,11 @@ private struct PointListenTimeline: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("收藏要点")
+                    // 第一百零三关：读屏与屏幕不一致。旧读屏不论要点是否已收藏都念「收藏要点」，
+                    // 已收藏（实心星）时读屏用户听不出状态，再点其实是取消收藏。
+                    // 新：已收藏时念「取消收藏要点」并标「已选中」，与播放页整集星标「取消星标」同口径。
+                    .accessibilityLabel(isStarred ? "取消收藏要点" : "收藏要点")
+                    .accessibilityAddTraits(isStarred ? .isSelected : [])
                 }
 
                 Button {
