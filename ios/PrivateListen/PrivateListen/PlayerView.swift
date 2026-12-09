@@ -1239,11 +1239,14 @@ private struct EpisodeCaptionsPane: View {
         let nodesSeekable = canSeekNodes
         let linesSeekable = canSeekLines
 
+        // 第一百零七关（同屏矛盾 / 假指路）：播放器有错误时，分段 / 译稿句轻点已不跳（第一百零五关），
+        // 但这条操作提示仍按 nodesSeekable / linesSeekable 说「点分段…跳转」。
+        // 只对提示把可跳当作 false，落到既有的「长按任意一段 / 一句打开句级底栏」；行本身是否为按钮不变。
         if let hintText = EpisodeCaptionsHintPolicy.hintText(
             hasNodes: hasNodes,
-            canSeekNodes: nodesSeekable,
+            canSeekNodes: nodesSeekable && captionJumpBlockedReason == nil,
             hasLines: hasLines,
-            canSeekLines: linesSeekable,
+            canSeekLines: linesSeekable && captionJumpBlockedReason == nil,
             hasSeekableTranscript: reading.hasSeekableTranscript
         ), !dismissedCaptionTip {
             HStack(spacing: 8) {
