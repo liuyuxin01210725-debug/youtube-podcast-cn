@@ -1295,7 +1295,7 @@ private struct EpisodeCaptionsPane: View {
                             nodeRowLabel(node: node, isActive: isActive)
                         }
                         .buttonStyle(.plain)
-                        .opacity(captionJumpBlocked ? 1 : 0.35)
+                        .opacity(captionJumpBlocked ? 0.35 : 1)
                         .simultaneousGesture(
                             LongPressGesture(minimumDuration: 0.45).onEnded { _ in
                                 onOpenNodeSheet(node, reading, true)
@@ -1378,7 +1378,7 @@ private struct EpisodeCaptionsPane: View {
                             onOpenLineSheet(index, line, reading)
                         }
                     )
-                    .opacity(captionJumpBlocked ? 1 : 0.35)
+                    .opacity(captionJumpBlocked ? 0.35 : 1)
                     .id("paragraph-\(index)")
                     .accessibilityIdentifier("player.reading.paragraph.\(index)")
                     .accessibilityHint(captionJumpHint)
