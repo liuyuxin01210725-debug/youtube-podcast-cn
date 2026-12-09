@@ -166,10 +166,14 @@ struct ListenAlongSection: View {
                 // 第八十四关：不可播时 onJumpToSeconds → performPolicySeek 直接 return → 置灰禁用。
                 .disabled(!canJumpPlayback)
                 .opacity(canJumpPlayback ? 1 : 0.35)
+                // 第一百一十一关（读屏与屏幕不一致）：按钮禁用且没有原因句（播放器当前集不是本集，
+                // 例如本集未校验、player.open 还在等 verifyEpisodeNow）时，旧读屏退回「跳到 时间」，像还能跳。
+                // 新：这种情况改读屏幕上已显示的「时间，笔记正文」（与「先听这几段」同一拼法），不新编原因句。
+                // 可跳时、有原因句时都不变。
                 .accessibilityLabel(
                     canJumpPlayback
                         ? "跳到 \(listenClock(note.positionSec))"
-                        : (jumpBlockedReason ?? "跳到 \(listenClock(note.positionSec))")
+                        : (jumpBlockedReason ?? "\(listenClock(note.positionSec))，\(note.text)")
                 )
                 .accessibilityIdentifier("player.listenAlong.note.\(note.id)")
 
