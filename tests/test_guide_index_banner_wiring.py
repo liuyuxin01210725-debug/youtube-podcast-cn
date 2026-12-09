@@ -563,7 +563,9 @@ class ResumePositionErrorPlainWordsSixtySecond(unittest.TestCase):
         self.assertEqual(src.count(self.NEW), 1)
         chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
         block = chrome[chrome.index("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {"):]
-        self.assertIn('Button("重新读取", action: onRetry)', block[:400])
+        # 第九十七关起：按钮在 unavailableReason == nil 闸内；恢复位置失败属 player.errorText，仍应可见。
+        self.assertIn("if episode.unavailableReason == nil {", block[:800])
+        self.assertIn('Button("重新读取", action: onRetry)', block[:800])
 
     def test_retry_then_error_logic_unchanged(self) -> None:
         src = (APP / "PlayerModel.swift").read_text(encoding="utf-8")
@@ -599,7 +601,9 @@ class PointSeekErrorPlainWordsSixtyThird(unittest.TestCase):
         self.assertEqual(src.count(self.NEW), 2)  # 报错赋值 + 成功后清错比对
         chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
         block = chrome[chrome.index("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {"):]
-        self.assertIn('Button("重新读取", action: onRetry)', block[:400])
+        # 第九十七关起：按钮在 unavailableReason == nil 闸内；点段定位失败属 player.errorText，仍应可见。
+        self.assertIn("if episode.unavailableReason == nil {", block[:800])
+        self.assertIn('Button("重新读取", action: onRetry)', block[:800])
 
     def test_seek_fail_logic_unchanged(self) -> None:
         src = (APP / "PlayerModel.swift").read_text(encoding="utf-8")
