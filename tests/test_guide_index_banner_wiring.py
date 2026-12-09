@@ -2188,8 +2188,8 @@ class GuidePointJumpDisabledOnPlayerErrorHundredFourth(unittest.TestCase):
 
     def test_guide_point_button_disabled_when_player_error(self) -> None:
         body = self._jump_button()
-        self.assertIn(".disabled(reason != nil || playbackBlockedReason != nil)", body)
-        self.assertIn(".opacity(playbackBlockedReason == nil ? 1 : 0.35)", body)
+        self.assertIn(".disabled(reason != nil || playbackJumpBlocked)", body)
+        self.assertIn(".opacity(playbackJumpBlocked ? 0.35 : 1)", body)
 
     def test_old_reason_only_gate_is_caught(self) -> None:
         """证明能抓旧行为：旧单独一行 `.disabled(reason != nil)` 不再存在。"""
@@ -2198,7 +2198,7 @@ class GuidePointJumpDisabledOnPlayerErrorHundredFourth(unittest.TestCase):
     def test_voiceover_hint_reads_player_error(self) -> None:
         body = self._jump_button()
         self.assertIn(
-            '.accessibilityHint(reason ?? playbackBlockedReason ?? "跳到这一句对应处，暂停时仅定位不出声")',
+            '.accessibilityHint(reason ?? playbackBlockedReason ?? (playbackJumpBlocked ? "" : "跳到这一句对应处，暂停时仅定位不出声"))',
             body,
         )
 
@@ -2513,3 +2513,57 @@ class ListenAlongNoteA11yNoJumpWhenBlockedHundredEleventh(unittest.TestCase):
         self.assertIn(".disabled(!canJumpPlayback)", body)
         self.assertIn(".opacity(canJumpPlayback ? 1 : 0.35)", body)
         self.assertNotIn(".opacity(canJumpPlayback ? 0.35 : 1)", body)
+
+
+class GuidePointJumpBlockedWhenPlayerNotCurrentHundredTwelfth(unittest.TestCase):
+    """第一百一十二关（点了没反应 / 读屏与屏幕不一致）：导读 Tab 要点在「播放器当前集不是本集」时能点、不变灰、点了不跳、无提示。
+    播放页 EpisodeGuidePane.onJumpViewpoint → performPolicySeek，开头 !player.isCurrent(episode) 直接 return；
+    jump 在调用 onJumpViewpoint 后返回 true，jumpRefused 为 false，不出拒绝提示。
+    播放页 onAppear → openEpisode()，本集未校验时 player.open 等异步 verifyEpisodeNow。
+    旧：.disabled(reason != nil || playbackBlockedReason != nil)、.opacity(playbackBlockedReason == nil ? 1 : 0.35)，
+    playbackBlockedReason 只看 player.errorText。
+    新：playbackJumpBlocked = 有错误句 || (播放页接线 onJumpViewpoint 非空 && !player.isCurrent(episode))；
+    禁用、置灰（挡住 0.35，能跳 1）都用它；读屏 hint 在禁用且无原因句时为空，只念屏幕上的要点正文，不新编原因句。
+    探针路径不传 onJumpViewpoint，走 player.jumpContinue（不在本集时自己 open），不受影响。"""
+
+    GUIDE = APP / "ExtractDetailSection.swift"
+    PLAYER = APP / "PlayerView.swift"
+
+    def _src(self) -> str:
+        return self.GUIDE.read_text(encoding="utf-8")
+
+    def _jump_button(self) -> str:
+        src = self._src()
+        start = src.index("                Button {\n                    jumpRefused = !jump(row)")
+        return src[start:src.index('.accessibilityIdentifier("point-listen-', start) + 320]
+
+    def test_blocked_includes_not_current_only_when_player_wired(self) -> None:
+        src = self._src()
+        start = src.index("    private var playbackJumpBlocked: Bool {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("playbackBlockedReason != nil || (onJumpViewpoint != nil && !player.isCurrent(episode))", body)
+
+    def test_disabled_and_opacity_direction(self) -> None:
+        body = self._jump_button()
+        self.assertIn(".disabled(reason != nil || playbackJumpBlocked)", body)
+        self.assertIn(".opacity(playbackJumpBlocked ? 0.35 : 1)", body)
+        self.assertNotIn(".opacity(playbackJumpBlocked ? 1 : 0.35)", body)
+        self.assertNotIn("playbackBlockedReason == nil ? 1 : 0.35", body)
+
+    def test_hint_drops_jump_promise_when_blocked_without_reason(self) -> None:
+        body = self._jump_button()
+        self.assertIn('(playbackJumpBlocked ? "" : "跳到这一句对应处，暂停时仅定位不出声")', body)
+
+    def test_player_wires_on_jump_viewpoint_to_policy_seek(self) -> None:
+        player = self.PLAYER.read_text(encoding="utf-8")
+        start = player.index("                    ExtractDetailSection(\n                        episode: episode,")
+        self.assertIn("onJumpViewpoint: onJumpViewpoint", player[start:start + 300])
+        start = player.index("                EpisodeGuidePane(\n                    episode: episode,")
+        self.assertIn("performPolicySeek(to: seconds, intent: .tapJump", player[start:start + 400])
+
+    def test_probe_path_without_closure_opens_itself(self) -> None:
+        """依据：不传 onJumpViewpoint 的探针路径走 jumpContinue；它在不在本集时自己 open。"""
+        src = self._src()
+        start = src.index("    private func jump(_ row: ListenViewpoint) -> Bool {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("player.jumpContinue(episode: episode", body)
