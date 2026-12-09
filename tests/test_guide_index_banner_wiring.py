@@ -1630,3 +1630,40 @@ class ListenPicksDisabledWhenUnplayableEightySixth(unittest.TestCase):
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("guard canJumpPoint(pick.node, in: reading) else {", body)
         self.assertIn("pickRefusalMessage = PointListening.changedFinalAudioCannotJumpHere", body)
+
+
+class ChromeTransportA11yWhenDisabledEightyEighth(unittest.TestCase):
+    """第八十八关（读屏）：播放器主播控禁用时，accessibilityLabel 改读既有不可用原因 / errorText。
+    旧：transportDisabled 时按钮已 .disabled，但标签仍是「播放」/「暂停」，读屏像还能点（t138u 换角度）。
+    新：transportDisabled 时优先 episode.unavailableReason?.rawValue ?? player.errorText；
+    可播时仍「播放」/「暂停」。transportDisabled 定义与播控 .disabled 接线不变。"""
+
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+
+    def test_a11y_uses_reason_when_disabled(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        start = src.index("    private var transportAccessibilityLabel: String {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("if transportDisabled {", body)
+        self.assertIn("episode.unavailableReason?.rawValue", body)
+        self.assertIn("player.errorText", body)
+        self.assertIn('player.isPlaying ? "暂停" : "播放"', body)
+
+    def test_transport_disabled_definition_unchanged(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertIn(
+            "    private var transportDisabled: Bool {\n"
+            "        player.errorText != nil || episode.unavailableReason != nil\n"
+            "    }",
+            src,
+        )
+
+    def test_play_buttons_still_use_shared_label(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertEqual(src.count(".accessibilityLabel(transportAccessibilityLabel)"), 2)
+        self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
+
+    def test_skip_labels_unchanged(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertEqual(src.count('.accessibilityLabel("后退 15 秒")'), 2)
+        self.assertEqual(src.count('.accessibilityLabel("前进 15 秒")'), 1)
