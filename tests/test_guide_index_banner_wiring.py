@@ -1833,3 +1833,54 @@ class ChromeScrubberDisabledOnErrorNinetyThird(unittest.TestCase):
             src,
         )
 
+class RemoteCommandsDisableWhenUnplayableNinetyFourth(unittest.TestCase):
+    """第九十四关（点了没反应 / 失败无反馈）：锁屏与控制中心在不可播时关掉播控键。
+    旧：`installRemoteCommands` 只挂 handler 且一律 `.success`，从不设 `isEnabled`；
+    `errorText` 时 App 内播控已禁用，但系统键仍可点 → `resume`/`seek` 早退无反馈（t139u 盘点）。
+    新：`syncRemoteCommandAvailability()` 按 `remoteTransportAllowed`（无 errorText 且 item 可用）
+    关掉 play / toggle（不可播时）/ skip / changePlaybackPosition；有会话时 pause 保持；
+    `updateNowPlaying` 与 `installRemoteCommands` 末尾同步。handler 签名不变。"""
+
+    PLAYER = APP / "PlayerModel.swift"
+
+    def test_sync_helper_gates_transport_commands(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        self.assertIn("private func syncRemoteCommandAvailability()", src)
+        self.assertIn("private var remoteTransportAllowed: Bool", src)
+        start = src.index("    private func syncRemoteCommandAvailability() {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("center.playCommand.isEnabled = allowed", body)
+        self.assertIn("center.skipForwardCommand.isEnabled = allowed", body)
+        self.assertIn("center.skipBackwardCommand.isEnabled = allowed", body)
+        self.assertIn("center.changePlaybackPositionCommand.isEnabled = allowed", body)
+        self.assertIn("center.pauseCommand.isEnabled = hasSession", body)
+
+    def test_allowed_matches_error_and_item(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("    private var remoteTransportAllowed: Bool {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("errorText == nil", body)
+        self.assertIn("player.currentItem != nil", body)
+        self.assertIn("player.currentItem?.status != .failed", body)
+
+    def test_update_now_playing_syncs(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("    private func updateNowPlaying() {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertEqual(body.count("syncRemoteCommandAvailability()"), 2)
+
+    def test_install_calls_sync(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("    private func installRemoteCommands() {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("syncRemoteCommandAvailability()", body)
+
+    def test_old_no_isenabled_wiring_caught(self) -> None:
+        """证明能抓旧行为：远程播控区若完全没有 isEnabled 赋值则失败。"""
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("    private func installRemoteCommands() {")
+        # Through end of sync helper
+        end = src.index("    private func updateNowPlaying() {")
+        region = src[start:end]
+        self.assertGreaterEqual(region.count(".isEnabled"), 6)
+
