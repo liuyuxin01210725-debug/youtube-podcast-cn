@@ -155,6 +155,10 @@ final class ExtractStore: ObservableObject {
     func unstar(episode: Episode) {
         starred.remove(episode.id)
         persistStars()
+        // 第一百零一关：提示句以「已星标」开头；取消这一集的星标后清掉，避免与空心星矛盾。
+        if banner?.episodeID == episode.id {
+            banner = nil
+        }
         jobTokens[episode.mediaKey] = nil
         jobs[episode.mediaKey] = nil
         refreshing.remove(episode.mediaKey)
@@ -627,6 +631,23 @@ struct ExtractStarBanner: Equatable {
 
     /// 只有当前集自己的提示才显示。
     func text(for episodeID: String) -> String? {
-        self.episodeID == episodeID ? text : nil
+        self.episodeID == episodeID ? displayText : nil
+    }
+
+    /// 第一百零一关：只换屏幕上显示的字。extract 文件里的 summaryLine 不改。
+    /// 旧显示句指向手机上做不到的事或带内部术语：
+    /// - 「无译稿，无法深抽。请先完成听译。」（App 内没有听译入口）
+    /// - 「未配置抽取密钥，无法深抽。已有要点会保留。」（密钥来自环境变量，手机无设置入口）
+    /// - 「真模型抽取尚未接线」（LiveExtractor 总是抛 notWired）
+    /// 星标本身已成功（starred 在失败之前已写入），所以先说已星标。
+    static let starredButDeepUnavailable = "已星标。这集暂时不能深抽。"
+
+    var displayText: String {
+        let misleading = [
+            "无译稿，无法深抽。请先完成听译。",
+            ExtractDisplay.missingLiveKeySummary,
+            "真模型抽取尚未接线",
+        ]
+        return misleading.contains(text) ? Self.starredButDeepUnavailable : text
     }
 }

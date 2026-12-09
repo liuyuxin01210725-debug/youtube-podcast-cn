@@ -625,10 +625,10 @@ struct LibraryView: View {
     /// 第一百关：资料库提示带所属集标题：「标题」：原句。找不到该集时只显示原句。
     private func starBannerText(_ banner: ExtractStarBanner) -> String {
         guard let episode = library.episodes.first(where: { $0.id == banner.episodeID }) else {
-            return banner.text
+            return banner.displayText
         }
         let title = EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show).title
-        return "「\(title)」：\(banner.text)"
+        return "「\(title)」：\(banner.displayText)"
     }
 
     private var miniTransportUsable: Bool {
