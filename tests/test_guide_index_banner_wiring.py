@@ -1785,3 +1785,51 @@ class ChromeSkipA11yWhenDisabledNinetyFirst(unittest.TestCase):
     def test_disabled_wiring_unchanged(self) -> None:
         src = self.CHROME.read_text(encoding="utf-8")
         self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
+
+class ChromeScrubberDisabledOnErrorNinetyThird(unittest.TestCase):
+    """第九十三关（点了没反应）：展开态进度条在 errorText 时也要禁用。
+    旧：`disabled: episode.unavailableReason != nil`，errorText（下载中/打不开等）时仍可拖，
+    松手 `seek` 因无 currentItem 早退，进度弹回且无反馈（t139u 逐控件盘点）。
+    新：`disabled: transportDisabled`（与播控同一闸）；置灰 opacity；禁用时读屏改读原因。
+    播控 .disabled(transportDisabled) 计数与 seek 逻辑不变。"""
+
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+
+    def test_scrubber_uses_transport_disabled(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertIn("disabled: transportDisabled,", src)
+        self.assertNotIn("disabled: episode.unavailableReason != nil,", src)
+
+    def test_old_unavailable_only_gate_gone(self) -> None:
+        """证明能抓旧行为：只闸 unavailableReason、固定「播放进度」标签不再出现在接线处。"""
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertNotRegex(
+            src,
+            r"WarmPaperScrubber\([\s\S]*?disabled: episode\.unavailableReason != nil,",
+        )
+        self.assertIn(".accessibilityLabel(scrubberAccessibilityLabel)", src)
+        self.assertNotIn('.accessibilityLabel("播放进度")', src)
+
+    def test_scrubber_a11y_reuses_reason(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        start = src.index("    private var scrubberAccessibilityLabel: String {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("if transportDisabled {", body)
+        self.assertIn("episode.unavailableReason?.rawValue", body)
+        self.assertIn("player.errorText", body)
+        self.assertIn('"播放进度"', body)
+
+    def test_opacity_when_disabled(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
+
+    def test_transport_disabled_wiring_unchanged(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
+        self.assertIn(
+            "    private var transportDisabled: Bool {\n"
+            "        player.errorText != nil || episode.unavailableReason != nil\n"
+            "    }",
+            src,
+        )
+
