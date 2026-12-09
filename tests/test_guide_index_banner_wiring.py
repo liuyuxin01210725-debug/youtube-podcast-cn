@@ -1884,3 +1884,56 @@ class RemoteCommandsDisableWhenUnplayableNinetyFourth(unittest.TestCase):
         region = src[start:end]
         self.assertGreaterEqual(region.count(".isEnabled"), 6)
 
+class StarDeepExtractBannerNinetySixth(unittest.TestCase):
+    """第九十六关（失败无反馈 / 说法不准）：星标深抽失败结果要能看见；读屏不承诺「并深抽」。
+    旧：`ExtractStore.banner` 在无译稿/缺密钥等失败时写入 summaryLine，但全 App 无 View 读取；
+    播放页星标 accessibilityLabel「星标并深抽」，资料库滑动/长按仅「星标」。导读区对 failed
+    包 `isShowable==false`，只显示空态，看不到失败句（t140u）。
+    新：播放页展示 `extracts.banner`（既有文案）；读屏改为「星标」；切集清空 banner。
+    star()/failedPacket 文案与资料库滑动「星标」不变。"""
+
+    PLAYER = APP / "PlayerView.swift"
+    STORE = APP / "ExtractStore.swift"
+    LIBRARY = APP / "LibraryView.swift"
+
+    def test_banner_is_shown_in_player(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        self.assertIn("if let banner = extracts.banner {", src)
+        self.assertIn("Text(banner)", src)
+        self.assertIn('accessibilityIdentifier("player.extract.banner")', src)
+
+    def test_store_still_sets_banner_on_failure(self) -> None:
+        """证明能抓旧行为：失败仍写 banner；若播放页不再读取则本测与展示测一起红。"""
+        src = self.STORE.read_text(encoding="utf-8")
+        self.assertIn("@Published var banner: String?", src)
+        self.assertGreaterEqual(src.count("banner = failed.summaryLine"), 2)
+        self.assertIn('"无译稿，无法深抽。请先完成听译。"', src)
+
+    def test_player_a11y_no_longer_promises_deep(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        self.assertNotIn("星标并深抽", src)
+        self.assertIn(
+            '.accessibilityLabel(extracts.isStarred(episode.id) ? "取消星标" : "星标")',
+            src,
+        )
+
+    def test_library_swipe_still_says_star_only(self) -> None:
+        src = self.LIBRARY.read_text(encoding="utf-8")
+        self.assertIn('isStarred ? "取消星标" : "星标"', src)
+        self.assertNotIn("星标并深抽", src)
+
+    def test_banner_cleared_on_episode_change(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        self.assertIn(".onChange(of: episode.id)", src)
+        self.assertIn("extracts.banner = nil", src)
+
+    def test_no_view_only_write_regression(self) -> None:
+        """旧病：banner 只出现在 ExtractStore 赋值。新：PlayerView 也引用 extracts.banner。"""
+        store_hits = [
+            p for p in APP.rglob("*.swift")
+            if "extracts.banner" in p.read_text(encoding="utf-8")
+            or "if let banner = extracts.banner" in p.read_text(encoding="utf-8")
+        ]
+        names = {p.name for p in store_hits}
+        self.assertIn("PlayerView.swift", names)
+
