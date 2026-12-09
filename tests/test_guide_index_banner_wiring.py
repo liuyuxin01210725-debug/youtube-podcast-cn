@@ -2035,3 +2035,39 @@ class StarBannerBoundToEpisodeNinetyNinth(unittest.TestCase):
         self.assertNotIn("if let banner = extracts.banner {\n", player)
         self.assertNotIn("extracts.banner = nil", player)
 
+class LibraryStarBannerHundredth(unittest.TestCase):
+    """第一百关（失败无反馈）：资料库星标失败也要能看到同一句提示。
+    旧：资料库行滑动星标 / 长按「星标」调用 `extracts.toggleStar`，失败写 `extracts.banner`，
+    但 banner 只在播放页显示；资料库里星标失败没有任何反馈（t140u 复核）。
+    新：资料库列表上方（library.message 之后）显示同一句，前缀所属集标题「标题」：；
+    找不到该集时只显示原句。播放页显示逻辑（按当前集过滤）不变。"""
+
+    LIBRARY = APP / "LibraryView.swift"
+    PLAYER = APP / "PlayerView.swift"
+
+    def test_library_shows_star_banner(self) -> None:
+        src = self.LIBRARY.read_text(encoding="utf-8")
+        self.assertIn("if let starBanner = extracts.banner {", src)
+        self.assertIn("Text(starBannerText(starBanner))", src)
+        self.assertIn('accessibilityIdentifier("library.extract.banner")', src)
+
+    def test_library_prefix_uses_episode_title(self) -> None:
+        src = self.LIBRARY.read_text(encoding="utf-8")
+        start = src.index("    private func starBannerText(_ banner: ExtractStarBanner) -> String {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("library.episodes.first(where: { $0.id == banner.episodeID })", body)
+        self.assertIn('return "「\\(title)」：\\(banner.text)"', body)
+        self.assertIn("return banner.text", body)
+
+    def test_banner_row_after_library_message(self) -> None:
+        src = self.LIBRARY.read_text(encoding="utf-8")
+        msg = src.index("if let message = library.message, !message.isEmpty {")
+        star = src.index("if let starBanner = extracts.banner {")
+        inbox = src.index("if !library.inbox.isEmpty && filter == LibraryShelf.defaultChip && searchText.isEmpty {")
+        self.assertLess(msg, star)
+        self.assertLess(star, inbox)
+
+    def test_player_binding_from_ninety_ninth_kept(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        self.assertIn("if let banner = extracts.banner?.text(for: episode.id) {", src)
+
