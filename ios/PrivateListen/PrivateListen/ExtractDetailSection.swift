@@ -206,9 +206,15 @@ private struct PointListenTimeline: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(reason != nil)
+                // 第一百零四关（点了没反应）：旧只在 reason（本集不可用 / 点段不可跳）时禁用；
+                // 播放器 errorText（这段音频打不开 / 音频还在从 iCloud 下载 / 未能恢复上次播放位置）时，
+                // 点击经 onJumpViewpoint → performPolicySeek 不看 errorText，落到 player.seek 早退，
+                // 且 jump 返回 true 不出拒绝提示。导读 Tab 播放器默认折叠，错误区也不显示。
+                // 新：与听中笔记跳播（第八十四关）同口径，播放器有错误时置灰禁用；读屏改读该错误句。
+                .disabled(reason != nil || playbackBlockedReason != nil)
+                .opacity(playbackBlockedReason == nil ? 1 : 0.35)
                 .accessibilityIdentifier("point-listen-\(row.id)")
-                .accessibilityHint(reason ?? "跳到这一句对应处，暂停时仅定位不出声")
+                .accessibilityHint(reason ?? playbackBlockedReason ?? "跳到这一句对应处，暂停时仅定位不出声")
             }
         }
     }
@@ -224,6 +230,14 @@ private struct PointListenTimeline: View {
     private var indexURL: URL? {
         guard episode.unavailableReason == nil else { return nil }
         return episode.publishedAsset(PointListening.indexFileName)
+    }
+
+    /// 第一百零四关：播放器错误（非本集不可用）时，点段跳播会静默落空。
+    private var playbackBlockedReason: String? {
+        guard let text = player.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            return nil
+        }
+        return text
     }
 
     private func refusal(_ row: ListenViewpoint) -> String? {

@@ -2163,3 +2163,60 @@ class PointStarA11yStateHundredThird(unittest.TestCase):
     def test_episode_star_a11y_still_state_dependent(self) -> None:
         player = self.PLAYER.read_text(encoding="utf-8")
         self.assertIn('.accessibilityLabel(extracts.isStarred(episode.id) ? "取消星标" : "星标")', player)
+
+
+class GuidePointJumpDisabledOnPlayerErrorHundredFourth(unittest.TestCase):
+    """第一百零四关（点了没反应）：导读页点段条目在播放器有错误时仍可点、点了没反应。
+    旧：导读点段按钮只 `.disabled(reason != nil)`；reason 只含本集不可用 / 点段不可跳。
+    播放器 errorText（这段音频打不开 / 音频还在从 iCloud 下载 / 未能恢复上次播放位置）时，
+    点击经 onJumpViewpoint → performPolicySeek（不看 errorText）→ player.seek 在 item 失败/为空时早退；
+    jump() 走 onJumpViewpoint 分支返回 true，不出拒绝提示。导读 Tab 播放器默认折叠，错误区不显示。
+    新：与听中笔记跳播（第八十四关 canJumpPlayback）同口径，播放器有 errorText 时置灰禁用，
+    读屏 hint 改读该错误句。点段收藏星标、跳转逻辑不变。"""
+
+    GUIDE = APP / "ExtractDetailSection.swift"
+    PLAYER = APP / "PlayerView.swift"
+    ALONG = APP / "ListenAlongSection.swift"
+
+    def _src(self) -> str:
+        return self.GUIDE.read_text(encoding="utf-8")
+
+    def _jump_button(self) -> str:
+        src = self._src()
+        start = src.index("                Button {\n                    jumpRefused = !jump(row)")
+        return src[start:src.index('.accessibilityIdentifier("point-listen-', start) + 260]
+
+    def test_guide_point_button_disabled_when_player_error(self) -> None:
+        body = self._jump_button()
+        self.assertIn(".disabled(reason != nil || playbackBlockedReason != nil)", body)
+        self.assertIn(".opacity(playbackBlockedReason == nil ? 1 : 0.35)", body)
+
+    def test_old_reason_only_gate_is_caught(self) -> None:
+        """证明能抓旧行为：旧单独一行 `.disabled(reason != nil)` 不再存在。"""
+        self.assertNotIn("\n                .disabled(reason != nil)\n", self._src())
+
+    def test_voiceover_hint_reads_player_error(self) -> None:
+        body = self._jump_button()
+        self.assertIn(
+            '.accessibilityHint(reason ?? playbackBlockedReason ?? "跳到这一句对应处，暂停时仅定位不出声")',
+            body,
+        )
+
+    def test_blocked_reason_comes_from_player_error_text(self) -> None:
+        src = self._src()
+        start = src.index("    private var playbackBlockedReason: String? {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("player.errorText?.trimmingCharacters", body)
+
+    def test_seek_path_still_ignores_error_text(self) -> None:
+        """前提仍成立：performPolicySeek 不看 errorText；player.seek 在 item 失败/为空时早退。"""
+        player = self.PLAYER.read_text(encoding="utf-8")
+        start = player.index("    private func performPolicySeek(")
+        body = player[start:player.index("\n    }\n", start)]
+        self.assertNotIn("errorText", body)
+
+    def test_listen_along_same_gate_precedent(self) -> None:
+        along = self.ALONG.read_text(encoding="utf-8")
+        start = along.index("    private var canJumpPlayback: Bool {")
+        body = along[start:along.index("\n    }\n", start)]
+        self.assertIn("player.errorText == nil", body)
