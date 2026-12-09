@@ -211,10 +211,12 @@ private struct PointListenTimeline: View {
                 // 点击经 onJumpViewpoint → performPolicySeek 不看 errorText，落到 player.seek 早退，
                 // 且 jump 返回 true 不出拒绝提示。导读 Tab 播放器默认折叠，错误区也不显示。
                 // 新：与听中笔记跳播（第八十四关）同口径，播放器有错误时置灰禁用；读屏改读该错误句。
-                .disabled(reason != nil || playbackBlockedReason != nil)
-                .opacity(playbackBlockedReason == nil ? 1 : 0.35)
+                .disabled(reason != nil || playbackJumpBlocked)
+                // 挡住时 0.35，能跳时 1。
+                .opacity(playbackJumpBlocked ? 0.35 : 1)
                 .accessibilityIdentifier("point-listen-\(row.id)")
-                .accessibilityHint(reason ?? playbackBlockedReason ?? "跳到这一句对应处，暂停时仅定位不出声")
+                // 第一百一十二关：禁用且没有原因句时不念「跳到…」；hint 为空时读屏只念屏幕上的要点正文。
+                .accessibilityHint(reason ?? playbackBlockedReason ?? (playbackJumpBlocked ? "" : "跳到这一句对应处，暂停时仅定位不出声"))
             }
         }
     }
@@ -238,6 +240,16 @@ private struct PointListenTimeline: View {
             return nil
         }
         return text
+    }
+
+    /// 第一百一十二关（点了没反应 / 读屏与屏幕不一致）：播放页 onJumpViewpoint → performPolicySeek，
+    /// 开头在 !player.isCurrent(episode) 时直接 return；jump 在调用后返回 true，不出拒绝提示。
+    /// 播放页出现时本集未校验，player.open 要等异步 verifyEpisodeNow，这段时间播放器可能不是本集。
+    /// 旧只看 playbackBlockedReason（player.errorText）：此窗口要点能点、不变灰、点了不跳、无提示；
+    /// 读屏仍念「跳到这一句对应处…」。与字幕正文（第一百零九关）、听中笔记（第八十四关）同口径补上 !isCurrent。
+    /// 只在播放页接线（onJumpViewpoint 非空）时算；探针路径走 player.jumpContinue，不在本集时会自己 open。
+    private var playbackJumpBlocked: Bool {
+        playbackBlockedReason != nil || (onJumpViewpoint != nil && !player.isCurrent(episode))
     }
 
     private func refusal(_ row: ListenViewpoint) -> String? {
