@@ -714,11 +714,33 @@ final class PlayerModel: ObservableObject {
             DispatchQueue.main.async { self?.seek(to: position.positionTime) }
             return .success
         }
+        syncRemoteCommandAvailability()
+    }
+
+    /// 第九十四关：锁屏/控制中心在不可播时关掉播/跳/拖，避免系统键仍亮、点了 resume/seek 静默无反应。
+    /// 与 App 内 transportDisabled 同口径（errorText 或无可用 item）；暂停键在有会话时保持可用。
+    private var remoteTransportAllowed: Bool {
+        errorText == nil
+            && player.currentItem != nil
+            && player.currentItem?.status != .failed
+    }
+
+    private func syncRemoteCommandAvailability() {
+        let center = MPRemoteCommandCenter.shared()
+        let hasSession = currentID != nil || currentBookReference != nil
+        let allowed = hasSession && remoteTransportAllowed
+        center.playCommand.isEnabled = allowed
+        center.pauseCommand.isEnabled = hasSession
+        center.togglePlayPauseCommand.isEnabled = hasSession && (allowed || isPlaying)
+        center.skipForwardCommand.isEnabled = allowed
+        center.skipBackwardCommand.isEnabled = allowed
+        center.changePlaybackPositionCommand.isEnabled = allowed
     }
 
     private func updateNowPlaying() {
         guard currentID != nil || currentBookReference != nil else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            syncRemoteCommandAvailability()
             return
         }
         let topic = Self.topicName(in: title)
@@ -736,6 +758,7 @@ final class PlayerModel: ObservableObject {
             info[MPMediaItemPropertyArtwork] = nowArtwork
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        syncRemoteCommandAvailability()
     }
 
     private func updateNowPlayingProgress() {
