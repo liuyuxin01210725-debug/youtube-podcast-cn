@@ -2127,3 +2127,39 @@ class StarBannerPlainCopyHundredFirst(unittest.TestCase):
         self.assertIn("if banner?.episodeID == episode.id {", body)
         self.assertIn("banner = nil", body)
 
+
+
+class PointStarA11yStateHundredThird(unittest.TestCase):
+    """第一百零三关（读屏与屏幕不一致）：导读页每条要点右侧的星标按钮。
+    旧：`.accessibilityLabel("收藏要点")` 固定一句；屏幕上已收藏是实心星、未收藏是空心星，
+    读屏听不出是否已收藏，已收藏时再点其实是取消收藏。
+    新：已收藏念「取消收藏要点」并加 `.isSelected`；未收藏仍念「收藏要点」。
+    屏幕图标、pointStars.toggle 行为不变。"""
+
+    GUIDE = APP / "ExtractDetailSection.swift"
+    PLAYER = APP / "PlayerView.swift"
+
+    def _point_star_button(self) -> str:
+        src = self.GUIDE.read_text(encoding="utf-8")
+        start = src.index("                    Button {\n                        pointStars.toggle(")
+        end = src.index("\n                }\n", start)
+        return src[start:end]
+
+    def test_point_star_a11y_follows_starred_state(self) -> None:
+        body = self._point_star_button()
+        self.assertIn('Image(systemName: isStarred ? "star.fill" : "star")', body)
+        self.assertIn('.accessibilityLabel(isStarred ? "取消收藏要点" : "收藏要点")', body)
+        self.assertIn(".accessibilityAddTraits(isStarred ? .isSelected : [])", body)
+
+    def test_old_fixed_label_is_caught(self) -> None:
+        """证明能抓旧行为：旧固定 `.accessibilityLabel("收藏要点")` 单独一行不再存在。"""
+        body = self._point_star_button()
+        self.assertNotIn('\n                    .accessibilityLabel("收藏要点")', body)
+
+    def test_toggle_behavior_unchanged(self) -> None:
+        body = self._point_star_button()
+        self.assertIn("pointStars.toggle(", body)
+
+    def test_episode_star_a11y_still_state_dependent(self) -> None:
+        player = self.PLAYER.read_text(encoding="utf-8")
+        self.assertIn('.accessibilityLabel(extracts.isStarred(episode.id) ? "取消星标" : "星标")', player)
