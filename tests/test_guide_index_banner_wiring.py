@@ -1915,7 +1915,7 @@ class StarDeepExtractBannerNinetySixth(unittest.TestCase):
         src = self.STORE.read_text(encoding="utf-8")
         # 第九十九关起：banner 记住所属集（ExtractStarBanner）。
         self.assertIn("@Published var banner: ExtractStarBanner?", src)
-        self.assertGreaterEqual(src.count("banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine)"), 2)
+        self.assertGreaterEqual(src.count("banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine ?? ExtractStarBanner.starredButDeepUnavailable)"), 2)
         self.assertIn('"无译稿，无法深抽。请先完成听译。"', src)
 
     def test_player_a11y_no_longer_promises_deep(self) -> None:
@@ -2021,7 +2021,7 @@ class StarBannerBoundToEpisodeNinetyNinth(unittest.TestCase):
     def test_both_failure_writes_carry_episode(self) -> None:
         src = self.STORE.read_text(encoding="utf-8")
         self.assertEqual(
-            src.count("banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine)"), 2
+            src.count("banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine ?? ExtractStarBanner.starredButDeepUnavailable)"), 2
         )
 
     def test_player_filters_by_current_episode(self) -> None:

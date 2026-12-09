@@ -133,7 +133,7 @@ final class ExtractStore: ObservableObject {
                 reason: "no_transcript",
                 summary: "无译稿，无法深抽。请先完成听译。"
             )
-            banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine)
+            banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine ?? ExtractStarBanner.starredButDeepUnavailable)
             publishIfNoShowable(episode, failed)
             return
         }
@@ -342,7 +342,7 @@ final class ExtractStore: ObservableObject {
                     reason: reason,
                     summary: error.localizedDescription
                 )
-                banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine)
+                banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine ?? ExtractStarBanner.starredButDeepUnavailable)
                 publishIfNoShowable(episode, failed)
             }
         }
