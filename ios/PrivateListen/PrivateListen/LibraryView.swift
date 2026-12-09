@@ -352,6 +352,18 @@ struct LibraryView: View {
                     .modifier(WarmPaperListRow())
             }
 
+            // 第一百关：资料库行滑动 / 长按「星标」同样调用 extracts.toggleStar；失败提示旧只在播放页显示。
+            // 这里显示同一句（带所属集标题，避免误以为是别的集）。
+            if let starBanner = extracts.banner {
+                Text(starBannerText(starBanner))
+                    .font(.system(size: 13))
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .padding(.horizontal, WarmPaperLayout.pageMargin)
+                    .padding(.top, 14)
+                    .modifier(WarmPaperListRow())
+                    .accessibilityIdentifier("library.extract.banner")
+            }
+
             if !library.inbox.isEmpty && filter == LibraryShelf.defaultChip && searchText.isEmpty {
                 inboxSection
                     .padding(.top, 22)
@@ -608,6 +620,15 @@ struct LibraryView: View {
             let playing = nearResume && player.isCurrent(episode) && player.isPlaying
             return ContinueListeningSection.Row(episode: episode, item: item, playing: playing)
         }
+    }
+
+    /// 第一百关：资料库提示带所属集标题：「标题」：原句。找不到该集时只显示原句。
+    private func starBannerText(_ banner: ExtractStarBanner) -> String {
+        guard let episode = library.episodes.first(where: { $0.id == banner.episodeID }) else {
+            return banner.text
+        }
+        let title = EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show).title
+        return "「\(title)」：\(banner.text)"
     }
 
     private var miniTransportUsable: Bool {
