@@ -135,7 +135,7 @@ struct EpisodePlayerChromeView: View {
             .buttonStyle(.plain)
             .disabled(transportDisabled)
             .accessibilityIdentifier("player.skip.back")
-            .accessibilityLabel("后退 15 秒")
+            .accessibilityLabel(skipAccessibilityLabel("后退 15 秒"))
 
             Button {
                 player.toggle()
@@ -219,7 +219,7 @@ struct EpisodePlayerChromeView: View {
                 .buttonStyle(.plain)
                 .disabled(transportDisabled)
                 .accessibilityIdentifier("player.skip.back")
-                .accessibilityLabel("后退 15 秒")
+                .accessibilityLabel(skipAccessibilityLabel("后退 15 秒"))
 
                 Spacer(minLength: 0)
 
@@ -249,7 +249,7 @@ struct EpisodePlayerChromeView: View {
                 .buttonStyle(.plain)
                 .disabled(transportDisabled)
                 .accessibilityIdentifier("player.skip.forward")
-                .accessibilityLabel("前进 15 秒")
+                .accessibilityLabel(skipAccessibilityLabel("前进 15 秒"))
 
                 Spacer(minLength: 0)
 
@@ -357,6 +357,16 @@ struct EpisodePlayerChromeView: View {
                 ?? (player.isPlaying ? "暂停" : "播放")
         }
         return player.isPlaying ? "暂停" : "播放"
+    }
+
+    /// 第九十一关：快进退禁用时同样改读既有原因，避免仍说「后退/前进 15 秒」。
+    private func skipAccessibilityLabel(_ enabledLabel: String) -> String {
+        if transportDisabled {
+            return episode.unavailableReason?.rawValue
+                ?? player.errorText
+                ?? enabledLabel
+        }
+        return enabledLabel
     }
 }
 
