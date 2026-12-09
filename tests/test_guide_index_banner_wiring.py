@@ -2255,15 +2255,15 @@ class CaptionsTapJumpBlockedOnPlayerErrorHundredFifth(unittest.TestCase):
 
     def test_node_tap_guarded_without_disabling_row(self) -> None:
         body = self._node_button()
-        self.assertIn("guard captionJumpBlockedReason == nil else { return }\n                            onJumpNode(node, reading)", body)
-        self.assertIn(".opacity(captionJumpBlockedReason == nil ? 1 : 0.35)", body)
+        self.assertIn("guard !captionJumpBlocked else { return }\n                            onJumpNode(node, reading)", body)
+        self.assertIn(".opacity(captionJumpBlocked ? 1 : 0.35)", body)
         self.assertNotIn(".disabled(", body)
         self.assertIn("LongPressGesture(minimumDuration: 0.45).onEnded { _ in\n                                onOpenNodeSheet(node, reading, true)", body)
 
     def test_line_tap_guarded_without_disabling_row(self) -> None:
         body = self._line_button()
-        self.assertIn("guard captionJumpBlockedReason == nil else { return }\n                        onJumpLine(line, reading)", body)
-        self.assertIn(".opacity(captionJumpBlockedReason == nil ? 1 : 0.35)", body)
+        self.assertIn("guard !captionJumpBlocked else { return }\n                        onJumpLine(line, reading)", body)
+        self.assertIn(".opacity(captionJumpBlocked ? 1 : 0.35)", body)
         self.assertNotIn(".disabled(", body)
         self.assertIn("LongPressGesture(minimumDuration: 0.45).onEnded { _ in\n                            onOpenLineSheet(index, line, reading)", body)
 
@@ -2309,7 +2309,7 @@ class CaptionsBlockedHintKeepsLongPressHundredSixth(unittest.TestCase):
     def test_blocked_hint_combines_error_and_long_press(self) -> None:
         body = self._hint_body()
         self.assertIn("guard let reason = captionJumpBlockedReason else {", body)
-        self.assertIn('return "轻点跳转，长按打开句级底栏"', body)
+        self.assertIn(': "轻点跳转，长按打开句级底栏"', body)
         self.assertIn('let sentence = reason.hasSuffix("。") ? reason : reason + "。"', body)
         self.assertIn('return sentence + "长按仍可打开句级底栏。"', body)
 
@@ -2328,8 +2328,8 @@ class CaptionsBlockedHintKeepsLongPressHundredSixth(unittest.TestCase):
 
     def test_tap_guard_and_long_press_unchanged(self) -> None:
         src = self._src()
-        self.assertIn("guard captionJumpBlockedReason == nil else { return }\n                            onJumpNode(node, reading)", src)
-        self.assertIn("guard captionJumpBlockedReason == nil else { return }\n                        onJumpLine(line, reading)", src)
+        self.assertIn("guard !captionJumpBlocked else { return }\n                            onJumpNode(node, reading)", src)
+        self.assertIn("guard !captionJumpBlocked else { return }\n                        onJumpLine(line, reading)", src)
         self.assertIn("onOpenNodeSheet(node, reading, true)", src)
         self.assertIn("onOpenLineSheet(index, line, reading)", src)
 
@@ -2352,8 +2352,8 @@ class CaptionsTipNoTapJumpOnPlayerErrorHundredSeventh(unittest.TestCase):
 
     def test_tip_treats_player_error_as_not_seekable(self) -> None:
         body = self._tip_call()
-        self.assertIn("canSeekNodes: nodesSeekable && captionJumpBlockedReason == nil,", body)
-        self.assertIn("canSeekLines: linesSeekable && captionJumpBlockedReason == nil,", body)
+        self.assertIn("canSeekNodes: nodesSeekable && !captionJumpBlocked,", body)
+        self.assertIn("canSeekLines: linesSeekable && !captionJumpBlocked,", body)
 
     def test_old_tip_gate_is_caught(self) -> None:
         """证明能抓旧行为：旧 `canSeekNodes: nodesSeekable,` 单独传参不再存在。"""
@@ -2372,3 +2372,74 @@ class CaptionsTipNoTapJumpOnPlayerErrorHundredSeventh(unittest.TestCase):
         body = policy[start:]
         self.assertIn('return "长按任意一句打开句级底栏"', body)
         self.assertIn('return "长按任意一段打开句级底栏"', body)
+
+
+class CaptionsTapJumpBlockedWhenPlayerNotCurrentHundredNinth(unittest.TestCase):
+    """第一百零九关（点了没反应 / 假指路）：字幕正文分段 / 译稿句在「播放器当前集不是本集」时轻点静默不跳。
+    performPolicySeek 开头 guard episode.unavailableReason == nil, episode.isPlayableNow, player.isCurrent(episode)；
+    jumpNode 的 canJumpPoint、jumpLine 也要求 player.isCurrent(episode)。
+    播放页 onAppear → openEpisode()；本集未校验时 player.open 等异步 verifyEpisodeNow，
+    这段时间播放器可能停在上一集或没有当前集。
+    旧：captionJumpBlockedReason 只看 player.errorText；此窗口轻点不跳、不变灰，提示条与读屏仍说「点…跳转」。
+    新：captionJumpBlocked = 有错误句 || !player.isCurrent(episode)；轻点判断、置灰、提示条都用它（不用 .disabled，长按仍开句级底栏）。
+    读屏 hint：有错误句时仍为错误句 + 「长按仍可打开句级底栏。」；只有 !isCurrent 时没有可复用的原因句，
+    用既有片段「长按仍可打开句级底栏。」，不新编说法。"""
+
+    PLAYER = APP / "PlayerView.swift"
+
+    def _src(self) -> str:
+        return self.PLAYER.read_text(encoding="utf-8")
+
+    def _blocked_body(self) -> str:
+        src = self._src()
+        start = src.index("    private var captionJumpBlocked: Bool {")
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_blocked_includes_player_not_current(self) -> None:
+        body = self._blocked_body()
+        self.assertIn("captionJumpBlockedReason != nil || !player.isCurrent(episode)", body)
+
+    def test_open_episode_defers_player_open_until_verified(self) -> None:
+        """依据：未校验时 openEpisode 不立刻 player.open，而是等 verifyEpisodeNow。"""
+        src = self._src()
+        start = src.index("    private func openEpisode(force: Bool = false) {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("if current.unavailableReason != nil || library.isEpisodeVerified(current) {", body)
+        self.assertIn("let verified = await library.verifyEpisodeNow(current)", body)
+
+    def test_seek_paths_require_player_current(self) -> None:
+        src = self._src()
+        start = src.index("    private func performPolicySeek(")
+        self.assertIn("player.isCurrent(episode) else { return }", src[start:start + 400])
+        start = src.index("    private func canJumpPoint(")
+        self.assertIn("guard player.isCurrent(episode),", src[start:start + 300])
+        start = src.index("    private func jumpLine(")
+        self.assertIn("guard player.isCurrent(episode),", src[start:start + 300])
+
+    def test_tap_opacity_tip_use_blocked(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count("guard !captionJumpBlocked else { return }"), 2)
+        self.assertEqual(src.count(".opacity(captionJumpBlocked ? 1 : 0.35)"), 2)
+        self.assertIn("canSeekNodes: nodesSeekable && !captionJumpBlocked,", src)
+        self.assertIn("canSeekLines: linesSeekable && !captionJumpBlocked,", src)
+
+    def test_rows_not_disabled_long_press_kept(self) -> None:
+        src = self._src()
+        start = src.index("                    if nodesSeekable {\n                        Button {")
+        node = src[start:src.index("if isActive {\n                            Button {", start)]
+        self.assertNotIn(".disabled(", node)
+        self.assertIn("onOpenNodeSheet(node, reading, true)", node)
+
+    def test_hint_without_reason_drops_tap_jump_only(self) -> None:
+        src = self._src()
+        start = src.index("    private var captionJumpHint: String {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn('return captionJumpBlocked ? "长按仍可打开句级底栏。" : "轻点跳转，长按打开句级底栏"', body)
+        self.assertIn('return sentence + "长按仍可打开句级底栏。"', body)
+
+    def test_old_error_only_gate_is_caught(self) -> None:
+        """证明能抓旧行为：旧只看错误句的判断不再出现在轻点 / 置灰 / 提示条。"""
+        src = self._src()
+        self.assertNotIn("guard captionJumpBlockedReason == nil else { return }", src)
+        self.assertNotIn("captionJumpBlockedReason == nil ? 1 : 0.35", src)
+        self.assertNotIn("&& captionJumpBlockedReason == nil,", src)
