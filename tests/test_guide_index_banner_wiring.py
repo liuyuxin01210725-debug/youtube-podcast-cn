@@ -2220,3 +2220,69 @@ class GuidePointJumpDisabledOnPlayerErrorHundredFourth(unittest.TestCase):
         start = along.index("    private var canJumpPlayback: Bool {")
         body = along[start:along.index("\n    }\n", start)]
         self.assertIn("player.errorText == nil", body)
+
+
+class CaptionsTapJumpBlockedOnPlayerErrorHundredFifth(unittest.TestCase):
+    """第一百零五关（点了没反应）：字幕页分段 / 译稿句轻点跳播不看播放器 errorText。
+    旧：可跳的分段 / 译稿句是 Button，点击 → jumpNode / jumpLine → performPolicySeek（不看 errorText）
+    → player.seek 在 item 为空或失败时早退，没有任何提示。
+    这些 Button 上挂着 simultaneousGesture 长按打开句级底栏；句级底栏里「复制该句」「对这句留一句」
+    「查看对应原文」在播放器出错时仍可用，只有「从这里播放」被禁用（第八十一关）。
+    所以不能对整行 .disabled（会连带挡掉长按）。
+    新：Button 保持可用，只在点击动作里先判 captionJumpBlockedReason（= player.errorText），有错误就不跳；
+    行置灰 0.35；读屏 hint 由「轻点跳转，长按打开句级底栏」改为该错误句。长按手势原样保留。"""
+
+    PLAYER = APP / "PlayerView.swift"
+
+    def _src(self) -> str:
+        return self.PLAYER.read_text(encoding="utf-8")
+
+    def _node_button(self) -> str:
+        src = self._src()
+        start = src.index("                    if nodesSeekable {\n                        Button {")
+        return src[start:src.index("if isActive {\n                            Button {", start)]
+
+    def _line_button(self) -> str:
+        src = self._src()
+        start = src.index("                if linesSeekable, let seconds = line.seekSeconds {\n                    Button {")
+        return src[start:src.index("                } else {\n                    Text(line.displayText)", start)]
+
+    def test_blocked_reason_from_player_error(self) -> None:
+        src = self._src()
+        start = src.index("    private var captionJumpBlockedReason: String? {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("player.errorText?.trimmingCharacters", body)
+
+    def test_node_tap_guarded_without_disabling_row(self) -> None:
+        body = self._node_button()
+        self.assertIn("guard captionJumpBlockedReason == nil else { return }\n                            onJumpNode(node, reading)", body)
+        self.assertIn(".opacity(captionJumpBlockedReason == nil ? 1 : 0.35)", body)
+        self.assertNotIn(".disabled(", body)
+        self.assertIn("LongPressGesture(minimumDuration: 0.45).onEnded { _ in\n                                onOpenNodeSheet(node, reading, true)", body)
+
+    def test_line_tap_guarded_without_disabling_row(self) -> None:
+        body = self._line_button()
+        self.assertIn("guard captionJumpBlockedReason == nil else { return }\n                        onJumpLine(line, reading)", body)
+        self.assertIn(".opacity(captionJumpBlockedReason == nil ? 1 : 0.35)", body)
+        self.assertNotIn(".disabled(", body)
+        self.assertIn("LongPressGesture(minimumDuration: 0.45).onEnded { _ in\n                            onOpenLineSheet(index, line, reading)", body)
+
+    def test_hint_reads_error_instead_of_tap_jump(self) -> None:
+        hint = '.accessibilityHint(captionJumpBlockedReason ?? "轻点跳转，长按打开句级底栏")'
+        self.assertIn(hint, self._node_button())
+        self.assertIn(hint, self._line_button())
+
+    def test_old_unguarded_tap_is_caught(self) -> None:
+        """证明能抓旧行为：旧分段按钮直接 onJumpNode，没有前置判断。"""
+        body = self._node_button()
+        self.assertNotIn("Button {\n                            onJumpNode(node, reading)\n", body)
+        line = self._line_button()
+        self.assertNotIn("Button {\n                        onJumpLine(line, reading)\n", line)
+
+    def test_sentence_sheet_non_play_actions_still_available(self) -> None:
+        policy = (APP / "EpisodePresentationPolicy.swift").read_text(encoding="utf-8")
+        start = policy.index("    static func availableActions(")
+        body = policy[start:policy.index("\n    }\n", start)]
+        self.assertIn("actions.append(.copy)", body)
+        self.assertIn("actions.append(.viewOriginal)", body)
+        self.assertIn("actions.append(.note)", body)
