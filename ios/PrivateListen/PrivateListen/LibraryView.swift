@@ -652,7 +652,12 @@ struct LibraryView: View {
         pendingPlayTask?.cancel()
         pendingPlayTask = Task { @MainActor in
             let verified = await library.verifyEpisodeNow(episode)
-            guard !Task.isCancelled, verified.unavailableReason == nil, verified.isPlayableNow else { return }
+            guard !Task.isCancelled else { return }
+            // 第八十九关：校验后不可播时旧逻辑直接 return（点了无反应）→ 改打开播放页，让错误区说话。
+            guard verified.unavailableReason == nil, verified.isPlayableNow else {
+                path.append(verified)
+                return
+            }
             let latestResume = library.resumeSeconds(for: verified)
             if player.errorText != nil || ContinueListening.shouldReopenAtListenMark(
                 currentID: player.isCurrent(verified) ? verified.id : nil,
@@ -683,7 +688,12 @@ struct LibraryView: View {
             pendingPlayTask?.cancel()
             pendingPlayTask = Task { @MainActor in
                 let verified = await library.verifyEpisodeNow(episode)
-                guard !Task.isCancelled, verified.unavailableReason == nil else { return }
+                guard !Task.isCancelled else { return }
+                // 第八十九关：迷你条校验失败同样打开播放页，避免静默。
+                guard verified.unavailableReason == nil else {
+                    path.append(verified)
+                    return
+                }
                 player.open(verified, resumeAt: library.resumeSeconds(for: verified))
             }
         }

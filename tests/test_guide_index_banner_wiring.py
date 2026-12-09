@@ -1667,3 +1667,54 @@ class ChromeTransportA11yWhenDisabledEightyEighth(unittest.TestCase):
         src = self.CHROME.read_text(encoding="utf-8")
         self.assertEqual(src.count('.accessibilityLabel("后退 15 秒")'), 2)
         self.assertEqual(src.count('.accessibilityLabel("前进 15 秒")'), 1)
+
+
+class LibraryVerifyFailOpensPlayerEightyNinth(unittest.TestCase):
+    """第八十九关（失败静默）：资料库点播放后异步校验失败时，打开播放页而不是无反应。
+    旧：`playFromLibrary` / `toggleMini` 的 verify Task 在 `unavailableReason != nil`（或 play 路径
+    再加 `!isPlayableNow`）时直接 `return` → 用户点了圆钮后界面无变化（t138u 换角度）。
+    新：校验失败时 `path.append(verified)`，进入播放页由错误区展示既有原因；成功路径不变。"""
+
+    LIBRARY = APP / "LibraryView.swift"
+
+    def _play_from_library(self) -> str:
+        src = self.LIBRARY.read_text(encoding="utf-8")
+        start = src.index("    private func playFromLibrary(_ episode: Episode) {")
+        return src[start:src.index("\n    }\n", start)]
+
+    def _toggle_mini(self) -> str:
+        src = self.LIBRARY.read_text(encoding="utf-8")
+        start = src.index("    private func toggleMini(_ episode: Episode) {")
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_play_from_library_opens_on_verify_fail(self) -> None:
+        body = self._play_from_library()
+        self.assertIn("let verified = await library.verifyEpisodeNow(episode)", body)
+        self.assertIn("path.append(verified)", body)
+        self.assertNotRegex(
+            body,
+            r"guard !Task\.isCancelled, verified\.unavailableReason == nil, verified\.isPlayableNow else \{ return \}",
+        )
+        self.assertIn(
+            "guard verified.unavailableReason == nil, verified.isPlayableNow else {\n"
+            "                path.append(verified)\n"
+            "                return\n"
+            "            }",
+            body,
+        )
+
+    def test_toggle_mini_opens_on_verify_unavailable(self) -> None:
+        body = self._toggle_mini()
+        self.assertIn("path.append(verified)", body)
+        self.assertNotRegex(
+            body,
+            r"guard !Task\.isCancelled, verified\.unavailableReason == nil else \{ return \}",
+        )
+
+    def test_unplayable_still_opens_player_before_verify(self) -> None:
+        body = self._play_from_library()
+        self.assertIn("guard episode.isPlayableNow else {\n            path.append(episode)\n            return\n        }", body)
+
+    def test_unavailable_guard_unchanged(self) -> None:
+        body = self._play_from_library()
+        self.assertIn("guard episode.unavailableReason == nil else { return }", body)
