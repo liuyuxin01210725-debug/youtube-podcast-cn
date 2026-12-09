@@ -762,12 +762,23 @@ private struct EpisodeCaptionsPane: View {
         return text
     }
 
+    /// 第一百零九关（点了没反应 / 假指路）：performPolicySeek 开头还有
+    /// `episode.unavailableReason == nil, episode.isPlayableNow, player.isCurrent(episode)`。
+    /// 前两项已让 nodesSeekable / linesSeekable 为 false（行不是按钮）；player.isCurrent 没有。
+    /// 播放页 onAppear 调 openEpisode()，本集未校验时 player.open 要等异步 verifyEpisodeNow，
+    /// 这段时间播放器可能还停在上一集或没有当前集：轻点分段 / 译稿句静默不跳、不变灰、提示仍说「点…跳转」。
+    /// 新：与字幕搜索命中、先听这几段等同口径，播放器当前集不是本集时也算挡住轻点；只挡轻点，长按仍开句级底栏。
+    private var captionJumpBlocked: Bool {
+        captionJumpBlockedReason != nil || !player.isCurrent(episode)
+    }
+
     /// 第一百零六关（读屏与实际行为不一致）：第一百零五关在播放器有错误时把 hint 整句换成错误句，
     /// 读屏用户听不到长按仍能打开句级底栏（复制 / 留一句 / 对应原文仍可用）。
     /// 新：错误句 + 「长按仍可打开句级底栏。」；不恢复「轻点跳转」。无错误时原句不变。
     private var captionJumpHint: String {
         guard let reason = captionJumpBlockedReason else {
-            return "轻点跳转，长按打开句级底栏"
+            // 第一百零九关：播放器当前集不是本集、又没有错误句时，没有可复用的原因句；只去掉「轻点跳转」。
+            return captionJumpBlocked ? "长按仍可打开句级底栏。" : "轻点跳转，长按打开句级底栏"
         }
         let sentence = reason.hasSuffix("。") ? reason : reason + "。"
         return sentence + "长按仍可打开句级底栏。"
@@ -1244,9 +1255,9 @@ private struct EpisodeCaptionsPane: View {
         // 只对提示把可跳当作 false，落到既有的「长按任意一段 / 一句打开句级底栏」；行本身是否为按钮不变。
         if let hintText = EpisodeCaptionsHintPolicy.hintText(
             hasNodes: hasNodes,
-            canSeekNodes: nodesSeekable && captionJumpBlockedReason == nil,
+            canSeekNodes: nodesSeekable && !captionJumpBlocked,
             hasLines: hasLines,
-            canSeekLines: linesSeekable && captionJumpBlockedReason == nil,
+            canSeekLines: linesSeekable && !captionJumpBlocked,
             hasSeekableTranscript: reading.hasSeekableTranscript
         ), !dismissedCaptionTip {
             HStack(spacing: 8) {
@@ -1278,13 +1289,13 @@ private struct EpisodeCaptionsPane: View {
                     if nodesSeekable {
                         Button {
                             // 第一百零五关：播放器有错误时不跳（不用 .disabled，避免连带挡掉长按打开句级底栏）。
-                            guard captionJumpBlockedReason == nil else { return }
+                            guard !captionJumpBlocked else { return }
                             onJumpNode(node, reading)
                         } label: {
                             nodeRowLabel(node: node, isActive: isActive)
                         }
                         .buttonStyle(.plain)
-                        .opacity(captionJumpBlockedReason == nil ? 1 : 0.35)
+                        .opacity(captionJumpBlocked ? 1 : 0.35)
                         .simultaneousGesture(
                             LongPressGesture(minimumDuration: 0.45).onEnded { _ in
                                 onOpenNodeSheet(node, reading, true)
@@ -1342,7 +1353,7 @@ private struct EpisodeCaptionsPane: View {
                 if linesSeekable, let seconds = line.seekSeconds {
                     Button {
                         // 第一百零五关：同分段，播放器有错误时不跳；长按仍可打开句级底栏。
-                        guard captionJumpBlockedReason == nil else { return }
+                        guard !captionJumpBlocked else { return }
                         onJumpLine(line, reading)
                     } label: {
                         HStack(alignment: .top, spacing: 12) {
@@ -1367,7 +1378,7 @@ private struct EpisodeCaptionsPane: View {
                             onOpenLineSheet(index, line, reading)
                         }
                     )
-                    .opacity(captionJumpBlockedReason == nil ? 1 : 0.35)
+                    .opacity(captionJumpBlocked ? 1 : 0.35)
                     .id("paragraph-\(index)")
                     .accessibilityIdentifier("player.reading.paragraph.\(index)")
                     .accessibilityHint(captionJumpHint)
