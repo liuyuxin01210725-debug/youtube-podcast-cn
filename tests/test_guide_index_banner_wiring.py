@@ -1937,3 +1937,55 @@ class StarDeepExtractBannerNinetySixth(unittest.TestCase):
         names = {p.name for p in store_hits}
         self.assertIn("PlayerView.swift", names)
 
+class RetryOnlyWhenRecoverableNinetySeventh(unittest.TestCase):
+    """第九十七关（假指路）：「重新读取」只在可能有效的播放器错误时显示。
+    旧：`unavailableReason?.rawValue ?? player.errorText` 有值就画「重新读取」；
+    对「本集音频暂不可用」「本集版本暂时无法确认」，`onRetry`→`library.reload()`+
+    `openEpisode(force:)` 不会重验（`verifyEpisodeNow` 在 `unavailableReason != nil` 时直接
+    返回原集；`openEpisode` 对已 unavailable 直接 `player.open` 同集）→ 按钮假指路（t140u）。
+    新：仅 `episode.unavailableReason == nil` 时显示按钮（保留 iCloud 下载中 / 打不开 /
+    未能恢复位置等 errorText）；错误正文仍显示。onRetry 闭包不变。"""
+
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+    PLAYER = APP / "PlayerView.swift"
+    LIBRARY = APP / "LibraryStore.swift"
+    EPISODE = APP / "Episode.swift"
+
+    def test_retry_gated_on_nil_unavailable(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertIn("if episode.unavailableReason == nil {", src)
+        self.assertIn('Button("重新读取", action: onRetry)', src)
+        # 按钮必须包在 unavailable == nil 分支内，不能与 Text(errorText) 同级无条件。
+        start = src.index("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {")
+        block = src[start:src.index("\n            }\n", start)]
+        self.assertIn("if episode.unavailableReason == nil {", block)
+        btn_at = block.index('Button("重新读取", action: onRetry)')
+        gate_at = block.index("if episode.unavailableReason == nil {")
+        self.assertLess(gate_at, btn_at)
+
+    def test_old_ungated_retry_caught(self) -> None:
+        """证明能抓旧行为：错误 VStack 里若无条件直接 Button 重新读取则失败。"""
+        src = self.CHROME.read_text(encoding="utf-8")
+        start = src.index("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {")
+        block = src[start:src.index("\n            }\n", start)]
+        # 旧写法：Text 后直接 Button，中间没有 unavailable == nil 闸。
+        self.assertNotRegex(
+            block,
+            r'Text\(errorText\)[\s\S]*?\.multilineTextAlignment\(\.center\)\n\s+Button\("重新读取"',
+        )
+
+    def test_unavailable_copy_unchanged(self) -> None:
+        src = self.EPISODE.read_text(encoding="utf-8")
+        self.assertIn('case audio = "本集音频暂不可用"', src)
+        self.assertIn('case revision = "本集版本暂时无法确认"', src)
+
+    def test_verify_still_skips_already_unavailable(self) -> None:
+        src = self.LIBRARY.read_text(encoding="utf-8")
+        start = src.index("    func verifyEpisodeNow(_ episode: Episode) async -> Episode {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("current.unavailableReason == nil", body)
+
+    def test_on_retry_wiring_unchanged(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        self.assertIn("onRetry: {\n                    library.reload()\n                    openEpisode(force: true)\n                }", src)
+
