@@ -125,7 +125,7 @@ struct PlayerView: View {
 
             // 第九十六关：ExtractStore.banner 旧只写入、无 View 读取；星标深抽失败（无译稿/缺密钥等）
             // 在播放页无反馈。展示既有 summaryLine，不新编文案。
-            if let banner = extracts.banner {
+            if let banner = extracts.banner?.text(for: episode.id) {
                 Text(banner)
                     .font(.system(size: 13))
                     .foregroundStyle(WarmPaperColor.inkSecondary)
@@ -297,9 +297,6 @@ struct PlayerView: View {
         } message: {
             let status = EpisodeContentStatus.resolve(episode: episode)
             Text("\(episode.dateLabel) · \(status.primaryLabel) · \(status.detailLabel)")
-        }
-        .onChange(of: episode.id) { _, _ in
-            extracts.banner = nil
         }
         .onAppear {
             viewActive = true
