@@ -354,8 +354,12 @@ struct EpisodePlayerChromeView: View {
         player.duration > 1 ? player.duration : max(episode.durationSec ?? 0, 1)
     }
 
+    /// 第一百一十三关（同屏矛盾 / 点了没反应）：播放页出现时本集未校验，player.open 要等异步 verifyEpisodeNow，
+    /// 这段时间播放器可能停在上一集。顶栏标题是本页 episode.title，但播放/暂停 toggle、快进退 skip、进度条 seek
+    /// 都作用在播放器当前加载的内容上，会控制上一集（或没有内容时点了没反应），旧只看 errorText / unavailableReason。
+    /// 新：与字幕正文（第一百零九关）、导读要点（第一百一十二关）同口径，播放器当前集不是本集时也禁用置灰。
     private var transportDisabled: Bool {
-        player.errorText != nil || episode.unavailableReason != nil
+        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode)
     }
 
     /// 第八十八关：播控禁用时读屏改读既有错误/不可用原因，避免仍说「播放」像还能点。

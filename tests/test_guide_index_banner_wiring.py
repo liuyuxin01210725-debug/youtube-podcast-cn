@@ -1657,7 +1657,7 @@ class ChromeTransportA11yWhenDisabledEightyEighth(unittest.TestCase):
         src = self.CHROME.read_text(encoding="utf-8")
         self.assertIn(
             "    private var transportDisabled: Bool {\n"
-            "        player.errorText != nil || episode.unavailableReason != nil\n"
+            "        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode)\n"
             "    }",
             src,
         )
@@ -1832,7 +1832,7 @@ class ChromeScrubberDisabledOnErrorNinetyThird(unittest.TestCase):
         self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
         self.assertIn(
             "    private var transportDisabled: Bool {\n"
-            "        player.errorText != nil || episode.unavailableReason != nil\n"
+            "        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode)\n"
             "    }",
             src,
         )
@@ -2567,3 +2567,52 @@ class GuidePointJumpBlockedWhenPlayerNotCurrentHundredTwelfth(unittest.TestCase)
         start = src.index("    private func jump(_ row: ListenViewpoint) -> Bool {")
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("player.jumpContinue(episode: episode", body)
+
+
+class ChromeTransportBlockedWhenPlayerNotCurrentHundredThirteenth(unittest.TestCase):
+    """第一百一十三关（同屏矛盾 / 点了没反应）：播放页顶栏播控在「播放器当前集不是本集」时会控制上一集。
+    播放页 onAppear → openEpisode()，本集未校验时 player.open 等异步 verifyEpisodeNow，这段时间播放器可能停在上一集。
+    顶栏标题是本页 episode.title；播放/暂停 player.toggle()、快进退 player.skip、进度条 player.seek
+    作用在播放器当前加载的内容上，不看是不是本集。
+    旧：transportDisabled = player.errorText != nil || episode.unavailableReason != nil。
+    新：再加 || !player.isCurrent(episode)；折叠态、展开态的播放/暂停、后退/前进 15 秒、进度条都接这个判断。
+    进度条置灰 transportDisabled ? 0.4 : 1 方向不变（禁用时 0.4）。
+    读屏在禁用且无原因句时退回按钮名「播放」/「后退 15 秒」/「播放进度」，不新编原因句，不改。"""
+
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+    MODEL = APP / "PlayerModel.swift"
+
+    def _src(self) -> str:
+        return self.CHROME.read_text(encoding="utf-8")
+
+    def _disabled_body(self) -> str:
+        src = self._src()
+        start = src.index("    private var transportDisabled: Bool {")
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_transport_disabled_includes_not_current(self) -> None:
+        self.assertIn(
+            "player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode)",
+            self._disabled_body(),
+        )
+
+    def test_all_transport_controls_use_transport_disabled(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
+        self.assertIn("disabled: transportDisabled,", src)
+
+    def test_scrubber_opacity_direction_unchanged(self) -> None:
+        src = self._src()
+        self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
+        self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
+
+    def test_controls_act_on_loaded_player_content(self) -> None:
+        model = self.MODEL.read_text(encoding="utf-8")
+        start = model.index("    func toggle() {")
+        self.assertNotIn("isCurrent", model[start:model.index("\n    }\n", start)])
+        start = model.index("    func skip(_ delta: Double) {")
+        self.assertNotIn("isCurrent", model[start:model.index("\n    }\n", start)])
+
+    def test_old_gate_without_not_current_is_caught(self) -> None:
+        """证明能抓旧行为：旧 transportDisabled 不含 !player.isCurrent(episode)。"""
+        self.assertIn("!player.isCurrent(episode)", self._disabled_body())
