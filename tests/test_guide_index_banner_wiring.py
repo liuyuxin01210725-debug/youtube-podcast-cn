@@ -2332,3 +2332,43 @@ class CaptionsBlockedHintKeepsLongPressHundredSixth(unittest.TestCase):
         self.assertIn("guard captionJumpBlockedReason == nil else { return }\n                        onJumpLine(line, reading)", src)
         self.assertIn("onOpenNodeSheet(node, reading, true)", src)
         self.assertIn("onOpenLineSheet(index, line, reading)", src)
+
+
+class CaptionsTipNoTapJumpOnPlayerErrorHundredSeventh(unittest.TestCase):
+    """第一百零七关（同屏矛盾 / 假指路）：字幕页操作提示条在播放器有错误时仍说「点分段 / 译稿句跳转」。
+    旧：提示按 nodesSeekable / linesSeekable 取句；这两个不含 player.errorText，
+    而第一百零五关起播放器有错误时轻点分段 / 译稿句已不跳。提示指路到一个点了没反应的动作。
+    新：只对提示把可跳当作 false（&& captionJumpBlockedReason == nil），
+    落到既有句「长按任意一段打开句级底栏」/「长按任意一句打开句级底栏」。
+    行是否为按钮、长按手势、提示策略本身的分支不变。"""
+
+    PLAYER = APP / "PlayerView.swift"
+    POLICY = APP / "EpisodePresentationPolicy.swift"
+
+    def _tip_call(self) -> str:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("        if let hintText = EpisodeCaptionsHintPolicy.hintText(")
+        return src[start:src.index("), !dismissedCaptionTip {", start)]
+
+    def test_tip_treats_player_error_as_not_seekable(self) -> None:
+        body = self._tip_call()
+        self.assertIn("canSeekNodes: nodesSeekable && captionJumpBlockedReason == nil,", body)
+        self.assertIn("canSeekLines: linesSeekable && captionJumpBlockedReason == nil,", body)
+
+    def test_old_tip_gate_is_caught(self) -> None:
+        """证明能抓旧行为：旧 `canSeekNodes: nodesSeekable,` 单独传参不再存在。"""
+        body = self._tip_call()
+        self.assertNotIn("canSeekNodes: nodesSeekable,\n", body)
+        self.assertNotIn("canSeekLines: linesSeekable,\n", body)
+
+    def test_rows_still_buttons_when_seekable(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        self.assertIn("                    if nodesSeekable {\n                        Button {", src)
+        self.assertIn("                if linesSeekable, let seconds = line.seekSeconds {\n                    Button {", src)
+
+    def test_policy_has_long_press_only_sentences(self) -> None:
+        policy = self.POLICY.read_text(encoding="utf-8")
+        start = policy.index("enum EpisodeCaptionsHintPolicy {")
+        body = policy[start:]
+        self.assertIn('return "长按任意一句打开句级底栏"', body)
+        self.assertIn('return "长按任意一段打开句级底栏"', body)
