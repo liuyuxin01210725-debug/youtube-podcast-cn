@@ -2256,14 +2256,14 @@ class CaptionsTapJumpBlockedOnPlayerErrorHundredFifth(unittest.TestCase):
     def test_node_tap_guarded_without_disabling_row(self) -> None:
         body = self._node_button()
         self.assertIn("guard !captionJumpBlocked else { return }\n                            onJumpNode(node, reading)", body)
-        self.assertIn(".opacity(captionJumpBlocked ? 1 : 0.35)", body)
+        self.assertIn(".opacity(captionJumpBlocked ? 0.35 : 1)", body)
         self.assertNotIn(".disabled(", body)
         self.assertIn("LongPressGesture(minimumDuration: 0.45).onEnded { _ in\n                                onOpenNodeSheet(node, reading, true)", body)
 
     def test_line_tap_guarded_without_disabling_row(self) -> None:
         body = self._line_button()
         self.assertIn("guard !captionJumpBlocked else { return }\n                        onJumpLine(line, reading)", body)
-        self.assertIn(".opacity(captionJumpBlocked ? 1 : 0.35)", body)
+        self.assertIn(".opacity(captionJumpBlocked ? 0.35 : 1)", body)
         self.assertNotIn(".disabled(", body)
         self.assertIn("LongPressGesture(minimumDuration: 0.45).onEnded { _ in\n                            onOpenLineSheet(index, line, reading)", body)
 
@@ -2419,7 +2419,7 @@ class CaptionsTapJumpBlockedWhenPlayerNotCurrentHundredNinth(unittest.TestCase):
     def test_tap_opacity_tip_use_blocked(self) -> None:
         src = self._src()
         self.assertEqual(src.count("guard !captionJumpBlocked else { return }"), 2)
-        self.assertEqual(src.count(".opacity(captionJumpBlocked ? 1 : 0.35)"), 2)
+        self.assertEqual(src.count(".opacity(captionJumpBlocked ? 0.35 : 1)"), 2)
         self.assertIn("canSeekNodes: nodesSeekable && !captionJumpBlocked,", src)
         self.assertIn("canSeekLines: linesSeekable && !captionJumpBlocked,", src)
 
@@ -2443,3 +2443,33 @@ class CaptionsTapJumpBlockedWhenPlayerNotCurrentHundredNinth(unittest.TestCase):
         self.assertNotIn("guard captionJumpBlockedReason == nil else { return }", src)
         self.assertNotIn("captionJumpBlockedReason == nil ? 1 : 0.35", src)
         self.assertNotIn("&& captionJumpBlockedReason == nil,", src)
+
+
+class CaptionsBlockedOpacityDirectionHundredTenth(unittest.TestCase):
+    """第一百一十关（置灰写反，编译修补）：第一百零九关把置灰从
+    `.opacity(captionJumpBlockedReason == nil ? 1 : 0.35)` 改名为 captionJumpBlocked 时，
+    三元两个结果没跟着对调，写成了 `.opacity(captionJumpBlocked ? 1 : 0.35)`。
+    captionJumpBlocked 为真表示挡住：正常能播、播放器就是本集时字幕正文反而变灰；
+    播放器有错误或还没切到本集、轻点不跳时反而正常亮度。
+    新：`.opacity(captionJumpBlocked ? 0.35 : 1)`——挡住时 0.35，能跳时 1。
+    轻点 guard !captionJumpBlocked、提示条 && !captionJumpBlocked、长按不变。"""
+
+    PLAYER = APP / "PlayerView.swift"
+
+    def _src(self) -> str:
+        return self.PLAYER.read_text(encoding="utf-8")
+
+    def test_blocked_is_dim_unblocked_is_full(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count(".opacity(captionJumpBlocked ? 0.35 : 1)"), 2)
+
+    def test_reversed_opacity_is_caught(self) -> None:
+        """证明能抓写反：第一百零九关的反写法 `.opacity(captionJumpBlocked ? 1 : 0.35)` 不得出现。"""
+        self.assertNotIn(".opacity(captionJumpBlocked ? 1 : 0.35)", self._src())
+
+    def test_tap_guard_and_tip_direction_unchanged(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count("guard !captionJumpBlocked else { return }"), 2)
+        self.assertIn("canSeekNodes: nodesSeekable && !captionJumpBlocked,", src)
+        self.assertIn("canSeekLines: linesSeekable && !captionJumpBlocked,", src)
+        self.assertNotIn(".disabled(captionJumpBlocked", src)
