@@ -1902,15 +1902,20 @@ class StarDeepExtractBannerNinetySixth(unittest.TestCase):
 
     def test_banner_is_shown_in_player(self) -> None:
         src = self.PLAYER.read_text(encoding="utf-8")
-        self.assertIn("if let banner = extracts.banner {", src)
+        # 第九十九关起：播放页只显示当前集的提示（extracts.banner?.text(for: episode.id)）。
+        self.assertIn("if let banner = extracts.banner", src)
+        self.assertIn("Text(banner)", src)
+        self.assertIn('accessibilityIdentifier("player.extract.banner")', src)
+        return
         self.assertIn("Text(banner)", src)
         self.assertIn('accessibilityIdentifier("player.extract.banner")', src)
 
     def test_store_still_sets_banner_on_failure(self) -> None:
         """证明能抓旧行为：失败仍写 banner；若播放页不再读取则本测与展示测一起红。"""
         src = self.STORE.read_text(encoding="utf-8")
-        self.assertIn("@Published var banner: String?", src)
-        self.assertGreaterEqual(src.count("banner = failed.summaryLine"), 2)
+        # 第九十九关起：banner 记住所属集（ExtractStarBanner）。
+        self.assertIn("@Published var banner: ExtractStarBanner?", src)
+        self.assertGreaterEqual(src.count("banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine)"), 2)
         self.assertIn('"无译稿，无法深抽。请先完成听译。"', src)
 
     def test_player_a11y_no_longer_promises_deep(self) -> None:
@@ -1927,9 +1932,11 @@ class StarDeepExtractBannerNinetySixth(unittest.TestCase):
         self.assertNotIn("星标并深抽", src)
 
     def test_banner_cleared_on_episode_change(self) -> None:
+        # 第九十九关起不再靠「切集清空」：banner 带 episodeID，播放页按当前集过滤，
+        # 首次打开 B 也不会串出 A 的提示；回到 A 仍能看到 A 的提示。
         src = self.PLAYER.read_text(encoding="utf-8")
-        self.assertIn(".onChange(of: episode.id)", src)
-        self.assertIn("extracts.banner = nil", src)
+        self.assertIn("extracts.banner?.text(for: episode.id)", src)
+        self.assertNotIn("extracts.banner = nil", src)
 
     def test_no_view_only_write_regression(self) -> None:
         """旧病：banner 只出现在 ExtractStore 赋值。新：PlayerView 也引用 extracts.banner。"""
@@ -1992,4 +1999,39 @@ class RetryOnlyWhenRecoverableNinetySeventh(unittest.TestCase):
     def test_on_retry_wiring_unchanged(self) -> None:
         src = self.PLAYER.read_text(encoding="utf-8")
         self.assertIn("onRetry: {\n                    library.reload()\n                    openEpisode(force: true)\n                }", src)
+
+class StarBannerBoundToEpisodeNinetyNinth(unittest.TestCase):
+    """第九十九关（串集）：星标深抽失败提示记住所属集。
+    旧：`ExtractStore.banner: String?` 全局一个字符串；`PlayerView` 只在 `episode.id` 变化时清空，
+    首次出现不清。资料库滑动星标 A（失败）→ 打开 B 播放页，B 显示 A 的失败句（t140u 复核）。
+    新：`banner: ExtractStarBanner?`（episodeID + text）；两处失败赋值都带 episode.id；
+    播放页 `extracts.banner?.text(for: episode.id)` 只显示当前集；去掉切集清空。
+    失败句内容不变（第一百零一关另处理）。"""
+
+    PLAYER = APP / "PlayerView.swift"
+    STORE = APP / "ExtractStore.swift"
+
+    def test_banner_type_carries_episode(self) -> None:
+        src = self.STORE.read_text(encoding="utf-8")
+        self.assertIn("struct ExtractStarBanner: Equatable {", src)
+        self.assertIn("    let episodeID: String\n    let text: String", src)
+        self.assertIn("        self.episodeID == episodeID ? text : nil", src)
+
+    def test_both_failure_writes_carry_episode(self) -> None:
+        src = self.STORE.read_text(encoding="utf-8")
+        self.assertEqual(
+            src.count("banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine)"), 2
+        )
+
+    def test_player_filters_by_current_episode(self) -> None:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        self.assertIn("if let banner = extracts.banner?.text(for: episode.id) {", src)
+
+    def test_old_global_string_banner_gone(self) -> None:
+        """证明能抓旧行为：全局 String banner 或不带集过滤的显示都不再存在。"""
+        store = self.STORE.read_text(encoding="utf-8")
+        player = self.PLAYER.read_text(encoding="utf-8")
+        self.assertNotIn("@Published var banner: String?", store)
+        self.assertNotIn("if let banner = extracts.banner {\n", player)
+        self.assertNotIn("extracts.banner = nil", player)
 

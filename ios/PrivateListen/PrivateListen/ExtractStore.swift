@@ -10,7 +10,9 @@ final class ExtractStore: ObservableObject {
     @Published private(set) var starred: Set<String> = []
     /// 正在重抽、但界面仍展示上一包要点时为 true。
     @Published private(set) var refreshing: Set<String> = []
-    @Published var banner: String?
+    /// 第九十九关：星标深抽失败提示记住是哪一集（episode.id）。旧为全局一个字符串，
+    /// 在资料库星标 A 失败后打开 B 的播放页会显示 A 的失败句（播放页只在 episode.id 变化时清空，首次出现不清）。
+    @Published var banner: ExtractStarBanner?
 
     private let starKey = "PrivateListen.starred"
     private var runningTasks: [String: Task<Void, Never>] = [:]
@@ -131,7 +133,7 @@ final class ExtractStore: ObservableObject {
                 reason: "no_transcript",
                 summary: "无译稿，无法深抽。请先完成听译。"
             )
-            banner = failed.summaryLine
+            banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine)
             publishIfNoShowable(episode, failed)
             return
         }
@@ -336,7 +338,7 @@ final class ExtractStore: ObservableObject {
                     reason: reason,
                     summary: error.localizedDescription
                 )
-                banner = failed.summaryLine
+                banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine)
                 publishIfNoShowable(episode, failed)
             }
         }
@@ -615,5 +617,16 @@ final class ExtractStore: ObservableObject {
             lines.append("")
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// 第九十九关：星标深抽失败提示 + 所属集。
+struct ExtractStarBanner: Equatable {
+    let episodeID: String
+    let text: String
+
+    /// 只有当前集自己的提示才显示。
+    func text(for episodeID: String) -> String? {
+        self.episodeID == episodeID ? text : nil
     }
 }
