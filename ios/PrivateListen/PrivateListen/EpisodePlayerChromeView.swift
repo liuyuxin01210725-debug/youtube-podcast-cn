@@ -349,8 +349,14 @@ struct EpisodePlayerChromeView: View {
         player.errorText != nil || episode.unavailableReason != nil
     }
 
+    /// 第八十八关：播控禁用时读屏改读既有错误/不可用原因，避免仍说「播放」像还能点。
     private var transportAccessibilityLabel: String {
-        player.isPlaying ? "暂停" : "播放"
+        if transportDisabled {
+            return episode.unavailableReason?.rawValue
+                ?? player.errorText
+                ?? (player.isPlaying ? "暂停" : "播放")
+        }
+        return player.isPlaying ? "暂停" : "播放"
     }
 }
 
