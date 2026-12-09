@@ -283,9 +283,15 @@ struct EpisodePlayerChromeView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(WarmPaperColor.inkSecondary)
                         .multilineTextAlignment(.center)
-                    Button("重新读取", action: onRetry)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(WarmPaperColor.accentPrimary)
+                    // 第九十七关：unavailableReason（本集音频暂不可用 / 本集版本暂时无法确认）
+                    // 时 onRetry→reload+openEpisode 不会重验（verifyEpisodeNow 在已 unavailable 时直接返回；
+                    // openEpisode 对已 unavailable 直接 open 同集）→「重新读取」假指路。仅 player.errorText
+                    // 且无 unavailableReason 时显示（iCloud 下载中 / 打不开 / 恢复位置失败等）。
+                    if episode.unavailableReason == nil {
+                        Button("重新读取", action: onRetry)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(WarmPaperColor.accentPrimary)
+                    }
                 }
             }
 
