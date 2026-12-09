@@ -2473,3 +2473,43 @@ class CaptionsBlockedOpacityDirectionHundredTenth(unittest.TestCase):
         self.assertIn("canSeekNodes: nodesSeekable && !captionJumpBlocked,", src)
         self.assertIn("canSeekLines: linesSeekable && !captionJumpBlocked,", src)
         self.assertNotIn(".disabled(captionJumpBlocked", src)
+
+
+class ListenAlongNoteA11yNoJumpWhenBlockedHundredEleventh(unittest.TestCase):
+    """第一百一十一关（读屏与屏幕不一致）：听中笔记时间戳按钮在禁用且没有原因句时，读屏退回「跳到 时间」。
+    canJumpPlayback 含 player.isCurrent(episode)；jumpBlockedReason 只有 unavailableReason ?? errorText。
+    播放器当前集不是本集、又没有错误句时（例如本集未校验，player.open 还在等 verifyEpisodeNow），
+    按钮置灰禁用，读屏却念「跳到 …」，像还能跳。
+    新：这种情况改读屏幕上已显示的「时间，笔记正文」（与「先听这几段」同一拼法），不新编原因句。
+    可跳时仍「跳到 时间」；有原因句时仍读原因句。禁用条件、置灰方向不变。
+    关联点段禁用且无原因句时读的是屏幕上的点段原文，不含「跳到」，不改。
+    「回到刚才」禁用且无原因句时读的是屏幕上的按钮名「回到刚才 …」，不改。"""
+
+    SECTION = APP / "ListenAlongSection.swift"
+
+    def _note_label(self) -> str:
+        src = self.SECTION.read_text(encoding="utf-8")
+        start = src.index('.accessibilityIdentifier("player.listenAlong.note.')
+        return src[src.rindex(".accessibilityLabel(", 0, start):start]
+
+    def test_blocked_without_reason_reads_visible_time_and_text(self) -> None:
+        body = self._note_label()
+        self.assertIn(': (jumpBlockedReason ?? "\\(listenClock(note.positionSec))，\\(note.text)")', body)
+
+    def test_enabled_and_reason_branches_unchanged(self) -> None:
+        body = self._note_label()
+        self.assertIn('canJumpPlayback\n                        ? "跳到 \\(listenClock(note.positionSec))"', body)
+        self.assertIn("(jumpBlockedReason ??", body)
+
+    def test_old_jump_fallback_is_caught(self) -> None:
+        """证明能抓旧行为：禁用分支不再退回「跳到 时间」。"""
+        body = self._note_label()
+        self.assertNotIn('jumpBlockedReason ?? "跳到', body)
+
+    def test_disabled_and_opacity_direction_unchanged(self) -> None:
+        src = self.SECTION.read_text(encoding="utf-8")
+        start = src.index("    private func noteRow(")
+        body = src[start:src.index('.accessibilityIdentifier("player.listenAlong.note.', start)]
+        self.assertIn(".disabled(!canJumpPlayback)", body)
+        self.assertIn(".opacity(canJumpPlayback ? 1 : 0.35)", body)
+        self.assertNotIn(".opacity(canJumpPlayback ? 0.35 : 1)", body)
