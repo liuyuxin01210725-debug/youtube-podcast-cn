@@ -2268,7 +2268,8 @@ class CaptionsTapJumpBlockedOnPlayerErrorHundredFifth(unittest.TestCase):
         self.assertIn("LongPressGesture(minimumDuration: 0.45).onEnded { _ in\n                            onOpenLineSheet(index, line, reading)", body)
 
     def test_hint_reads_error_instead_of_tap_jump(self) -> None:
-        hint = '.accessibilityHint(captionJumpBlockedReason ?? "轻点跳转，长按打开句级底栏")'
+        # 第一百零六关起：hint 改为 captionJumpHint（错误句 + 长按仍可打开句级底栏），仍不含「轻点跳转」承诺。
+        hint = '.accessibilityHint(captionJumpHint)'
         self.assertIn(hint, self._node_button())
         self.assertIn(hint, self._line_button())
 
@@ -2286,3 +2287,48 @@ class CaptionsTapJumpBlockedOnPlayerErrorHundredFifth(unittest.TestCase):
         self.assertIn("actions.append(.copy)", body)
         self.assertIn("actions.append(.viewOriginal)", body)
         self.assertIn("actions.append(.note)", body)
+
+
+class CaptionsBlockedHintKeepsLongPressHundredSixth(unittest.TestCase):
+    """第一百零六关（读屏与实际行为不一致）：第一百零五关在播放器有错误时，
+    字幕页分段 / 译稿句读屏 hint 整句换成播放器错误句；长按打开句级底栏其实仍可用
+    （底栏复制 / 留一句 / 对应原文可用），读屏用户听不到「还能长按」。
+    新：captionJumpHint = 错误句（补句号）+ 「长按仍可打开句级底栏。」；不恢复「轻点跳转」。
+    无错误时仍为「轻点跳转，长按打开句级底栏」。点击不跳与置灰（第一百零五关）不变。"""
+
+    PLAYER = APP / "PlayerView.swift"
+
+    def _src(self) -> str:
+        return self.PLAYER.read_text(encoding="utf-8")
+
+    def _hint_body(self) -> str:
+        src = self._src()
+        start = src.index("    private var captionJumpHint: String {")
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_blocked_hint_combines_error_and_long_press(self) -> None:
+        body = self._hint_body()
+        self.assertIn("guard let reason = captionJumpBlockedReason else {", body)
+        self.assertIn('return "轻点跳转，长按打开句级底栏"', body)
+        self.assertIn('let sentence = reason.hasSuffix("。") ? reason : reason + "。"', body)
+        self.assertIn('return sentence + "长按仍可打开句级底栏。"', body)
+
+    def test_both_caption_rows_use_combined_hint(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count(".accessibilityHint(captionJumpHint)"), 2)
+
+    def test_old_error_only_hint_is_caught(self) -> None:
+        """证明能抓旧行为：第一百零五关的 `.accessibilityHint(captionJumpBlockedReason ?? …)` 不再存在。"""
+        self.assertNotIn(".accessibilityHint(captionJumpBlockedReason ??", self._src())
+
+    def test_blocked_hint_does_not_promise_tap_jump(self) -> None:
+        body = self._hint_body()
+        tail = body[body.index('let sentence ='):]
+        self.assertNotIn("轻点跳转", tail)
+
+    def test_tap_guard_and_long_press_unchanged(self) -> None:
+        src = self._src()
+        self.assertIn("guard captionJumpBlockedReason == nil else { return }\n                            onJumpNode(node, reading)", src)
+        self.assertIn("guard captionJumpBlockedReason == nil else { return }\n                        onJumpLine(line, reading)", src)
+        self.assertIn("onOpenNodeSheet(node, reading, true)", src)
+        self.assertIn("onOpenLineSheet(index, line, reading)", src)

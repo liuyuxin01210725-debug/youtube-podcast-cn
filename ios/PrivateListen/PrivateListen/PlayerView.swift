@@ -762,6 +762,17 @@ private struct EpisodeCaptionsPane: View {
         return text
     }
 
+    /// 第一百零六关（读屏与实际行为不一致）：第一百零五关在播放器有错误时把 hint 整句换成错误句，
+    /// 读屏用户听不到长按仍能打开句级底栏（复制 / 留一句 / 对应原文仍可用）。
+    /// 新：错误句 + 「长按仍可打开句级底栏。」；不恢复「轻点跳转」。无错误时原句不变。
+    private var captionJumpHint: String {
+        guard let reason = captionJumpBlockedReason else {
+            return "轻点跳转，长按打开句级底栏"
+        }
+        let sentence = reason.hasSuffix("。") ? reason : reason + "。"
+        return sentence + "长按仍可打开句级底栏。"
+    }
+
     private var canSeekNodes: Bool {
         guard let reading else { return false }
         return !reading.nodes.isEmpty && canSeekEpisodeRuntime
@@ -1279,7 +1290,7 @@ private struct EpisodeCaptionsPane: View {
                         .accessibilityIdentifier("player.reading.node.\(node.id)")
                         .accessibilityValue(isActive ? "当前段" : "")
                         // 第一百零五关：播放器有错误时轻点不跳，读屏不再说「轻点跳转」，改读既有错误句。
-                        .accessibilityHint(captionJumpBlockedReason ?? "轻点跳转，长按打开句级底栏")
+                        .accessibilityHint(captionJumpHint)
 
                         if isActive {
                             Button {
@@ -1356,7 +1367,7 @@ private struct EpisodeCaptionsPane: View {
                     .opacity(captionJumpBlockedReason == nil ? 1 : 0.35)
                     .id("paragraph-\(index)")
                     .accessibilityIdentifier("player.reading.paragraph.\(index)")
-                    .accessibilityHint(captionJumpBlockedReason ?? "轻点跳转，长按打开句级底栏")
+                    .accessibilityHint(captionJumpHint)
                 } else {
                     Text(line.displayText)
                         .font(WarmPaperFont.readingBody())
