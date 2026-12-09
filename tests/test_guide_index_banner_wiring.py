@@ -1663,10 +1663,11 @@ class ChromeTransportA11yWhenDisabledEightyEighth(unittest.TestCase):
         self.assertEqual(src.count(".accessibilityLabel(transportAccessibilityLabel)"), 2)
         self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
 
-    def test_skip_labels_unchanged(self) -> None:
+    def test_skip_labels_wired(self) -> None:
+        # 第九十一关起：快进退标签经 skipAccessibilityLabel；此处只锁仍有后退/前进文案入口。
         src = self.CHROME.read_text(encoding="utf-8")
-        self.assertEqual(src.count('.accessibilityLabel("后退 15 秒")'), 2)
-        self.assertEqual(src.count('.accessibilityLabel("前进 15 秒")'), 1)
+        self.assertGreaterEqual(src.count("后退 15 秒"), 2)
+        self.assertGreaterEqual(src.count("前进 15 秒"), 1)
 
 
 class LibraryVerifyFailOpensPlayerEightyNinth(unittest.TestCase):
@@ -1751,3 +1752,36 @@ class ListenAlongDeleteFailedFeedbackNinetieth(unittest.TestCase):
         src = self.ALONG.read_text(encoding="utf-8")
         self.assertIn("if !listenAlongNotes.isReadOnly {", src)
         self.assertIn('Image(systemName: "trash")', src)
+
+
+class ChromeSkipA11yWhenDisabledNinetyFirst(unittest.TestCase):
+    """第九十一关（读屏 · 第八十八关姊妹）：快进退禁用时改读既有错误/不可用原因。
+    旧：.disabled(transportDisabled) 后仍 accessibilityLabel「后退/前进 15 秒」（t138u 换角度）。
+    新：skipAccessibilityLabel(_:) 禁用时优先 unavailableReason / errorText；可播时原标签。
+    播控禁用条件、跳秒逻辑不变。"""
+
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+
+    def test_skip_helper_reuses_reason(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        start = src.index("    private func skipAccessibilityLabel(_ enabledLabel: String) -> String {")
+        body = src[start:src.index("\n    }\n", start)]
+        self.assertIn("if transportDisabled {", body)
+        self.assertIn("episode.unavailableReason?.rawValue", body)
+        self.assertIn("player.errorText", body)
+
+    def test_skip_buttons_use_helper(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertEqual(src.count('skipAccessibilityLabel("后退 15 秒")'), 2)
+        self.assertEqual(src.count('skipAccessibilityLabel("前进 15 秒")'), 1)
+        self.assertNotIn('.accessibilityLabel("后退 15 秒")', src)
+        self.assertNotIn('.accessibilityLabel("前进 15 秒")', src)
+
+    def test_transport_a11y_from_eighty_eighth_kept(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertIn("private var transportAccessibilityLabel: String {", src)
+        self.assertEqual(src.count(".accessibilityLabel(transportAccessibilityLabel)"), 2)
+
+    def test_disabled_wiring_unchanged(self) -> None:
+        src = self.CHROME.read_text(encoding="utf-8")
+        self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
