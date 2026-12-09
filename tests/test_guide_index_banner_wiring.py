@@ -2015,7 +2015,8 @@ class StarBannerBoundToEpisodeNinetyNinth(unittest.TestCase):
         src = self.STORE.read_text(encoding="utf-8")
         self.assertIn("struct ExtractStarBanner: Equatable {", src)
         self.assertIn("    let episodeID: String\n    let text: String", src)
-        self.assertIn("        self.episodeID == episodeID ? text : nil", src)
+        # 第一百零一关起：返回 displayText（按集过滤不变）。
+        self.assertIn("        self.episodeID == episodeID ? displayText : nil", src)
 
     def test_both_failure_writes_carry_episode(self) -> None:
         src = self.STORE.read_text(encoding="utf-8")
@@ -2056,8 +2057,9 @@ class LibraryStarBannerHundredth(unittest.TestCase):
         start = src.index("    private func starBannerText(_ banner: ExtractStarBanner) -> String {")
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("library.episodes.first(where: { $0.id == banner.episodeID })", body)
-        self.assertIn('return "「\\(title)」：\\(banner.text)"', body)
-        self.assertIn("return banner.text", body)
+        # 第一百零一关起：显示 displayText（标题前缀不变）。
+        self.assertIn('return "「\\(title)」：\\(banner.displayText)"', body)
+        self.assertIn("return banner.displayText", body)
 
     def test_banner_row_after_library_message(self) -> None:
         src = self.LIBRARY.read_text(encoding="utf-8")
@@ -2070,4 +2072,58 @@ class LibraryStarBannerHundredth(unittest.TestCase):
     def test_player_binding_from_ninety_ninth_kept(self) -> None:
         src = self.PLAYER.read_text(encoding="utf-8")
         self.assertIn("if let banner = extracts.banner?.text(for: episode.id) {", src)
+
+class StarBannerPlainCopyHundredFirst(unittest.TestCase):
+    """第一百零一关（假指路 / 内部术语）：星标深抽失败提示屏幕上改为「已星标。这集暂时不能深抽。」
+    旧显示句：
+    - 「无译稿，无法深抽。请先完成听译。」：App 内没有听译入口（假指路）；
+    - 「未配置抽取密钥，无法深抽。已有要点会保留。」：密钥来自环境变量 SHENGJIAN_EXTRACT_API_KEY，手机无设置入口；
+    - 「真模型抽取尚未接线」：LiveExtractor.deepExtract 总是抛 notWired，内部术语。
+    新：ExtractStarBanner.displayText 把这三句映射为「已星标。这集暂时不能深抽。」（星标在失败之前已写入）；
+    播放页 text(for:) 与资料库 starBannerText 都用 displayText；extract 文件 summaryLine 与 studio 不改；
+    取消该集星标时清掉提示，避免与空心星矛盾。"""
+
+    STORE = APP / "ExtractStore.swift"
+    LIBRARY = APP / "LibraryView.swift"
+    PLAYER = APP / "PlayerView.swift"
+    MOCK = APP / "MockExtractor.swift"
+
+    def _banner_struct(self) -> str:
+        src = self.STORE.read_text(encoding="utf-8")
+        return src[src.index("struct ExtractStarBanner: Equatable {"):]
+
+    def test_display_maps_three_misleading_sentences(self) -> None:
+        b = self._banner_struct()
+        self.assertIn('static let starredButDeepUnavailable = "已星标。这集暂时不能深抽。"', b)
+        self.assertIn('"无译稿，无法深抽。请先完成听译。",', b)
+        self.assertIn("ExtractDisplay.missingLiveKeySummary,", b)
+        self.assertIn('"真模型抽取尚未接线",', b)
+        self.assertIn("misleading.contains(text) ? Self.starredButDeepUnavailable : text", b)
+
+    def test_player_and_library_use_display_text(self) -> None:
+        b = self._banner_struct()
+        self.assertIn("self.episodeID == episodeID ? displayText : nil", b)
+        lib = self.LIBRARY.read_text(encoding="utf-8")
+        self.assertIn("return banner.displayText", lib)
+        self.assertIn('return "「\\(title)」：\\(banner.displayText)"', lib)
+        player = self.PLAYER.read_text(encoding="utf-8")
+        self.assertIn("extracts.banner?.text(for: episode.id)", player)
+
+    def test_stored_summary_unchanged(self) -> None:
+        store = self.STORE.read_text(encoding="utf-8")
+        mock = self.MOCK.read_text(encoding="utf-8")
+        self.assertIn('summary: "无译稿，无法深抽。请先完成听译。"', store)
+        self.assertIn('case .notWired: return "真模型抽取尚未接线"', mock)
+
+    def test_live_extractor_still_not_wired(self) -> None:
+        mock = self.MOCK.read_text(encoding="utf-8")
+        start = mock.index("struct LiveExtractor: EpisodeExtracting {")
+        self.assertIn("throw ExtractRuntimeError.notWired", mock[start:])
+
+    def test_unstar_clears_own_banner(self) -> None:
+        store = self.STORE.read_text(encoding="utf-8")
+        start = store.index("    func unstar(episode: Episode) {")
+        body = store[start:store.index("\n    }\n", start)]
+        self.assertIn("if banner?.episodeID == episode.id {", body)
+        self.assertIn("banner = nil", body)
 
