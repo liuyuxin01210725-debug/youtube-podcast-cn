@@ -123,6 +123,19 @@ struct PlayerView: View {
             )
             .zIndex(1)
 
+            // 第九十六关：ExtractStore.banner 旧只写入、无 View 读取；星标深抽失败（无译稿/缺密钥等）
+            // 在播放页无反馈。展示既有 summaryLine，不新编文案。
+            if let banner = extracts.banner {
+                Text(banner)
+                    .font(.system(size: 13))
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, WarmPaperLayout.pageMargin)
+                    .padding(.vertical, 8)
+                    .accessibilityIdentifier("player.extract.banner")
+            }
+
             // 用 ZStack 保活字幕页，确保从导读切回字幕时保留原滚动位置与跟随状态。
             ZStack {
                 EpisodeCaptionsPane(
@@ -255,7 +268,7 @@ struct PlayerView: View {
                         Image(systemName: starred ? "star.fill" : "star")
                             .foregroundStyle(starred ? WarmPaperColor.accentPrimary : WarmPaperColor.inkPrimary)
                     }
-                    .accessibilityLabel(extracts.isStarred(episode.id) ? "取消星标" : "星标并深抽")
+                    .accessibilityLabel(extracts.isStarred(episode.id) ? "取消星标" : "星标")
                 }
 
                 Menu {
@@ -284,6 +297,9 @@ struct PlayerView: View {
         } message: {
             let status = EpisodeContentStatus.resolve(episode: episode)
             Text("\(episode.dateLabel) · \(status.primaryLabel) · \(status.detailLabel)")
+        }
+        .onChange(of: episode.id) { _, _ in
+            extracts.banner = nil
         }
         .onAppear {
             viewActive = true
