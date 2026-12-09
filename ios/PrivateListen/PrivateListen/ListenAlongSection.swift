@@ -15,6 +15,8 @@ struct ListenAlongSection: View {
     @State private var capturedPosition: Double?
     @State private var draftText = ""
     @State private var saveFailed = false
+    /// 第九十关：删除失败时给可见反馈（旧：_ = delete 忽略返回值）。
+    @State private var deleteFailed = false
     @FocusState private var captureFocused: Bool
 
     private var episodeNotes: [ListenAlongNote] {
@@ -39,6 +41,11 @@ struct ListenAlongSection: View {
                 Text("听中笔记")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
+                if deleteFailed {
+                    Text("删除失败")
+                        .font(.system(size: 12))
+                        .foregroundStyle(WarmPaperColor.accentPrimary)
+                }
                 Spacer(minLength: 0)
                 if listenAlongNotes.isReadOnly {
                     Text("只读")
@@ -50,6 +57,7 @@ struct ListenAlongSection: View {
                         capturedPosition = currentSec
                         draftText = ""
                         saveFailed = false
+                        deleteFailed = false
                         isCapturing = true
                         captureFocused = true
                     }
@@ -81,6 +89,7 @@ struct ListenAlongSection: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: episode.mediaKey) { _, _ in
             cancelCapture()
+            deleteFailed = false
         }
     }
 
@@ -166,7 +175,11 @@ struct ListenAlongSection: View {
 
                 if !listenAlongNotes.isReadOnly {
                     Button {
-                        _ = listenAlongNotes.delete(id: note.id)
+                        if listenAlongNotes.delete(id: note.id) {
+                            deleteFailed = false
+                        } else {
+                            deleteFailed = true
+                        }
                     } label: {
                         Image(systemName: "trash")
                             .font(.caption)

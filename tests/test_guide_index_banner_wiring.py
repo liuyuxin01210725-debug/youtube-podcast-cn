@@ -1718,3 +1718,36 @@ class LibraryVerifyFailOpensPlayerEightyNinth(unittest.TestCase):
     def test_unavailable_guard_unchanged(self) -> None:
         body = self._play_from_library()
         self.assertIn("guard episode.unavailableReason == nil else { return }", body)
+
+
+class ListenAlongDeleteFailedFeedbackNinetieth(unittest.TestCase):
+    """第九十关（失败静默）：听中笔记删除失败时显示「删除失败」。
+    旧：`_ = listenAlongNotes.delete(id:)` 忽略返回值，写盘失败时界面无反馈（上一轮 pause 第 16 项；
+    t138u 换角度重审：可复用同区失败提示风格，不误导）。
+    新：`deleteFailed` 状态；失败时标题旁显示「删除失败」；成功清掉。保存失败文案、只读闸、
+    delete 实现不变。"""
+
+    ALONG = APP / "ListenAlongSection.swift"
+
+    def test_delete_failed_banner(self) -> None:
+        src = self.ALONG.read_text(encoding="utf-8")
+        self.assertIn("@State private var deleteFailed = false", src)
+        self.assertIn('Text("删除失败")', src)
+        self.assertIn("if deleteFailed {", src)
+
+    def test_delete_uses_return_value(self) -> None:
+        src = self.ALONG.read_text(encoding="utf-8")
+        self.assertNotIn("_ = listenAlongNotes.delete(id: note.id)", src)
+        self.assertIn("if listenAlongNotes.delete(id: note.id) {", src)
+        self.assertIn("deleteFailed = false", src)
+        self.assertIn("deleteFailed = true", src)
+
+    def test_save_failed_copy_unchanged(self) -> None:
+        src = self.ALONG.read_text(encoding="utf-8")
+        self.assertEqual(src.count('Text("保存失败")'), 1)
+        self.assertIn("@State private var saveFailed = false", src)
+
+    def test_readonly_hides_delete(self) -> None:
+        src = self.ALONG.read_text(encoding="utf-8")
+        self.assertIn("if !listenAlongNotes.isReadOnly {", src)
+        self.assertIn('Image(systemName: "trash")', src)
