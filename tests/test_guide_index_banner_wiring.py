@@ -2923,3 +2923,59 @@ class ChromeErrorNotStaleWhenPlayerNotCurrentHundredEighteenth(unittest.TestCase
         self.assertNotIn(".disabled(", speed_block)
         self.assertNotIn(".opacity(", speed_block)
         self.assertNotIn("isCurrent", speed_block)
+
+
+class CaptionJumpBlockedReasonNotStaleWhenPlayerNotCurrentHundredNineteenth(unittest.TestCase):
+    """第一百一十九关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：播放器当前集不是本集时
+    （例如上一集 A 报错「这段音频打不开。」或「未能恢复上次播放位置，请点「重新读取」。」，
+    用户返回资料库点进未校验的本集 B，player.open 还在等异步 verifyEpisodeNow），
+    player.errorText 仍是上一集的错误。
+    第一百一十八关已让顶栏不再显示上一集错误和「重新读取」按钮，但字幕页
+    captionJumpBlockedReason 仍直接读未门控的 player.errorText，导致字幕正文每条分段与
+    译稿句的读屏 captionJumpHint 仍在念上一集错误（甚至叫人去点屏幕上不存在的「重新读取」）。
+    新：captionJumpBlockedReason 仅在 player.isCurrent(episode) 时采信 player.errorText；
+    不是本集时返回 nil，captionJumpBlocked 仍因 !player.isCurrent(episode) 为 true，
+    保持轻点拦阻、0.35 置灰与长按可用，读屏回退到「长按仍可打开句级底栏。」。"""
+
+    PLAYER_VIEW = APP / "PlayerView.swift"
+
+    def _src(self) -> str:
+        return self.PLAYER_VIEW.read_text(encoding="utf-8")
+
+    def _prop_body(self, header: str) -> str:
+        src = self._src()
+        start = src.index(header)
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_caption_jump_blocked_reason_gates_on_is_current(self) -> None:
+        body = self._prop_body("    private var captionJumpBlockedReason: String? {")
+        self.assertIn("guard player.isCurrent(episode),", body)
+        self.assertIn("let text = player.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {", body)
+        self.assertLess(
+            body.index("player.isCurrent(episode)"),
+            body.index("player.errorText"),
+            "必须先判 player.isCurrent(episode) 再读 player.errorText",
+        )
+
+    def test_old_ungated_caption_jump_blocked_reason_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法直接 guard let text = player.errorText?.trimmingCharacters，不检查 isCurrent。"""
+        body = self._prop_body("    private var captionJumpBlockedReason: String? {")
+        self.assertNotIn("guard let text = player.errorText?.trimmingCharacters", body)
+
+    def test_caption_jump_still_blocked_when_not_current(self) -> None:
+        body = self._prop_body("    private var captionJumpBlocked: Bool {")
+        self.assertIn("captionJumpBlockedReason != nil || !player.isCurrent(episode)", body)
+
+    def test_caption_jump_hint_falls_back_to_long_press_only_when_reason_nil(self) -> None:
+        src = self._src()
+        hint_body = self._prop_body("    private var captionJumpHint: String {")
+        self.assertIn("guard let reason = captionJumpBlockedReason else {", hint_body)
+        self.assertIn('return captionJumpBlocked ? "长按仍可打开句级底栏。" : "轻点跳转，长按打开句级底栏"', hint_body)
+        self.assertEqual(src.count(".accessibilityHint(captionJumpHint)"), 2)
+
+    def test_opacity_direction_and_no_row_disabled_unchanged(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count(".opacity(captionJumpBlocked ? 0.35 : 1)"), 2)
+        self.assertNotIn(".opacity(captionJumpBlocked ? 1 : 0.35)", src)
+        self.assertIn("canSeekNodes: nodesSeekable && !captionJumpBlocked,", src)
+        self.assertIn("canSeekLines: linesSeekable && !captionJumpBlocked,", src)
