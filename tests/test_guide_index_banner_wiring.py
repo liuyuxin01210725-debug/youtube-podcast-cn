@@ -2789,3 +2789,68 @@ class ChromeTransportA11yMatchesIconHundredSixteenth(unittest.TestCase):
         speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
         self.assertNotIn(".disabled(", speed_block)
         self.assertNotIn("isCurrent", speed_block)
+
+
+class ChromeTransportButtonsOpacityWhenDisabledHundredSeventeenth(unittest.TestCase):
+    """第一百一十七关（点了没反应 / 同屏矛盾）：播放页顶栏全部 5 个播控按钮
+    （折叠态后退 15 秒、折叠态播放/暂停；展开态后退 15 秒、展开态播放/暂停、展开态前进 15 秒）
+    均使用 .buttonStyle(.plain) 与显式颜色/砖红圆底，仅设 .disabled(transportDisabled) 不会变灰。
+    旧：禁用时进度条已 .opacity(transportDisabled ? 0.4 : 1) 变灰，但 5 个播控按钮仍鲜亮如可点
+    （折叠态甚至无错误区提示），点下去毫无反应。
+    新：5 个播控按钮统一补 .opacity(transportDisabled ? 0.35 : 1)（挡住时 0.35，可用时 1）；
+    进度条置灰与倍速按钮不变，不改播放逻辑。"""
+
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+
+    def _src(self) -> str:
+        return self.CHROME.read_text(encoding="utf-8")
+
+    def _section(self, start_marker: str, end_marker: str) -> str:
+        src = self._src()
+        start = src.index(start_marker)
+        return src[start:src.index(end_marker, start)]
+
+    def test_all_five_transport_buttons_dim_when_disabled(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
+        self.assertEqual(src.count(".opacity(transportDisabled ? 0.35 : 1)"), 5)
+
+    def test_each_collapsed_and_expanded_button_dims_when_disabled(self) -> None:
+        collapsed = self._section("    private var collapsedBar: some View {", "    // MARK: - 展开态控制区")
+        self.assertEqual(collapsed.count(".disabled(transportDisabled)"), 2)
+        self.assertEqual(collapsed.count(".opacity(transportDisabled ? 0.35 : 1)"), 2)
+
+        expanded = self._section("    private var expandedControls: some View {", "    @ViewBuilder\n    private var markFinishedSlot:")
+        self.assertEqual(expanded.count(".disabled(transportDisabled)"), 3)
+        self.assertEqual(expanded.count(".opacity(transportDisabled ? 0.35 : 1)"), 3)
+
+    def test_opacity_direction_is_dim_when_disabled(self) -> None:
+        src = self._src()
+        matches = re.findall(r"\.opacity\(transportDisabled\s*\?\s*([0-9.]+)\s*:\s*([0-9.]+)\)", src)
+        # 5 个播控按钮（0.35 : 1）+ 1 个进度条（0.4 : 1）= 6 处
+        self.assertEqual(len(matches), 6)
+        for when_disabled, when_enabled in matches:
+            self.assertLess(
+                float(when_disabled),
+                float(when_enabled),
+                f"transportDisabled 为 true 时应更暗，实际 {when_disabled} vs {when_enabled}",
+            )
+        self.assertNotIn(".opacity(transportDisabled ? 1 : 0.35)", src)
+
+    def test_old_undimmed_transport_buttons_are_caught(self) -> None:
+        """证明能抓旧行为：旧写法在 .disabled(transportDisabled) 后直接接 accessibilityIdentifier，无置灰。"""
+        src = self._src()
+        old_pattern = re.compile(
+            r"\.disabled\(transportDisabled\)\s*\n\s*\.accessibilityIdentifier\(\"player\.(skip\.back|skip\.forward|transport)\"\)"
+        )
+        self.assertIsNone(old_pattern.search(src))
+
+    def test_scrubber_opacity_and_speed_button_unchanged(self) -> None:
+        src = self._src()
+        self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
+        self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
+        speed_start = src.index("// 槽位 5：单一倍速文字入口")
+        speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
+        self.assertNotIn(".disabled(", speed_block)
+        self.assertNotIn(".opacity(", speed_block)
+        self.assertNotIn("isCurrent", speed_block)

@@ -134,6 +134,8 @@ struct EpisodePlayerChromeView: View {
             }
             .buttonStyle(.plain)
             .disabled(transportDisabled)
+            // 第一百一十七关：plain 样式自定义颜色按钮仅 .disabled 不会变灰；挡住时 0.35，可用时 1。
+            .opacity(transportDisabled ? 0.35 : 1)
             .accessibilityIdentifier("player.skip.back")
             .accessibilityLabel(skipAccessibilityLabel("后退 15 秒"))
 
@@ -148,6 +150,7 @@ struct EpisodePlayerChromeView: View {
             }
             .buttonStyle(.plain)
             .disabled(transportDisabled)
+            .opacity(transportDisabled ? 0.35 : 1)
             .accessibilityIdentifier("player.transport")
             .accessibilityLabel(transportAccessibilityLabel)
 
@@ -221,6 +224,7 @@ struct EpisodePlayerChromeView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(transportDisabled)
+                .opacity(transportDisabled ? 0.35 : 1)
                 .accessibilityIdentifier("player.skip.back")
                 .accessibilityLabel(skipAccessibilityLabel("后退 15 秒"))
 
@@ -236,6 +240,7 @@ struct EpisodePlayerChromeView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(transportDisabled)
+                .opacity(transportDisabled ? 0.35 : 1)
                 .accessibilityIdentifier("player.transport")
                 .accessibilityLabel(transportAccessibilityLabel)
 
@@ -251,6 +256,7 @@ struct EpisodePlayerChromeView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(transportDisabled)
+                .opacity(transportDisabled ? 0.35 : 1)
                 .accessibilityIdentifier("player.skip.forward")
                 .accessibilityLabel(skipAccessibilityLabel("前进 15 秒"))
 
