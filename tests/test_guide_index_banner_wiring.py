@@ -1428,7 +1428,10 @@ class SentencePlayFromHereDisabledEightyFirst(unittest.TestCase):
             r"&& episode\.isPlayableNow\s*"
             r"&& player\.errorText == nil\s*"
             r"&& player\.isCurrent\(episode\),\s*"
-            r"playFromHereBlockedReason: episode\.unavailableReason\?\.rawValue \?\? player\.errorText,\s*"
+            # 第一百二十二关起：仅 player.isCurrent(episode) 时采信 player.errorText，避免把上一集错误念进本集句级底栏。
+            r"(?://[^\n]*\n\s*)*"
+            r"playFromHereBlockedReason: episode\.unavailableReason\?\.rawValue\s*"
+            r"\?\? \(player\.isCurrent\(episode\) \? player\.errorText : nil\),\s*"
             r"onPlayFromHere:",
             src,
         )
@@ -3091,3 +3094,62 @@ class ListenAlongJumpBlockedReasonNotStaleWhenPlayerNotCurrentHundredTwentyFirst
         self.assertNotIn(".opacity(canJumpPlayback ? 0.35 : 1)", src)
         self.assertIn(".opacity(captureBlocked ? 0.35 : 1)", src)
         self.assertNotIn(".opacity(captureBlocked ? 1 : 0.35)", src)
+
+
+class SentenceSheetBlockedReasonNotStaleWhenPlayerNotCurrentHundredTwentySecond(unittest.TestCase):
+    """第一百二十二关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：
+    播放器当前集不是本集时，字幕长按打开的句级底栏（EpisodeSentenceSheetView）仍直接传入上一集的 player.errorText。
+    旧：PlayerView 传 playFromHereBlockedReason: episode.unavailableReason?.rawValue ?? player.errorText，
+    不检查 player.isCurrent(episode)。第一百零五至一百零九关、一百一十九关明确保留长按字幕打开句级底栏，
+    第一百一十八关已让顶栏不显示上一集错误和「重新读取」按钮，但句级底栏「从这里播放」的读屏仍把上一集错误
+    念给本集（若含「请点「重新读取」。」更是屏幕上不存在控件的假指路）。
+    新：仅在 player.isCurrent(episode) 时采信 player.errorText；不是本集时返回本集 unavailableReason 或 nil，
+    canPlayFromHere 仍因 player.isCurrent(episode) 为 false 保持禁用与 0.35 置灰，
+    读屏回退到屏幕上显示的「从这里播放」。"""
+
+    PLAYER = APP / "PlayerView.swift"
+    SHEET = APP / "EpisodeSentenceSheetView.swift"
+
+    def _sheet_call(self) -> str:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index(".sheet(item: $sentenceSheet)")
+        return src[start:src.index("onPlayFromHere:", start)]
+
+    def test_play_from_here_blocked_reason_gates_on_is_current(self) -> None:
+        call = self._sheet_call()
+        self.assertRegex(
+            call,
+            r"playFromHereBlockedReason:\s*episode\.unavailableReason\?\.rawValue\s*"
+            r"\?\?\s*\(player\.isCurrent\(episode\) \? player\.errorText : nil\)",
+        )
+        reason_line = call[call.index("playFromHereBlockedReason:"):]
+        self.assertLess(
+            reason_line.index("player.isCurrent(episode)"),
+            reason_line.index("player.errorText"),
+            "必须先判 player.isCurrent(episode) 再读 player.errorText",
+        )
+
+    def test_old_ungated_play_from_here_blocked_reason_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法直接 ?? player.errorText，不检查 player.isCurrent(episode)。"""
+        call = self._sheet_call()
+        self.assertNotIn(
+            "playFromHereBlockedReason: episode.unavailableReason?.rawValue ?? player.errorText",
+            call,
+        )
+
+    def test_can_play_from_here_still_requires_is_current(self) -> None:
+        call = self._sheet_call()
+        self.assertIn("&& player.isCurrent(episode)", call)
+        self.assertIn("&& player.errorText == nil", call)
+
+    def test_sheet_voiceover_falls_back_to_visible_label_when_reason_nil(self) -> None:
+        src = self.SHEET.read_text(encoding="utf-8")
+        row = src[src.index("        case .playFromHere:"): src.index("        case .copy:")]
+        self.assertIn('(playFromHereBlockedReason ?? "从这里播放")', row)
+
+    def test_opacity_direction_and_disabled_unchanged(self) -> None:
+        src = self.SHEET.read_text(encoding="utf-8")
+        row = src[src.index("        case .playFromHere:"): src.index("        case .copy:")]
+        self.assertIn(".disabled(!canPlayFromHere)", row)
+        self.assertIn(".opacity(canPlayFromHere ? 1 : 0.35)", row)
+        self.assertNotIn(".opacity(canPlayFromHere ? 0.35 : 1)", row)

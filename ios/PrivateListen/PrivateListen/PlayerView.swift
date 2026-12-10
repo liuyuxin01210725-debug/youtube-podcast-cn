@@ -331,7 +331,10 @@ struct PlayerView: View {
                     && episode.isPlayableNow
                     && player.errorText == nil
                     && player.isCurrent(episode),
-                playFromHereBlockedReason: episode.unavailableReason?.rawValue ?? player.errorText,
+                // 第一百二十二关：仅 player.isCurrent(episode) 时采信 player.errorText；
+                // 避免在播放器还没切到本集时，把上一集错误（甚至「请点「重新读取」」）念进本集句级底栏。
+                playFromHereBlockedReason: episode.unavailableReason?.rawValue
+                    ?? (player.isCurrent(episode) ? player.errorText : nil),
                 onPlayFromHere: { _ in
                     if let node = sentenceSheetSourceNode {
                         guard let reading, reading.nodes.contains(node),
