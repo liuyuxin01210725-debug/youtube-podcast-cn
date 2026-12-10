@@ -384,13 +384,16 @@ struct EpisodePlayerChromeView: View {
     }
 
     /// 第八十八关：播控禁用时读屏改读既有错误/不可用原因，避免仍说「播放」像还能点。
+    /// 第一百一十六关（读屏与屏幕不一致）：播控因 !player.isCurrent(episode) 被禁用且无错误原因时，
+    /// 屏幕图标已通过 isCurrentPlaying 显示 play.fill，旧回退仍读上一集的 player.isPlaying，会念「暂停」。
+    /// 新：回退与启用态均改用 isCurrentPlaying，与屏幕图标保持同一口径。
     private var transportAccessibilityLabel: String {
         if transportDisabled {
             return episode.unavailableReason?.rawValue
                 ?? player.errorText
-                ?? (player.isPlaying ? "暂停" : "播放")
+                ?? (isCurrentPlaying ? "暂停" : "播放")
         }
-        return player.isPlaying ? "暂停" : "播放"
+        return isCurrentPlaying ? "暂停" : "播放"
     }
 
     /// 第九十一关：快进退禁用时同样改读既有原因，避免仍说「后退/前进 15 秒」。
