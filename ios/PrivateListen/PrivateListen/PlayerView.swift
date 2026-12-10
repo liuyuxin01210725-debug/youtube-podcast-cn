@@ -1491,9 +1491,11 @@ private struct EpisodeCaptionsPane: View {
                                     && player.isCurrent(episode)
                             ) ? 1 : 0.35
                         )
+                        // 第一百二十三关：仅 player.isCurrent(episode) 时采信 player.errorText；
+                        // 避免在播放器不是本集时，把另一集的错误（甚至「请点「重新读取」」）念进本集「回到刚才」按钮。
                         .accessibilityLabel(
                             episode.unavailableReason?.rawValue
-                                ?? player.errorText
+                                ?? (player.isCurrent(episode) ? player.errorText : nil)
                                 ?? "回到刚才 \(listenClock(anchor.previousSeconds))"
                         )
                         .accessibilityIdentifier("player.seek.returnBack")

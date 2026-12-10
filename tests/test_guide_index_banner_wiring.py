@@ -3153,3 +3153,59 @@ class SentenceSheetBlockedReasonNotStaleWhenPlayerNotCurrentHundredTwentySecond(
         self.assertIn(".disabled(!canPlayFromHere)", row)
         self.assertIn(".opacity(canPlayFromHere ? 1 : 0.35)", row)
         self.assertNotIn(".opacity(canPlayFromHere ? 0.35 : 1)", row)
+
+
+class ReturnBackA11yNotStaleWhenPlayerNotCurrentHundredTwentyThird(unittest.TestCase):
+    """第一百二十三关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：
+    播放页底部浮条「回到刚才」按钮（player.seek.returnBack）在 .disabled / .opacity 中已按
+    player.isCurrent(episode) 禁用置灰，但 .accessibilityLabel 仍直接写 ?? player.errorText，
+    不检查 player.isCurrent(episode)。
+    当播放器当前集不是本集且另一集存在 player.errorText（例如「这段音频打不开。」或
+    「未能恢复上次播放位置，请点「重新读取」。」）时，顶栏已不再显示非本集错误与「重新读取」
+    （第一百一十八关），但「回到刚才」按钮的读屏仍把非本集错误（甚至屏幕上不存在的「重新读取」）
+    念给本集。
+    新：仅在 player.isCurrent(episode) 时采信 player.errorText；不是本集时只看本集
+    unavailableReason，无本集不可用原因时回退到屏幕上已显示的「回到刚才 时间」；
+    按钮的禁用条件与置灰方向（可播 1 / 不可播 0.35）保持不变。"""
+
+    PLAYER = APP / "PlayerView.swift"
+
+    def _return_back_button(self) -> str:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("Button(action: onReturnBack)")
+        end = src.index('.accessibilityIdentifier("player.seek.returnBack")', start)
+        return src[start:end]
+
+    def _a11y_block(self) -> str:
+        btn = self._return_back_button()
+        return btn[btn.index(".accessibilityLabel("):]
+
+    def test_return_back_a11y_gates_error_text_on_is_current(self) -> None:
+        a11y = self._a11y_block()
+        self.assertRegex(
+            a11y,
+            r"episode\.unavailableReason\?\.rawValue\s*"
+            r"\?\?\s*\(player\.isCurrent\(episode\) \? player\.errorText : nil\)\s*"
+            r'\?\?\s*"回到刚才 \\\(listenClock\(anchor\.previousSeconds\)\)"',
+        )
+        self.assertLess(
+            a11y.index("player.isCurrent(episode)"),
+            a11y.index("player.errorText"),
+            "必须先判 player.isCurrent(episode) 再读 player.errorText",
+        )
+
+    def test_old_ungated_error_text_in_return_back_a11y_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法直接 ?? player.errorText，不检查 player.isCurrent(episode)。"""
+        a11y = self._a11y_block()
+        self.assertNotRegex(
+            a11y,
+            r"\?\?\s*player\.errorText\b",
+        )
+
+    def test_disabled_and_opacity_direction_unchanged(self) -> None:
+        btn = self._return_back_button()
+        self.assertIn("|| !player.isCurrent(episode)", btn)
+        self.assertIn("&& player.isCurrent(episode)", btn)
+        self.assertIn(") ? 1 : 0.35", btn)
+        self.assertNotIn(") ? 0.35 : 1", btn)
+
