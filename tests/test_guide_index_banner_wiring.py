@@ -1651,7 +1651,8 @@ class ChromeTransportA11yWhenDisabledEightyEighth(unittest.TestCase):
         self.assertIn("if transportDisabled {", body)
         self.assertIn("episode.unavailableReason?.rawValue", body)
         self.assertIn("player.errorText", body)
-        self.assertIn('player.isPlaying ? "暂停" : "播放"', body)
+        # 第一百一十六关起：改用 isCurrentPlaying 与屏幕图标同源，避免非当前集时念出上一集的「暂停」。
+        self.assertIn('isCurrentPlaying ? "暂停" : "播放"', body)
 
     def test_transport_disabled_definition_unchanged(self) -> None:
         src = self.CHROME.read_text(encoding="utf-8")
@@ -2736,3 +2737,55 @@ class ChromeDisplayNotStaleWhenPlayerNotCurrentHundredFifteenth(unittest.TestCas
             "    }",
             src,
         )
+
+
+class ChromeTransportA11yMatchesIconHundredSixteenth(unittest.TestCase):
+    """第一百一十六关（读屏与屏幕不一致）：播放器当前集不是本集且无错误原因时，
+    播放/暂停按钮图标已通过 isCurrentPlaying 显示 play.fill，
+    旧 transportAccessibilityLabel 回退仍读上一集 player.isPlaying，会念「暂停」。
+    新：transportAccessibilityLabel 的禁用回退与启用态均改用 isCurrentPlaying，
+    与屏幕图标共用同一口径；禁用态仍优先念 unavailableReason / errorText；
+    倍速按钮与置灰方向不变。"""
+
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+
+    def _src(self) -> str:
+        return self.CHROME.read_text(encoding="utf-8")
+
+    def _prop_body(self, header: str) -> str:
+        src = self._src()
+        start = src.index(header)
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_transport_a11y_uses_is_current_playing(self) -> None:
+        body = self._prop_body("    private var transportAccessibilityLabel: String {")
+        self.assertEqual(body.count('isCurrentPlaying ? "暂停" : "播放"'), 2)
+        self.assertNotIn("player.isPlaying", body)
+
+    def test_transport_a11y_preserves_error_reason_priority(self) -> None:
+        body = self._prop_body("    private var transportAccessibilityLabel: String {")
+        self.assertIn("if transportDisabled {", body)
+        self.assertIn("episode.unavailableReason?.rawValue", body)
+        self.assertIn("player.errorText", body)
+
+    def test_transport_a11y_and_icon_share_is_current_playing_source(self) -> None:
+        src = self._src()
+        playing_body = self._prop_body("    private var isCurrentPlaying: Bool {")
+        self.assertIn("player.isCurrent(episode) && player.isPlaying", playing_body)
+        self.assertEqual(src.count('Image(systemName: isCurrentPlaying ? "pause.fill" : "play.fill")'), 2)
+        self.assertEqual(src.count(".accessibilityLabel(transportAccessibilityLabel)"), 2)
+
+    def test_old_stale_transport_a11y_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法在 transportAccessibilityLabel 里直接读 player.isPlaying。"""
+        body = self._prop_body("    private var transportAccessibilityLabel: String {")
+        self.assertNotIn('player.isPlaying ? "暂停" : "播放"', body)
+        self.assertNotIn("player.isPlaying", body)
+
+    def test_scrubber_opacity_and_speed_button_unchanged(self) -> None:
+        src = self._src()
+        self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
+        self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
+        speed_start = src.index("// 槽位 5：单一倍速文字入口")
+        speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
+        self.assertNotIn(".disabled(", speed_block)
+        self.assertNotIn("isCurrent", speed_block)
