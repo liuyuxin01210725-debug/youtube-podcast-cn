@@ -134,6 +134,8 @@ struct EpisodePlayerChromeView: View {
             }
             .buttonStyle(.plain)
             .disabled(transportDisabled)
+            // 第一百一十七关：plain 样式自定义颜色按钮仅 .disabled 不会变灰；挡住时 0.35，可用时 1。
+            .opacity(transportDisabled ? 0.35 : 1)
             .accessibilityIdentifier("player.skip.back")
             .accessibilityLabel(skipAccessibilityLabel("后退 15 秒"))
 
@@ -148,6 +150,7 @@ struct EpisodePlayerChromeView: View {
             }
             .buttonStyle(.plain)
             .disabled(transportDisabled)
+            .opacity(transportDisabled ? 0.35 : 1)
             .accessibilityIdentifier("player.transport")
             .accessibilityLabel(transportAccessibilityLabel)
 
@@ -221,6 +224,7 @@ struct EpisodePlayerChromeView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(transportDisabled)
+                .opacity(transportDisabled ? 0.35 : 1)
                 .accessibilityIdentifier("player.skip.back")
                 .accessibilityLabel(skipAccessibilityLabel("后退 15 秒"))
 
@@ -236,6 +240,7 @@ struct EpisodePlayerChromeView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(transportDisabled)
+                .opacity(transportDisabled ? 0.35 : 1)
                 .accessibilityIdentifier("player.transport")
                 .accessibilityLabel(transportAccessibilityLabel)
 
@@ -251,6 +256,7 @@ struct EpisodePlayerChromeView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(transportDisabled)
+                .opacity(transportDisabled ? 0.35 : 1)
                 .accessibilityIdentifier("player.skip.forward")
                 .accessibilityLabel(skipAccessibilityLabel("前进 15 秒"))
 
@@ -277,7 +283,7 @@ struct EpisodePlayerChromeView: View {
                 .accessibilityIdentifier("player.speed")
             }
 
-            if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {
+            if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {
                 VStack(spacing: 6) {
                     Text(errorText)
                         .font(.system(size: 13))
@@ -375,6 +381,15 @@ struct EpisodePlayerChromeView: View {
         (player.isCurrent(episode) && player.duration > 1) ? player.duration : max(episode.durationSec ?? 0, 1)
     }
 
+    /// 第一百一十八关（同屏矛盾 / 读屏与屏幕不一致）：播放器当前集不是本集时（例如上一集报错
+    /// 「这段音频打不开。」或「音频还在从 iCloud 下载…」，用户返回资料库点进未校验的本集，
+    /// player.open 还在等异步 verifyEpisodeNow），player.errorText 仍是上一集的错误。
+    /// 旧顶栏错误区与播控读屏直接读 player.errorText，会把上一集的错误文案、「重新读取」按钮和读屏原因错挂到本集。
+    /// 新：仅 player.isCurrent(episode) 时采信 player.errorText；不是本集时只看本集 unavailableReason。
+    private var currentPlayerError: String? {
+        player.isCurrent(episode) ? player.errorText : nil
+    }
+
     /// 第一百一十三关（同屏矛盾 / 点了没反应）：播放页出现时本集未校验，player.open 要等异步 verifyEpisodeNow，
     /// 这段时间播放器可能停在上一集。顶栏标题是本页 episode.title，但播放/暂停 toggle、快进退 skip、进度条 seek
     /// 都作用在播放器当前加载的内容上，会控制上一集（或没有内容时点了没反应），旧只看 errorText / unavailableReason。
@@ -387,10 +402,11 @@ struct EpisodePlayerChromeView: View {
     /// 第一百一十六关（读屏与屏幕不一致）：播控因 !player.isCurrent(episode) 被禁用且无错误原因时，
     /// 屏幕图标已通过 isCurrentPlaying 显示 play.fill，旧回退仍读上一集的 player.isPlaying，会念「暂停」。
     /// 新：回退与启用态均改用 isCurrentPlaying，与屏幕图标保持同一口径。
+    /// 第一百一十八关：仅 player.isCurrent(episode) 时读 player.errorText（currentPlayerError），不把上一集错误念给本集。
     private var transportAccessibilityLabel: String {
         if transportDisabled {
             return episode.unavailableReason?.rawValue
-                ?? player.errorText
+                ?? currentPlayerError
                 ?? (isCurrentPlaying ? "暂停" : "播放")
         }
         return isCurrentPlaying ? "暂停" : "播放"
@@ -400,7 +416,7 @@ struct EpisodePlayerChromeView: View {
     private func skipAccessibilityLabel(_ enabledLabel: String) -> String {
         if transportDisabled {
             return episode.unavailableReason?.rawValue
-                ?? player.errorText
+                ?? currentPlayerError
                 ?? enabledLabel
         }
         return enabledLabel
@@ -410,7 +426,7 @@ struct EpisodePlayerChromeView: View {
     private var scrubberAccessibilityLabel: String {
         if transportDisabled {
             return episode.unavailableReason?.rawValue
-                ?? player.errorText
+                ?? currentPlayerError
                 ?? "播放进度"
         }
         return "播放进度"

@@ -31,8 +31,15 @@ struct ListenAlongSection: View {
             && player.isCurrent(episode)
     }
 
+    /// 第一百二十一关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：播放器当前集不是本集时
+    /// （例如上一集报错后返回资料库点进未校验的本集，player.open 还在等异步 verifyEpisodeNow），
+    /// player.errorText 仍是上一集的错误。
+    /// 旧直接读 player.errorText，顶栏已不显示上一集错误和「重新读取」（第一百一十八关），
+    /// 听中笔记时间戳与关联点段的读屏却仍在念上一集错误（甚至含屏幕上不存在的「请点「重新读取」。」）。
+    /// 新：仅 player.isCurrent(episode) 时采信 player.errorText；不是本集时只看本集 unavailableReason，
+    /// 读屏回退到屏幕上已显示的「时间，笔记正文」/ 关联要点正文，canJumpPlayback 仍因 isCurrent 保持禁用置灰。
     private var jumpBlockedReason: String? {
-        episode.unavailableReason?.rawValue ?? player.errorText
+        episode.unavailableReason?.rawValue ?? (player.isCurrent(episode) ? player.errorText : nil)
     }
 
     /// 第一百一十四关（同屏矛盾 / 弄坏主路径）：播放器当前集不是本集时（例如播放页刚打开未校验集、

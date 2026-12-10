@@ -331,7 +331,10 @@ struct PlayerView: View {
                     && episode.isPlayableNow
                     && player.errorText == nil
                     && player.isCurrent(episode),
-                playFromHereBlockedReason: episode.unavailableReason?.rawValue ?? player.errorText,
+                // 第一百二十二关：仅 player.isCurrent(episode) 时采信 player.errorText；
+                // 避免在播放器还没切到本集时，把上一集错误（甚至「请点「重新读取」」）念进本集句级底栏。
+                playFromHereBlockedReason: episode.unavailableReason?.rawValue
+                    ?? (player.isCurrent(episode) ? player.errorText : nil),
                 onPlayFromHere: { _ in
                     if let node = sentenceSheetSourceNode {
                         guard let reading, reading.nodes.contains(node),
@@ -755,8 +758,15 @@ private struct EpisodeCaptionsPane: View {
 
     /// 第一百零五关：播放器错误（这段音频打不开 / 未能恢复上次播放位置等）时，字幕页分段 / 译稿句轻点跳播会静默落空。
     /// 只挡轻点，不禁用整行，长按打开句级底栏（复制 / 留一句 / 对应原文）仍可用。
+    /// 第一百一十九关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：播放器当前集不是本集时（例如上一集 A 报错
+    /// 「这段音频打不开。」或「未能恢复上次播放位置，请点「重新读取」。」，用户返回资料库点进未校验的本集 B，
+    /// player.open 还在等异步 verifyEpisodeNow），player.errorText 仍是上一集的错误。
+    /// 旧直接读 player.errorText，顶栏已不显示上一集错误和「重新读取」（第一百一十八关），字幕行读屏却仍在念上一集错误。
+    /// 新：仅 player.isCurrent(episode) 时采信 player.errorText；不是本集时返回 nil，
+    /// captionJumpBlocked 仍因 !player.isCurrent(episode) 为 true（保持轻点拦阻、置灰与长按），读屏回退到「长按仍可打开句级底栏。」。
     private var captionJumpBlockedReason: String? {
-        guard let text = player.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+        guard player.isCurrent(episode),
+              let text = player.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
             return nil
         }
         return text
@@ -1481,9 +1491,11 @@ private struct EpisodeCaptionsPane: View {
                                     && player.isCurrent(episode)
                             ) ? 1 : 0.35
                         )
+                        // 第一百二十三关：仅 player.isCurrent(episode) 时采信 player.errorText；
+                        // 避免在播放器不是本集时，把另一集的错误（甚至「请点「重新读取」」）念进本集「回到刚才」按钮。
                         .accessibilityLabel(
                             episode.unavailableReason?.rawValue
-                                ?? player.errorText
+                                ?? (player.isCurrent(episode) ? player.errorText : nil)
                                 ?? "回到刚才 \(listenClock(anchor.previousSeconds))"
                         )
                         .accessibilityIdentifier("player.seek.returnBack")

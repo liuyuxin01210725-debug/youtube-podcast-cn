@@ -253,7 +253,8 @@ class UnavailableReasonPlainWordsFiftyThird(unittest.TestCase):
         lib = (APP / "LibraryView.swift").read_text(encoding="utf-8")
         self.assertIn("segments: [unavailable.rawValue]", lib)
         chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
-        self.assertIn("episode.unavailableReason?.rawValue ?? player.errorText", chrome)
+        # 第一百一十八关起：经 currentPlayerError 只采信当前集的 player.errorText；unavailableReason?.rawValue 不变。
+        self.assertIn("episode.unavailableReason?.rawValue ?? currentPlayerError", chrome)
         detail = DETAIL.read_text(encoding="utf-8")
         self.assertIn("if let unavailable = episode.unavailableReason { return unavailable.rawValue }", detail)
 
@@ -562,7 +563,8 @@ class ResumePositionErrorPlainWordsSixtySecond(unittest.TestCase):
         src = (APP / "PlayerModel.swift").read_text(encoding="utf-8")
         self.assertEqual(src.count(self.NEW), 1)
         chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
-        block = chrome[chrome.index("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {"):]
+        # 第一百一十八关起：错误区经 currentPlayerError 门控 isCurrent；本集恢复位置失败仍可见。
+        block = chrome[chrome.index("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {"):]
         # 第九十七关起：按钮在 unavailableReason == nil 闸内；恢复位置失败属 player.errorText，仍应可见。
         self.assertIn("if episode.unavailableReason == nil {", block[:800])
         self.assertIn('Button("重新读取", action: onRetry)', block[:800])
@@ -600,7 +602,8 @@ class PointSeekErrorPlainWordsSixtyThird(unittest.TestCase):
         self.assertEqual(src.count(self.ASSIGN), 1)
         self.assertEqual(src.count(self.NEW), 2)  # 报错赋值 + 成功后清错比对
         chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
-        block = chrome[chrome.index("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {"):]
+        # 第一百一十八关起：错误区经 currentPlayerError 门控 isCurrent；本集点段定位失败仍可见。
+        block = chrome[chrome.index("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {"):]
         # 第九十七关起：按钮在 unavailableReason == nil 闸内；点段定位失败属 player.errorText，仍应可见。
         self.assertIn("if episode.unavailableReason == nil {", block[:800])
         self.assertIn('Button("重新读取", action: onRetry)', block[:800])
@@ -1015,9 +1018,9 @@ class CaptionsEmptyPlayableClaimGateSeventySecond(unittest.TestCase):
         self.assertEqual(block.count("if episode.unavailableReason == nil && player.errorText == nil"), 1)
 
     def test_gate_matches_error_area_condition(self) -> None:
-        # 矛盾前提：错误区显示条件为 unavailableReason?.rawValue ?? errorText 非空；闸与之互补。
+        # 矛盾前提：错误区显示条件为 unavailableReason?.rawValue ?? currentPlayerError 非空；闸与之互补。
         chrome = self.CHROME.read_text(encoding="utf-8")
-        self.assertIn("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {", chrome)
+        self.assertIn("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {", chrome)
         self.assertIn('Button("重新读取", action: onRetry)', chrome)
         self.assertIn("player.errorText != nil || episode.unavailableReason != nil", chrome)
 
@@ -1425,7 +1428,10 @@ class SentencePlayFromHereDisabledEightyFirst(unittest.TestCase):
             r"&& episode\.isPlayableNow\s*"
             r"&& player\.errorText == nil\s*"
             r"&& player\.isCurrent\(episode\),\s*"
-            r"playFromHereBlockedReason: episode\.unavailableReason\?\.rawValue \?\? player\.errorText,\s*"
+            # 第一百二十二关起：仅 player.isCurrent(episode) 时采信 player.errorText，避免把上一集错误念进本集句级底栏。
+            r"(?://[^\n]*\n\s*)*"
+            r"playFromHereBlockedReason: episode\.unavailableReason\?\.rawValue\s*"
+            r"\?\? \(player\.isCurrent\(episode\) \? player\.errorText : nil\),\s*"
             r"onPlayFromHere:",
             src,
         )
@@ -1650,7 +1656,8 @@ class ChromeTransportA11yWhenDisabledEightyEighth(unittest.TestCase):
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("if transportDisabled {", body)
         self.assertIn("episode.unavailableReason?.rawValue", body)
-        self.assertIn("player.errorText", body)
+        # 第一百一十八关起：经 currentPlayerError 只采信当前集的 player.errorText。
+        self.assertIn("currentPlayerError", body)
         # 第一百一十六关起：改用 isCurrentPlaying 与屏幕图标同源，避免非当前集时念出上一集的「暂停」。
         self.assertIn('isCurrentPlaying ? "暂停" : "播放"', body)
 
@@ -1773,7 +1780,8 @@ class ChromeSkipA11yWhenDisabledNinetyFirst(unittest.TestCase):
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("if transportDisabled {", body)
         self.assertIn("episode.unavailableReason?.rawValue", body)
-        self.assertIn("player.errorText", body)
+        # 第一百一十八关起：经 currentPlayerError 只采信当前集的 player.errorText。
+        self.assertIn("currentPlayerError", body)
 
     def test_skip_buttons_use_helper(self) -> None:
         src = self.CHROME.read_text(encoding="utf-8")
@@ -1821,7 +1829,8 @@ class ChromeScrubberDisabledOnErrorNinetyThird(unittest.TestCase):
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("if transportDisabled {", body)
         self.assertIn("episode.unavailableReason?.rawValue", body)
-        self.assertIn("player.errorText", body)
+        # 第一百一十八关起：经 currentPlayerError 只采信当前集的 player.errorText。
+        self.assertIn("currentPlayerError", body)
         self.assertIn('"播放进度"', body)
 
     def test_opacity_when_disabled(self) -> None:
@@ -1968,7 +1977,7 @@ class RetryOnlyWhenRecoverableNinetySeventh(unittest.TestCase):
         self.assertIn("if episode.unavailableReason == nil {", src)
         self.assertIn('Button("重新读取", action: onRetry)', src)
         # 按钮必须包在 unavailable == nil 分支内，不能与 Text(errorText) 同级无条件。
-        start = src.index("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {")
+        start = src.index("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {")
         block = src[start:src.index("\n            }\n", start)]
         self.assertIn("if episode.unavailableReason == nil {", block)
         btn_at = block.index('Button("重新读取", action: onRetry)')
@@ -1978,7 +1987,7 @@ class RetryOnlyWhenRecoverableNinetySeventh(unittest.TestCase):
     def test_old_ungated_retry_caught(self) -> None:
         """证明能抓旧行为：错误 VStack 里若无条件直接 Button 重新读取则失败。"""
         src = self.CHROME.read_text(encoding="utf-8")
-        start = src.index("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {")
+        start = src.index("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {")
         block = src[start:src.index("\n            }\n", start)]
         # 旧写法：Text 后直接 Button，中间没有 unavailable == nil 闸。
         self.assertNotRegex(
@@ -2766,7 +2775,8 @@ class ChromeTransportA11yMatchesIconHundredSixteenth(unittest.TestCase):
         body = self._prop_body("    private var transportAccessibilityLabel: String {")
         self.assertIn("if transportDisabled {", body)
         self.assertIn("episode.unavailableReason?.rawValue", body)
-        self.assertIn("player.errorText", body)
+        # 第一百一十八关起：经 currentPlayerError 只采信当前集的 player.errorText。
+        self.assertIn("currentPlayerError", body)
 
     def test_transport_a11y_and_icon_share_is_current_playing_source(self) -> None:
         src = self._src()
@@ -2789,3 +2799,413 @@ class ChromeTransportA11yMatchesIconHundredSixteenth(unittest.TestCase):
         speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
         self.assertNotIn(".disabled(", speed_block)
         self.assertNotIn("isCurrent", speed_block)
+
+
+class ChromeTransportButtonsOpacityWhenDisabledHundredSeventeenth(unittest.TestCase):
+    """第一百一十七关（点了没反应 / 同屏矛盾）：播放页顶栏全部 5 个播控按钮
+    （折叠态后退 15 秒、折叠态播放/暂停；展开态后退 15 秒、展开态播放/暂停、展开态前进 15 秒）
+    均使用 .buttonStyle(.plain) 与显式颜色/砖红圆底，仅设 .disabled(transportDisabled) 不会变灰。
+    旧：禁用时进度条已 .opacity(transportDisabled ? 0.4 : 1) 变灰，但 5 个播控按钮仍鲜亮如可点
+    （折叠态甚至无错误区提示），点下去毫无反应。
+    新：5 个播控按钮统一补 .opacity(transportDisabled ? 0.35 : 1)（挡住时 0.35，可用时 1）；
+    进度条置灰与倍速按钮不变，不改播放逻辑。"""
+
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+
+    def _src(self) -> str:
+        return self.CHROME.read_text(encoding="utf-8")
+
+    def _section(self, start_marker: str, end_marker: str) -> str:
+        src = self._src()
+        start = src.index(start_marker)
+        return src[start:src.index(end_marker, start)]
+
+    def test_all_five_transport_buttons_dim_when_disabled(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
+        self.assertEqual(src.count(".opacity(transportDisabled ? 0.35 : 1)"), 5)
+
+    def test_each_collapsed_and_expanded_button_dims_when_disabled(self) -> None:
+        collapsed = self._section("    private var collapsedBar: some View {", "    // MARK: - 展开态控制区")
+        self.assertEqual(collapsed.count(".disabled(transportDisabled)"), 2)
+        self.assertEqual(collapsed.count(".opacity(transportDisabled ? 0.35 : 1)"), 2)
+
+        expanded = self._section("    private var expandedControls: some View {", "    @ViewBuilder\n    private var markFinishedSlot:")
+        self.assertEqual(expanded.count(".disabled(transportDisabled)"), 3)
+        self.assertEqual(expanded.count(".opacity(transportDisabled ? 0.35 : 1)"), 3)
+
+    def test_opacity_direction_is_dim_when_disabled(self) -> None:
+        src = self._src()
+        matches = re.findall(r"\.opacity\(transportDisabled\s*\?\s*([0-9.]+)\s*:\s*([0-9.]+)\)", src)
+        # 5 个播控按钮（0.35 : 1）+ 1 个进度条（0.4 : 1）= 6 处
+        self.assertEqual(len(matches), 6)
+        for when_disabled, when_enabled in matches:
+            self.assertLess(
+                float(when_disabled),
+                float(when_enabled),
+                f"transportDisabled 为 true 时应更暗，实际 {when_disabled} vs {when_enabled}",
+            )
+        self.assertNotIn(".opacity(transportDisabled ? 1 : 0.35)", src)
+
+    def test_old_undimmed_transport_buttons_are_caught(self) -> None:
+        """证明能抓旧行为：旧写法在 .disabled(transportDisabled) 后直接接 accessibilityIdentifier，无置灰。"""
+        src = self._src()
+        old_pattern = re.compile(
+            r"\.disabled\(transportDisabled\)\s*\n\s*\.accessibilityIdentifier\(\"player\.(skip\.back|skip\.forward|transport)\"\)"
+        )
+        self.assertIsNone(old_pattern.search(src))
+
+    def test_scrubber_opacity_and_speed_button_unchanged(self) -> None:
+        src = self._src()
+        self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
+        self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
+        speed_start = src.index("// 槽位 5：单一倍速文字入口")
+        speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
+        self.assertNotIn(".disabled(", speed_block)
+        self.assertNotIn(".opacity(", speed_block)
+        self.assertNotIn("isCurrent", speed_block)
+
+
+class ChromeErrorNotStaleWhenPlayerNotCurrentHundredEighteenth(unittest.TestCase):
+    """第一百一十八关（同屏矛盾 / 读屏与屏幕不一致）：播放器当前集不是本集时（例如上一集 A
+    报错「这段音频打不开。」/「音频还在从 iCloud 下载…」，用户返回资料库点进未校验的本集 B，
+    player.open 等异步 verifyEpisodeNow），player.errorText 仍是上一集的错误。
+    旧：顶栏错误区与 3 处播控读屏（播放/暂停、快进退、进度条）直接读 player.errorText，
+    把上一集的错误文案、「重新读取」按钮和读屏错误原因错挂到本集。
+    新：新增 currentPlayerError = player.isCurrent(episode) ? player.errorText : nil，
+    错误区与 3 处读屏全部改用 currentPlayerError；本集 unavailableReason 优先不变，
+    transportDisabled / 置灰方向 / 倍速按钮不变。"""
+
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+
+    def _src(self) -> str:
+        return self.CHROME.read_text(encoding="utf-8")
+
+    def _prop_body(self, header: str) -> str:
+        src = self._src()
+        start = src.index(header)
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_current_player_error_gates_on_is_current(self) -> None:
+        body = self._prop_body("    private var currentPlayerError: String? {")
+        self.assertIn("player.isCurrent(episode) ? player.errorText : nil", body)
+
+    def test_error_banner_uses_current_player_error(self) -> None:
+        src = self._src()
+        self.assertIn("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {", src)
+        self.assertNotIn("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {", src)
+
+    def test_all_three_a11y_labels_use_current_player_error(self) -> None:
+        for header in (
+            "    private var transportAccessibilityLabel: String {",
+            "    private func skipAccessibilityLabel(_ enabledLabel: String) -> String {",
+            "    private var scrubberAccessibilityLabel: String {",
+        ):
+            body = self._prop_body(header)
+            self.assertIn("?? currentPlayerError", body, f"{header} 应使用 currentPlayerError")
+            self.assertNotIn("?? player.errorText", body, f"{header} 不应直接读未门控的 player.errorText")
+
+    def test_old_ungated_player_error_reads_are_caught(self) -> None:
+        """证明能抓旧行为：顶栏错误区与 3 处播控读屏里不再出现未按 isCurrent 门控的 ?? player.errorText。"""
+        src = self._src()
+        self.assertNotIn("?? player.errorText", src)
+
+    def test_transport_disabled_opacity_and_speed_button_unchanged(self) -> None:
+        src = self._src()
+        disabled_body = self._prop_body("    private var transportDisabled: Bool {")
+        self.assertIn(
+            "player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode)",
+            disabled_body,
+        )
+        self.assertEqual(src.count(".opacity(transportDisabled ? 0.35 : 1)"), 5)
+        self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
+        self.assertNotIn(".opacity(transportDisabled ? 1 : 0.35)", src)
+        self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
+        speed_start = src.index("// 槽位 5：单一倍速文字入口")
+        speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
+        self.assertNotIn(".disabled(", speed_block)
+        self.assertNotIn(".opacity(", speed_block)
+        self.assertNotIn("isCurrent", speed_block)
+
+
+class CaptionJumpBlockedReasonNotStaleWhenPlayerNotCurrentHundredNineteenth(unittest.TestCase):
+    """第一百一十九关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：播放器当前集不是本集时
+    （例如上一集 A 报错「这段音频打不开。」或「未能恢复上次播放位置，请点「重新读取」。」，
+    用户返回资料库点进未校验的本集 B，player.open 还在等异步 verifyEpisodeNow），
+    player.errorText 仍是上一集的错误。
+    第一百一十八关已让顶栏不再显示上一集错误和「重新读取」按钮，但字幕页
+    captionJumpBlockedReason 仍直接读未门控的 player.errorText，导致字幕正文每条分段与
+    译稿句的读屏 captionJumpHint 仍在念上一集错误（甚至叫人去点屏幕上不存在的「重新读取」）。
+    新：captionJumpBlockedReason 仅在 player.isCurrent(episode) 时采信 player.errorText；
+    不是本集时返回 nil，captionJumpBlocked 仍因 !player.isCurrent(episode) 为 true，
+    保持轻点拦阻、0.35 置灰与长按可用，读屏回退到「长按仍可打开句级底栏。」。"""
+
+    PLAYER_VIEW = APP / "PlayerView.swift"
+
+    def _src(self) -> str:
+        return self.PLAYER_VIEW.read_text(encoding="utf-8")
+
+    def _prop_body(self, header: str) -> str:
+        src = self._src()
+        start = src.index(header)
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_caption_jump_blocked_reason_gates_on_is_current(self) -> None:
+        body = self._prop_body("    private var captionJumpBlockedReason: String? {")
+        self.assertIn("guard player.isCurrent(episode),", body)
+        self.assertIn("let text = player.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {", body)
+        self.assertLess(
+            body.index("player.isCurrent(episode)"),
+            body.index("player.errorText"),
+            "必须先判 player.isCurrent(episode) 再读 player.errorText",
+        )
+
+    def test_old_ungated_caption_jump_blocked_reason_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法直接 guard let text = player.errorText?.trimmingCharacters，不检查 isCurrent。"""
+        body = self._prop_body("    private var captionJumpBlockedReason: String? {")
+        self.assertNotIn("guard let text = player.errorText?.trimmingCharacters", body)
+
+    def test_caption_jump_still_blocked_when_not_current(self) -> None:
+        body = self._prop_body("    private var captionJumpBlocked: Bool {")
+        self.assertIn("captionJumpBlockedReason != nil || !player.isCurrent(episode)", body)
+
+    def test_caption_jump_hint_falls_back_to_long_press_only_when_reason_nil(self) -> None:
+        src = self._src()
+        hint_body = self._prop_body("    private var captionJumpHint: String {")
+        self.assertIn("guard let reason = captionJumpBlockedReason else {", hint_body)
+        self.assertIn('return captionJumpBlocked ? "长按仍可打开句级底栏。" : "轻点跳转，长按打开句级底栏"', hint_body)
+        self.assertEqual(src.count(".accessibilityHint(captionJumpHint)"), 2)
+
+    def test_opacity_direction_and_no_row_disabled_unchanged(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count(".opacity(captionJumpBlocked ? 0.35 : 1)"), 2)
+        self.assertNotIn(".opacity(captionJumpBlocked ? 1 : 0.35)", src)
+        self.assertIn("canSeekNodes: nodesSeekable && !captionJumpBlocked,", src)
+        self.assertIn("canSeekLines: linesSeekable && !captionJumpBlocked,", src)
+
+
+class GuidePointBlockedReasonNotStaleWhenPlayerNotCurrentHundredTwentieth(unittest.TestCase):
+    """第一百二十关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：
+    播放器当前集不是本集时，导读页「点段跳听」要点的 playbackBlockedReason 仍直接读上一集的 player.errorText。
+    旧：guard let text = player.errorText?.trimmingCharacters(...) 不检查 player.isCurrent(episode)。
+    第一百一十八关已让顶栏不显示上一集错误和「重新读取」按钮，但导读页每条要点的读屏提示仍念上一集错误
+    （若含「请点「重新读取」。」更是屏幕上不存在控件的假指路）；且在 onJumpViewpoint == nil 的路径下
+    还会借 playbackBlockedReason != nil 误禁用本集要点。
+    新：playbackBlockedReason 先判 guard player.isCurrent(episode),；不是本集时返回 nil。
+    播放页内 playbackJumpBlocked 仍因 (onJumpViewpoint != nil && !player.isCurrent(episode)) 为 true
+    （保持禁用与 0.35 置灰），读屏回退到空提示，只念要点正文。"""
+
+    EXTRACT = APP / "ExtractDetailSection.swift"
+
+    def _src(self) -> str:
+        return self.EXTRACT.read_text(encoding="utf-8")
+
+    def _prop_body(self, header: str) -> str:
+        src = self._src()
+        start = src.index(header)
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_playback_blocked_reason_gates_on_is_current(self) -> None:
+        body = self._prop_body("    private var playbackBlockedReason: String? {")
+        self.assertIn("guard player.isCurrent(episode),", body)
+        self.assertIn("let text = player.errorText?.trimmingCharacters", body)
+        self.assertLess(
+            body.index("player.isCurrent(episode)"),
+            body.index("player.errorText"),
+        )
+
+    def test_old_ungated_playback_blocked_reason_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法直接 guard let text = player.errorText?.trimmingCharacters，不检查 isCurrent。"""
+        body = self._prop_body("    private var playbackBlockedReason: String? {")
+        self.assertNotIn("guard let text = player.errorText?.trimmingCharacters", body)
+
+    def test_playback_jump_still_blocked_when_not_current_in_player(self) -> None:
+        body = self._prop_body("    private var playbackJumpBlocked: Bool {")
+        self.assertIn("playbackBlockedReason != nil || (onJumpViewpoint != nil && !player.isCurrent(episode))", body)
+
+    def test_voiceover_hint_falls_back_to_empty_when_reason_nil_and_blocked(self) -> None:
+        src = self._src()
+        self.assertIn(
+            '.accessibilityHint(reason ?? playbackBlockedReason ?? (playbackJumpBlocked ? "" : "跳到这一句对应处，暂停时仅定位不出声"))',
+            src,
+        )
+
+    def test_opacity_direction_and_disabled_unchanged(self) -> None:
+        src = self._src()
+        self.assertIn(".disabled(reason != nil || playbackJumpBlocked)", src)
+        self.assertIn(".opacity(playbackJumpBlocked ? 0.35 : 1)", src)
+        self.assertNotIn(".opacity(playbackJumpBlocked ? 1 : 0.35)", src)
+
+
+class ListenAlongJumpBlockedReasonNotStaleWhenPlayerNotCurrentHundredTwentyFirst(unittest.TestCase):
+    """第一百二十一关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：
+    播放器当前集不是本集时，听中笔记（ListenAlongSection）的 jumpBlockedReason 仍直接读上一集的 player.errorText。
+    旧：episode.unavailableReason?.rawValue ?? player.errorText 不检查 player.isCurrent(episode)。
+    第一百一十八关已让顶栏不显示上一集错误和「重新读取」按钮，但听中笔记每条时间戳按钮与关联点段按钮的
+    读屏仍念上一集错误（若含「请点「重新读取」。」更是屏幕上不存在控件的假指路）。
+    新：仅在 player.isCurrent(episode) 时采信 player.errorText；不是本集时返回本集 unavailableReason 或 nil，
+    canJumpPlayback 仍因 player.isCurrent(episode) 为 false 保持禁用与 0.35 置灰，
+    读屏回退到屏幕上已显示的「时间，笔记正文」与关联要点正文。"""
+
+    SECTION = APP / "ListenAlongSection.swift"
+
+    def _src(self) -> str:
+        return self.SECTION.read_text(encoding="utf-8")
+
+    def _prop_body(self, header: str) -> str:
+        src = self._src()
+        start = src.index(header)
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_jump_blocked_reason_gates_on_is_current(self) -> None:
+        body = self._prop_body("    private var jumpBlockedReason: String? {")
+        self.assertIn("episode.unavailableReason?.rawValue ?? (player.isCurrent(episode) ? player.errorText : nil)", body)
+        self.assertLess(
+            body.index("player.isCurrent(episode)"),
+            body.index("player.errorText"),
+            "必须先判 player.isCurrent(episode) 再读 player.errorText",
+        )
+
+    def test_old_ungated_jump_blocked_reason_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法直接 ?? player.errorText，不检查 player.isCurrent(episode)。"""
+        body = self._prop_body("    private var jumpBlockedReason: String? {")
+        self.assertNotIn("episode.unavailableReason?.rawValue ?? player.errorText", body)
+
+    def test_can_jump_playback_still_requires_is_current(self) -> None:
+        body = self._prop_body("    private var canJumpPlayback: Bool {")
+        self.assertIn("&& player.isCurrent(episode)", body)
+        self.assertIn("&& player.errorText == nil", body)
+
+    def test_voiceover_labels_fall_back_to_visible_text_when_reason_nil(self) -> None:
+        src = self._src()
+        self.assertIn(
+            ': (jumpBlockedReason ?? "\\(listenClock(note.positionSec))，\\(note.text)")',
+            src,
+        )
+        self.assertIn(
+            "canJumpPlayback ? text : (jumpBlockedReason ?? text)",
+            src,
+        )
+
+    def test_opacity_direction_and_disabled_unchanged(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count(".disabled(!canJumpPlayback)"), 2)
+        self.assertEqual(src.count(".opacity(canJumpPlayback ? 1 : 0.35)"), 2)
+        self.assertNotIn(".opacity(canJumpPlayback ? 0.35 : 1)", src)
+        self.assertIn(".opacity(captureBlocked ? 0.35 : 1)", src)
+        self.assertNotIn(".opacity(captureBlocked ? 1 : 0.35)", src)
+
+
+class SentenceSheetBlockedReasonNotStaleWhenPlayerNotCurrentHundredTwentySecond(unittest.TestCase):
+    """第一百二十二关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：
+    播放器当前集不是本集时，字幕长按打开的句级底栏（EpisodeSentenceSheetView）仍直接传入上一集的 player.errorText。
+    旧：PlayerView 传 playFromHereBlockedReason: episode.unavailableReason?.rawValue ?? player.errorText，
+    不检查 player.isCurrent(episode)。第一百零五至一百零九关、一百一十九关明确保留长按字幕打开句级底栏，
+    第一百一十八关已让顶栏不显示上一集错误和「重新读取」按钮，但句级底栏「从这里播放」的读屏仍把上一集错误
+    念给本集（若含「请点「重新读取」。」更是屏幕上不存在控件的假指路）。
+    新：仅在 player.isCurrent(episode) 时采信 player.errorText；不是本集时返回本集 unavailableReason 或 nil，
+    canPlayFromHere 仍因 player.isCurrent(episode) 为 false 保持禁用与 0.35 置灰，
+    读屏回退到屏幕上显示的「从这里播放」。"""
+
+    PLAYER = APP / "PlayerView.swift"
+    SHEET = APP / "EpisodeSentenceSheetView.swift"
+
+    def _sheet_call(self) -> str:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index(".sheet(item: $sentenceSheet)")
+        return src[start:src.index("onPlayFromHere:", start)]
+
+    def test_play_from_here_blocked_reason_gates_on_is_current(self) -> None:
+        call = self._sheet_call()
+        self.assertRegex(
+            call,
+            r"playFromHereBlockedReason:\s*episode\.unavailableReason\?\.rawValue\s*"
+            r"\?\?\s*\(player\.isCurrent\(episode\) \? player\.errorText : nil\)",
+        )
+        reason_line = call[call.index("playFromHereBlockedReason:"):]
+        self.assertLess(
+            reason_line.index("player.isCurrent(episode)"),
+            reason_line.index("player.errorText"),
+            "必须先判 player.isCurrent(episode) 再读 player.errorText",
+        )
+
+    def test_old_ungated_play_from_here_blocked_reason_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法直接 ?? player.errorText，不检查 player.isCurrent(episode)。"""
+        call = self._sheet_call()
+        self.assertNotIn(
+            "playFromHereBlockedReason: episode.unavailableReason?.rawValue ?? player.errorText",
+            call,
+        )
+
+    def test_can_play_from_here_still_requires_is_current(self) -> None:
+        call = self._sheet_call()
+        self.assertIn("&& player.isCurrent(episode)", call)
+        self.assertIn("&& player.errorText == nil", call)
+
+    def test_sheet_voiceover_falls_back_to_visible_label_when_reason_nil(self) -> None:
+        src = self.SHEET.read_text(encoding="utf-8")
+        row = src[src.index("        case .playFromHere:"): src.index("        case .copy:")]
+        self.assertIn('(playFromHereBlockedReason ?? "从这里播放")', row)
+
+    def test_opacity_direction_and_disabled_unchanged(self) -> None:
+        src = self.SHEET.read_text(encoding="utf-8")
+        row = src[src.index("        case .playFromHere:"): src.index("        case .copy:")]
+        self.assertIn(".disabled(!canPlayFromHere)", row)
+        self.assertIn(".opacity(canPlayFromHere ? 1 : 0.35)", row)
+        self.assertNotIn(".opacity(canPlayFromHere ? 0.35 : 1)", row)
+
+
+class ReturnBackA11yNotStaleWhenPlayerNotCurrentHundredTwentyThird(unittest.TestCase):
+    """第一百二十三关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：
+    播放页底部浮条「回到刚才」按钮（player.seek.returnBack）在 .disabled / .opacity 中已按
+    player.isCurrent(episode) 禁用置灰，但 .accessibilityLabel 仍直接写 ?? player.errorText，
+    不检查 player.isCurrent(episode)。
+    当播放器当前集不是本集且另一集存在 player.errorText（例如「这段音频打不开。」或
+    「未能恢复上次播放位置，请点「重新读取」。」）时，顶栏已不再显示非本集错误与「重新读取」
+    （第一百一十八关），但「回到刚才」按钮的读屏仍把非本集错误（甚至屏幕上不存在的「重新读取」）
+    念给本集。
+    新：仅在 player.isCurrent(episode) 时采信 player.errorText；不是本集时只看本集
+    unavailableReason，无本集不可用原因时回退到屏幕上已显示的「回到刚才 时间」；
+    按钮的禁用条件与置灰方向（可播 1 / 不可播 0.35）保持不变。"""
+
+    PLAYER = APP / "PlayerView.swift"
+
+    def _return_back_button(self) -> str:
+        src = self.PLAYER.read_text(encoding="utf-8")
+        start = src.index("Button(action: onReturnBack)")
+        end = src.index('.accessibilityIdentifier("player.seek.returnBack")', start)
+        return src[start:end]
+
+    def _a11y_block(self) -> str:
+        btn = self._return_back_button()
+        return btn[btn.index(".accessibilityLabel("):]
+
+    def test_return_back_a11y_gates_error_text_on_is_current(self) -> None:
+        a11y = self._a11y_block()
+        self.assertRegex(
+            a11y,
+            r"episode\.unavailableReason\?\.rawValue\s*"
+            r"\?\?\s*\(player\.isCurrent\(episode\) \? player\.errorText : nil\)\s*"
+            r'\?\?\s*"回到刚才 \\\(listenClock\(anchor\.previousSeconds\)\)"',
+        )
+        self.assertLess(
+            a11y.index("player.isCurrent(episode)"),
+            a11y.index("player.errorText"),
+            "必须先判 player.isCurrent(episode) 再读 player.errorText",
+        )
+
+    def test_old_ungated_error_text_in_return_back_a11y_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法直接 ?? player.errorText，不检查 player.isCurrent(episode)。"""
+        a11y = self._a11y_block()
+        self.assertNotRegex(
+            a11y,
+            r"\?\?\s*player\.errorText\b",
+        )
+
+    def test_disabled_and_opacity_direction_unchanged(self) -> None:
+        btn = self._return_back_button()
+        self.assertIn("|| !player.isCurrent(episode)", btn)
+        self.assertIn("&& player.isCurrent(episode)", btn)
+        self.assertIn(") ? 1 : 0.35", btn)
+        self.assertNotIn(") ? 0.35 : 1", btn)
+
