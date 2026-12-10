@@ -2664,3 +2664,75 @@ class ListenAlongCaptureBlockedWhenPlayerNotCurrentHundredFourteenth(unittest.Te
         start = src.index(".onChange(of: episode.mediaKey)")
         body = src[start:src.index("\n        }", start)]
         self.assertIn("cancelCapture()", body)
+
+
+class ChromeDisplayNotStaleWhenPlayerNotCurrentHundredFifteenth(unittest.TestCase):
+    """第一百一十五关（同屏矛盾）：播放器当前集不是本集时（播放页刚打开未校验集、
+    player.open 等异步 verifyEpisodeNow），顶栏标题已是本集 episode.title，
+    旧直接读 player.isPlaying / player.current / player.duration，把上一集的暂停图标、
+    进度条位置、已播时间和总时长错画在本集顶栏上。
+    新：isCurrentPlaying / displayedCurrent / displayedDurationLabel / sliderUpper 均先判断
+    player.isCurrent(episode)，不是当前集时图标显示 play.fill、进度与已播时间归 0、
+    总时长退回本集 episode.durationLabel；倍速按钮与播控禁用逻辑不变。"""
+
+    CHROME = APP / "EpisodePlayerChromeView.swift"
+
+    def _src(self) -> str:
+        return self.CHROME.read_text(encoding="utf-8")
+
+    def _prop_body(self, header: str) -> str:
+        src = self._src()
+        start = src.index(header)
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_play_icon_uses_current_episode_playing_state(self) -> None:
+        src = self._src()
+        body = self._prop_body("    private var isCurrentPlaying: Bool {")
+        self.assertIn("player.isCurrent(episode) && player.isPlaying", body)
+        self.assertEqual(src.count('Image(systemName: isCurrentPlaying ? "pause.fill" : "play.fill")'), 2)
+        self.assertNotIn('Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")', src)
+
+    def test_scrubber_and_elapsed_use_displayed_current(self) -> None:
+        src = self._src()
+        body = self._prop_body("    private var displayedCurrent: Double {")
+        self.assertIn("guard player.isCurrent(episode) else { return 0 }", body)
+        self.assertIn("return dragging ? scrub : player.current", body)
+        self.assertIn("get: { min(max(0, displayedCurrent), sliderUpper) }", src)
+        self.assertIn("Text(listenClock(displayedCurrent))", src)
+        self.assertNotIn("get: { min(max(0, dragging ? scrub : player.current), sliderUpper) }", src)
+        self.assertNotIn("Text(listenClock(dragging ? scrub : player.current))", src)
+
+    def test_duration_and_slider_upper_gate_on_is_current(self) -> None:
+        src = self._src()
+        dur_body = self._prop_body("    private var displayedDurationLabel: String {")
+        self.assertIn("player.isCurrent(episode) && player.duration > 0", dur_body)
+        self.assertIn("episode.durationLabel", dur_body)
+        self.assertIn("Text(displayedDurationLabel)", src)
+        self.assertNotIn("Text(player.duration > 0 ? listenClock(player.duration) : episode.durationLabel)", src)
+
+        upper_body = self._prop_body("    private var sliderUpper: Double {")
+        self.assertIn("player.isCurrent(episode) && player.duration > 1", upper_body)
+        self.assertIn("max(episode.durationSec ?? 0, 1)", upper_body)
+
+    def test_scrubber_opacity_and_speed_button_unchanged(self) -> None:
+        src = self._src()
+        self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
+        self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
+        speed_start = src.index("// 槽位 5：单一倍速文字入口")
+        speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
+        self.assertNotIn(".disabled(", speed_block)
+        self.assertNotIn("isCurrent", speed_block)
+
+    def test_old_stale_player_reads_are_caught(self) -> None:
+        """证明能抓旧行为：旧写法直接把上一集的 isPlaying / current / duration 画进顶栏。"""
+        src = self._src()
+        self.assertNotIn('Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")', src)
+        self.assertNotIn("get: { min(max(0, dragging ? scrub : player.current), sliderUpper) }", src)
+        self.assertNotIn("Text(listenClock(dragging ? scrub : player.current))", src)
+        self.assertNotIn("Text(player.duration > 0 ? listenClock(player.duration) : episode.durationLabel)", src)
+        self.assertNotIn(
+            "    private var sliderUpper: Double {\n"
+            "        player.duration > 1 ? player.duration : max(episode.durationSec ?? 0, 1)\n"
+            "    }",
+            src,
+        )

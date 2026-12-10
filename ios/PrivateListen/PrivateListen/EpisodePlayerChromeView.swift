@@ -140,7 +140,7 @@ struct EpisodePlayerChromeView: View {
             Button {
                 player.toggle()
             } label: {
-                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                Image(systemName: isCurrentPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(WarmPaperColor.bgSurface)
                     .frame(width: 34, height: 34)
@@ -173,7 +173,7 @@ struct EpisodePlayerChromeView: View {
             VStack(spacing: 4) {
                 WarmPaperScrubber(
                     value: Binding(
-                        get: { min(max(0, dragging ? scrub : player.current), sliderUpper) },
+                        get: { min(max(0, displayedCurrent), sliderUpper) },
                         set: { scrub = $0 }
                     ),
                     upperBound: sliderUpper,
@@ -195,10 +195,10 @@ struct EpisodePlayerChromeView: View {
                 .accessibilityIdentifier("player.timeline.slider")
 
                 HStack {
-                    Text(listenClock(dragging ? scrub : player.current))
+                    Text(listenClock(displayedCurrent))
                         .accessibilityIdentifier("player.elapsed")
                     Spacer()
-                    Text(player.duration > 0 ? listenClock(player.duration) : episode.durationLabel)
+                    Text(displayedDurationLabel)
                 }
                 .font(WarmPaperFont.timecode())
                 .foregroundStyle(WarmPaperColor.inkSecondary)
@@ -228,7 +228,7 @@ struct EpisodePlayerChromeView: View {
 
                 // 槽位 3：52×52pt 砖红实心大圆主播放/暂停钮
                 Button { player.toggle() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: isCurrentPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(WarmPaperColor.bgSurface)
                         .frame(width: 52, height: 52)
@@ -350,8 +350,29 @@ struct EpisodePlayerChromeView: View {
         }
     }
 
+    /// 第一百一十五关（同屏矛盾）：播放器当前集不是本集时（例如播放页刚打开未校验集、
+    /// player.open 还在等异步 verifyEpisodeNow），顶栏标题已是本集 episode.title，
+    /// 旧直接把 player.isPlaying / player.current / player.duration 画进图标、进度条与起止时间，
+    /// 会把上一集的播放中图标、进度与时长错显示在本集上。
+    /// 新：不是当前集时图标显示 play.fill、进度与已播时间归 0、总时长退回本集 episode.durationLabel；
+    /// 切回本集后恢复原样。
+    private var isCurrentPlaying: Bool {
+        player.isCurrent(episode) && player.isPlaying
+    }
+
+    private var displayedCurrent: Double {
+        guard player.isCurrent(episode) else { return 0 }
+        return dragging ? scrub : player.current
+    }
+
+    private var displayedDurationLabel: String {
+        (player.isCurrent(episode) && player.duration > 0)
+            ? listenClock(player.duration)
+            : episode.durationLabel
+    }
+
     private var sliderUpper: Double {
-        player.duration > 1 ? player.duration : max(episode.durationSec ?? 0, 1)
+        (player.isCurrent(episode) && player.duration > 1) ? player.duration : max(episode.durationSec ?? 0, 1)
     }
 
     /// 第一百一十三关（同屏矛盾 / 点了没反应）：播放页出现时本集未校验，player.open 要等异步 verifyEpisodeNow，
