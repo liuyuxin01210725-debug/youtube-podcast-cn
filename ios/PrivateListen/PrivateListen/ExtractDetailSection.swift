@@ -235,8 +235,18 @@ private struct PointListenTimeline: View {
     }
 
     /// 第一百零四关：播放器错误（非本集不可用）时，点段跳播会静默落空。
+    /// 第一百二十关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：播放器当前集不是本集时（例如上一集 A 报错
+    /// 「这段音频打不开。」或「未能恢复上次播放位置，请点「重新读取」。」，用户返回资料库点进未校验的本集 B
+    /// 并切到「导读」，player.open 还在等异步 verifyEpisodeNow），player.errorText 仍是上一集的错误。
+    /// 旧直接读 player.errorText，顶栏已不显示上一集错误和「重新读取」（第一百一十八关），导读页每条要点
+    /// 的读屏提示却仍在念上一集错误（甚至把屏幕上不存在的「重新读取」念给本集）；同时在 onJumpViewpoint == nil
+    /// 的独立/探针路径下还会借 playbackBlockedReason != nil 误禁用本集要点。
+    /// 新：仅 player.isCurrent(episode) 时采信 player.errorText；不是本集时返回 nil，
+    /// 播放页内 playbackJumpBlocked 仍因 (onJumpViewpoint != nil && !player.isCurrent(episode)) 为 true
+    /// （保持禁用、0.35 置灰、读屏回退到空提示，只念要点正文，不再念上一集错误）。
     private var playbackBlockedReason: String? {
-        guard let text = player.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+        guard player.isCurrent(episode),
+              let text = player.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
             return nil
         }
         return text

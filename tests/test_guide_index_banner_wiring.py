@@ -2979,3 +2979,56 @@ class CaptionJumpBlockedReasonNotStaleWhenPlayerNotCurrentHundredNineteenth(unit
         self.assertNotIn(".opacity(captionJumpBlocked ? 1 : 0.35)", src)
         self.assertIn("canSeekNodes: nodesSeekable && !captionJumpBlocked,", src)
         self.assertIn("canSeekLines: linesSeekable && !captionJumpBlocked,", src)
+
+
+class GuidePointBlockedReasonNotStaleWhenPlayerNotCurrentHundredTwentieth(unittest.TestCase):
+    """第一百二十关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：
+    播放器当前集不是本集时，导读页「点段跳听」要点的 playbackBlockedReason 仍直接读上一集的 player.errorText。
+    旧：guard let text = player.errorText?.trimmingCharacters(...) 不检查 player.isCurrent(episode)。
+    第一百一十八关已让顶栏不显示上一集错误和「重新读取」按钮，但导读页每条要点的读屏提示仍念上一集错误
+    （若含「请点「重新读取」。」更是屏幕上不存在控件的假指路）；且在 onJumpViewpoint == nil 的路径下
+    还会借 playbackBlockedReason != nil 误禁用本集要点。
+    新：playbackBlockedReason 先判 guard player.isCurrent(episode),；不是本集时返回 nil。
+    播放页内 playbackJumpBlocked 仍因 (onJumpViewpoint != nil && !player.isCurrent(episode)) 为 true
+    （保持禁用与 0.35 置灰），读屏回退到空提示，只念要点正文。"""
+
+    EXTRACT = APP / "ExtractDetailSection.swift"
+
+    def _src(self) -> str:
+        return self.EXTRACT.read_text(encoding="utf-8")
+
+    def _prop_body(self, header: str) -> str:
+        src = self._src()
+        start = src.index(header)
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_playback_blocked_reason_gates_on_is_current(self) -> None:
+        body = self._prop_body("    private var playbackBlockedReason: String? {")
+        self.assertIn("guard player.isCurrent(episode),", body)
+        self.assertIn("let text = player.errorText?.trimmingCharacters", body)
+        self.assertLess(
+            body.index("player.isCurrent(episode)"),
+            body.index("player.errorText"),
+        )
+
+    def test_old_ungated_playback_blocked_reason_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法直接 guard let text = player.errorText?.trimmingCharacters，不检查 isCurrent。"""
+        body = self._prop_body("    private var playbackBlockedReason: String? {")
+        self.assertNotIn("guard let text = player.errorText?.trimmingCharacters", body)
+
+    def test_playback_jump_still_blocked_when_not_current_in_player(self) -> None:
+        body = self._prop_body("    private var playbackJumpBlocked: Bool {")
+        self.assertIn("playbackBlockedReason != nil || (onJumpViewpoint != nil && !player.isCurrent(episode))", body)
+
+    def test_voiceover_hint_falls_back_to_empty_when_reason_nil_and_blocked(self) -> None:
+        src = self._src()
+        self.assertIn(
+            '.accessibilityHint(reason ?? playbackBlockedReason ?? (playbackJumpBlocked ? "" : "跳到这一句对应处，暂停时仅定位不出声"))',
+            src,
+        )
+
+    def test_opacity_direction_and_disabled_unchanged(self) -> None:
+        src = self._src()
+        self.assertIn(".disabled(reason != nil || playbackJumpBlocked)", src)
+        self.assertIn(".opacity(playbackJumpBlocked ? 0.35 : 1)", src)
+        self.assertNotIn(".opacity(playbackJumpBlocked ? 1 : 0.35)", src)
