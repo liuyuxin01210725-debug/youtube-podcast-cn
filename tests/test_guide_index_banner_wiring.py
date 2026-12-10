@@ -3032,3 +3032,62 @@ class GuidePointBlockedReasonNotStaleWhenPlayerNotCurrentHundredTwentieth(unitte
         self.assertIn(".disabled(reason != nil || playbackJumpBlocked)", src)
         self.assertIn(".opacity(playbackJumpBlocked ? 0.35 : 1)", src)
         self.assertNotIn(".opacity(playbackJumpBlocked ? 1 : 0.35)", src)
+
+
+class ListenAlongJumpBlockedReasonNotStaleWhenPlayerNotCurrentHundredTwentyFirst(unittest.TestCase):
+    """第一百二十一关（同屏矛盾 / 读屏与屏幕不一致 / 假指路）：
+    播放器当前集不是本集时，听中笔记（ListenAlongSection）的 jumpBlockedReason 仍直接读上一集的 player.errorText。
+    旧：episode.unavailableReason?.rawValue ?? player.errorText 不检查 player.isCurrent(episode)。
+    第一百一十八关已让顶栏不显示上一集错误和「重新读取」按钮，但听中笔记每条时间戳按钮与关联点段按钮的
+    读屏仍念上一集错误（若含「请点「重新读取」。」更是屏幕上不存在控件的假指路）。
+    新：仅在 player.isCurrent(episode) 时采信 player.errorText；不是本集时返回本集 unavailableReason 或 nil，
+    canJumpPlayback 仍因 player.isCurrent(episode) 为 false 保持禁用与 0.35 置灰，
+    读屏回退到屏幕上已显示的「时间，笔记正文」与关联要点正文。"""
+
+    SECTION = APP / "ListenAlongSection.swift"
+
+    def _src(self) -> str:
+        return self.SECTION.read_text(encoding="utf-8")
+
+    def _prop_body(self, header: str) -> str:
+        src = self._src()
+        start = src.index(header)
+        return src[start:src.index("\n    }\n", start)]
+
+    def test_jump_blocked_reason_gates_on_is_current(self) -> None:
+        body = self._prop_body("    private var jumpBlockedReason: String? {")
+        self.assertIn("episode.unavailableReason?.rawValue ?? (player.isCurrent(episode) ? player.errorText : nil)", body)
+        self.assertLess(
+            body.index("player.isCurrent(episode)"),
+            body.index("player.errorText"),
+            "必须先判 player.isCurrent(episode) 再读 player.errorText",
+        )
+
+    def test_old_ungated_jump_blocked_reason_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法直接 ?? player.errorText，不检查 player.isCurrent(episode)。"""
+        body = self._prop_body("    private var jumpBlockedReason: String? {")
+        self.assertNotIn("episode.unavailableReason?.rawValue ?? player.errorText", body)
+
+    def test_can_jump_playback_still_requires_is_current(self) -> None:
+        body = self._prop_body("    private var canJumpPlayback: Bool {")
+        self.assertIn("&& player.isCurrent(episode)", body)
+        self.assertIn("&& player.errorText == nil", body)
+
+    def test_voiceover_labels_fall_back_to_visible_text_when_reason_nil(self) -> None:
+        src = self._src()
+        self.assertIn(
+            ': (jumpBlockedReason ?? "\\(listenClock(note.positionSec))，\\(note.text)")',
+            src,
+        )
+        self.assertIn(
+            "canJumpPlayback ? text : (jumpBlockedReason ?? text)",
+            src,
+        )
+
+    def test_opacity_direction_and_disabled_unchanged(self) -> None:
+        src = self._src()
+        self.assertEqual(src.count(".disabled(!canJumpPlayback)"), 2)
+        self.assertEqual(src.count(".opacity(canJumpPlayback ? 1 : 0.35)"), 2)
+        self.assertNotIn(".opacity(canJumpPlayback ? 0.35 : 1)", src)
+        self.assertIn(".opacity(captureBlocked ? 0.35 : 1)", src)
+        self.assertNotIn(".opacity(captureBlocked ? 1 : 0.35)", src)
