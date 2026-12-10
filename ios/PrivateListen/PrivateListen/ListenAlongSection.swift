@@ -35,6 +35,14 @@ struct ListenAlongSection: View {
         episode.unavailableReason?.rawValue ?? player.errorText
     }
 
+    /// 第一百一十四关（同屏矛盾 / 弄坏主路径）：播放器当前集不是本集时（例如播放页刚打开未校验集、
+    /// player.open 还在等异步 verifyEpisodeNow），player.current 是上一集（或空）的播放位置。
+    /// 旧「+ 记下此刻（时间）」直接拿 player.current 显示并写入本集听中笔记，会把上一集时间戳错记到本集。
+    /// 新：不是当前集时禁用置灰，且按钮不显示上一集时间；切回本集后恢复原样。
+    private var captureBlocked: Bool {
+        !player.isCurrent(episode)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center) {
@@ -53,7 +61,7 @@ struct ListenAlongSection: View {
                         .foregroundStyle(WarmPaperColor.inkSecondary)
                 } else {
                     let currentSec = player.current.isFinite ? max(0, player.current) : 0
-                    Button("+ 记下此刻（\(listenClock(currentSec))）") {
+                    Button(captureBlocked ? "+ 记下此刻" : "+ 记下此刻（\(listenClock(currentSec))）") {
                         capturedPosition = currentSec
                         draftText = ""
                         saveFailed = false
@@ -64,6 +72,9 @@ struct ListenAlongSection: View {
                     .font(.system(size: 13.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(WarmPaperColor.accentPrimary)
                     .buttonStyle(.plain)
+                    .disabled(captureBlocked)
+                    // 挡住时 0.35，可用时 1。
+                    .opacity(captureBlocked ? 0.35 : 1)
                     .accessibilityIdentifier("player.listenAlong.capture")
                 }
             }

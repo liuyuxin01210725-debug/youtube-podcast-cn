@@ -1531,7 +1531,7 @@ class ListenAlongJumpDisabledEightyFourth(unittest.TestCase):
 
     def test_capture_delete_listen_note_link_unchanged(self) -> None:
         src = self.ALONG.read_text(encoding="utf-8")
-        self.assertIn('Button("+ 记下此刻（\\(listenClock(currentSec))）")', src)
+        self.assertIn('"+ 记下此刻（\\(listenClock(currentSec))）"', src)
         self.assertIn('Text("保存失败")', src)
         self.assertIn("listenAlongNotes.delete(id: note.id)", src)
         # 滚到听后感的链接不加跳播闸
@@ -2616,3 +2616,51 @@ class ChromeTransportBlockedWhenPlayerNotCurrentHundredThirteenth(unittest.TestC
     def test_old_gate_without_not_current_is_caught(self) -> None:
         """证明能抓旧行为：旧 transportDisabled 不含 !player.isCurrent(episode)。"""
         self.assertIn("!player.isCurrent(episode)", self._disabled_body())
+
+
+class ListenAlongCaptureBlockedWhenPlayerNotCurrentHundredFourteenth(unittest.TestCase):
+    """第一百一十四关（同屏矛盾 / 弄坏主路径）：听中笔记「+ 记下此刻」在播放器当前集不是本集时，
+    显示上一集的 player.current 时间，且可点并把上一集时间戳错写入本集听中笔记。
+    播放页 onAppear → openEpisode()，本集未校验时 player.open 等异步 verifyEpisodeNow，这段时间播放器可能停在上一集。
+    旧：Button("+ 记下此刻（\\(listenClock(currentSec))）") 无禁用、无置灰、直接读 player.current。
+    新：captureBlocked = !player.isCurrent(episode)；挡住时按钮文字改为「+ 记下此刻」（不显示上一集时间），
+    .disabled(captureBlocked) 且 .opacity(captureBlocked ? 0.35 : 1)（挡住 0.35，可用 1）。"""
+
+    SECTION = APP / "ListenAlongSection.swift"
+
+    def _src(self) -> str:
+        return self.SECTION.read_text(encoding="utf-8")
+
+    def _capture_blocked_body(self) -> str:
+        src = self._src()
+        start = src.index("    private var captureBlocked: Bool {")
+        return src[start:src.index("\n    }\n", start)]
+
+    def _capture_button(self) -> str:
+        src = self._src()
+        start = src.index("let currentSec = player.current.isFinite")
+        return src[start:src.index('.accessibilityIdentifier("player.listenAlong.capture")', start) + 60]
+
+    def test_capture_blocked_checks_player_not_current(self) -> None:
+        self.assertIn("!player.isCurrent(episode)", self._capture_blocked_body())
+
+    def test_capture_button_hides_stale_time_when_blocked(self) -> None:
+        body = self._capture_button()
+        self.assertIn('Button(captureBlocked ? "+ 记下此刻" : "+ 记下此刻（\\(listenClock(currentSec))）")', body)
+
+    def test_capture_button_disabled_and_opacity_direction(self) -> None:
+        body = self._capture_button()
+        self.assertIn(".disabled(captureBlocked)", body)
+        self.assertIn(".opacity(captureBlocked ? 0.35 : 1)", body)
+        self.assertNotIn(".opacity(captureBlocked ? 1 : 0.35)", body)
+
+    def test_old_unconditional_capture_button_is_caught(self) -> None:
+        """证明能抓旧行为：旧写法无条件把 player.current 拼进按钮并允许点击。"""
+        body = self._capture_button()
+        self.assertNotIn('Button("+ 记下此刻（\\(listenClock(currentSec))）")', body)
+
+    def test_episode_switch_still_cancels_open_capture(self) -> None:
+        src = self._src()
+        start = src.index(".onChange(of: episode.mediaKey)")
+        body = src[start:src.index("\n        }", start)]
+        self.assertIn("cancelCapture()", body)
