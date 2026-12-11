@@ -721,6 +721,8 @@ private struct EpisodeCaptionsPane: View {
     @State private var searchBarExpanded = false
     @FocusState private var searchFieldFocused: Bool
     @State private var showDelayedLoading = false
+    /// 正文页签可见性的实时记录：切回可见时排入的补滚若在执行前又被切走，用它丢弃过期补滚。
+    @State private var liveVisibility = CaptionPaneLiveVisibility()
     @AppStorage("PrivateListen.dismissedCaptionTip") private var dismissedCaptionTip = false
 
     private func autoScrollIfNeeded(scroll: ScrollViewProxy, targetID: String?) {
@@ -932,10 +934,17 @@ private struct EpisodeCaptionsPane: View {
                 autoScrollIfNeeded(scroll: scroll, targetID: newID)
             }
             .onChange(of: isVisible) { _, visible in
+                liveVisibility.isVisible = visible
                 guard visible else { return }
+                let scheduled = liveVisibility
                 DispatchQueue.main.async {
+                    // 读实时可见性，而不是排队时捕获的 isVisible；期间切走则不滚动、不标记。
+                    guard scheduled.isVisible else { return }
                     autoScrollIfNeeded(scroll: scroll, targetID: activeNodeID)
                 }
+            }
+            .onAppear {
+                liveVisibility.isVisible = isVisible
             }
             .onChange(of: scrollToNoteToken) { _, _ in
                 noteScrollSettleTask?.cancel()
@@ -1697,4 +1706,9 @@ private struct CaptionScrollMonitor: ViewModifier {
             )
         }
     }
+}
+
+/// 引用类型，异步补滚执行时读取的是最新可见性，不受排队时 View 值捕获影响。
+final class CaptionPaneLiveVisibility {
+    var isVisible = false
 }
