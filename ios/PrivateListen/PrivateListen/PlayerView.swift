@@ -929,17 +929,22 @@ private struct EpisodeCaptionsPane: View {
             .onDisappear {
                 noteScrollSettleTask?.cancel()
                 noteScrollSettleTask = nil
+                liveVisibility.generation += 1
+                liveVisibility.isVisible = false
             }
             .onChange(of: activeNodeID) { _, newID in
                 autoScrollIfNeeded(scroll: scroll, targetID: newID)
             }
             .onChange(of: isVisible) { _, visible in
+                // 每次切换页签都让此前排队的补滚永久失效（包括切走后又切回）。
+                liveVisibility.generation += 1
                 liveVisibility.isVisible = visible
                 guard visible else { return }
                 let scheduled = liveVisibility
+                let generation = scheduled.generation
                 DispatchQueue.main.async {
-                    // 读实时可见性，而不是排队时捕获的 isVisible；期间切走则不滚动、不标记。
-                    guard scheduled.isVisible else { return }
+                    // 读实时状态，而不是排队时捕获的 isVisible；过期或已切走则不滚动、不标记。
+                    guard scheduled.generation == generation, scheduled.isVisible else { return }
                     autoScrollIfNeeded(scroll: scroll, targetID: activeNodeID)
                 }
             }
@@ -1711,4 +1716,5 @@ private struct CaptionScrollMonitor: ViewModifier {
 /// 引用类型，异步补滚执行时读取的是最新可见性，不受排队时 View 值捕获影响。
 final class CaptionPaneLiveVisibility {
     var isVisible = false
+    var generation = 0
 }
