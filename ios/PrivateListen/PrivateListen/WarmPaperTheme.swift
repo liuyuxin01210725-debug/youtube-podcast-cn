@@ -170,37 +170,19 @@ private struct WarmPaperPlaceholderArtwork: View {
 /// Cleans duplicated show prefixes from episode titles so list rows and player headers
 /// never show double-truncated copies of the same title.
 enum EpisodeDisplayFormatter {
-    struct DisplayParts: Equatable {
-        let show: String?
-        let title: String
+    typealias DisplayParts = EpisodeTitleParser.DisplayParts
+    typealias SourceKindHint = EpisodeTitleParser.SourceKindHint
+
+    static func sourceKindHint(for title: String) -> SourceKindHint? {
+        EpisodeTitleParser.sourceKindHint(for: title)
     }
 
-    private static let separators = [" · ", " | ", "｜", " - "]
+    static func isTextReading(title: String, explicitShow: String?) -> Bool {
+        EpisodeTitleParser.isTextReading(title: title, explicitShow: explicitShow)
+    }
 
     static func clean(title: String, explicitShow: String?) -> DisplayParts {
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanedExplicitShow = explicitShow?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .nilIfEmptyOrUncategorized
-
-        if let show = cleanedExplicitShow {
-            let stripped = stripLeadingShowPrefix(from: trimmedTitle, show: show)
-            return DisplayParts(show: show, title: stripped.isEmpty ? trimmedTitle : stripped)
-        }
-
-        // Infer leading show name when title follows "Show · Episode Title" (short prefix before separator).
-        for sep in [" · ", " | ", "｜"] {
-            guard let range = trimmedTitle.range(of: sep) else { continue }
-            let prefix = String(trimmedTitle[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let rest = String(trimmedTitle[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !prefix.isEmpty, !rest.isEmpty, prefix.count <= 24,
-               !prefix.contains("。"), !prefix.contains("？"), !prefix.contains("！") {
-                let stripped = stripAliasRepeat(from: rest, show: prefix)
-                return DisplayParts(show: prefix, title: stripped.isEmpty ? rest : stripped)
-            }
-        }
-
-        return DisplayParts(show: nil, title: trimmedTitle)
+        EpisodeTitleParser.clean(title: title, explicitShow: explicitShow)
     }
 
     static func formattedDuration(_ durationSec: Double?) -> String? {
@@ -242,56 +224,5 @@ enum EpisodeDisplayFormatter {
             return "\(month) 月 \(day) 日"
         }
         return "\(year) 年 \(month) 月 \(day) 日"
-    }
-
-    private static func stripLeadingShowPrefix(from title: String, show: String) -> String {
-        for sep in separators {
-            let candidate = show + sep
-            if title.localizedCaseInsensitiveHasPrefix(candidate) {
-                let rest = String(title.dropFirst(candidate.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                return stripAliasRepeat(from: rest, show: show)
-            }
-        }
-        return stripAliasRepeat(from: title, show: show)
-    }
-
-    /// Strips a secondary alias prefix such as "中女电台 058 期 | ..." when show is "中女 Radio".
-    private static func stripAliasRepeat(from title: String, show: String) -> String {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.localizedCaseInsensitiveHasPrefix(show) {
-            let after = trimmed.dropFirst(show.count).trimmingCharacters(in: .whitespacesAndNewlines)
-            for sep in ["·", "|", "｜", "-", "：", ":"] {
-                if after.hasPrefix(sep) {
-                    return String(after.dropFirst(sep.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-            }
-        }
-        // Handle bilingual show alias e.g. "中女 Radio" -> "中女电台 058 期..."
-        let showLead = String(show.prefix(2))
-        if showLead.count == 2,
-           trimmed.hasPrefix(showLead),
-           let spaceIdx = trimmed.firstIndex(of: " "),
-           trimmed.distance(from: trimmed.startIndex, to: spaceIdx) <= 8 {
-            let firstToken = trimmed[..<spaceIdx]
-            let rest = trimmed[trimmed.index(after: spaceIdx)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            if firstToken.contains("电台") || firstToken.contains("播客") || firstToken.localizedCaseInsensitiveContains("radio") {
-                if !rest.isEmpty {
-                    return rest
-                }
-            }
-        }
-        return trimmed
-    }
-}
-
-private extension String {
-    var nilIfEmptyOrUncategorized: String? {
-        isEmpty || self == "未分类" ? nil : self
-    }
-
-    func localizedCaseInsensitiveHasPrefix(_ prefix: String) -> Bool {
-        guard count >= prefix.count else { return false }
-        let start = self.prefix(prefix.count)
-        return start.compare(prefix, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
     }
 }

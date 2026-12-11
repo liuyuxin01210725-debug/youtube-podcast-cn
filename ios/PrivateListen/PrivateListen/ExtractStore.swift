@@ -125,6 +125,9 @@ final class ExtractStore: ObservableObject {
         guard episode.pendingTranscript == nil else { return }
         starred.insert(episode.id)
         persistStars()
+        if episode.isTextReading {
+            return
+        }
         let resolved = ExtractSchemaMap.resolve(lensIds: lensIds, explicit: schemaOverride)
         guard Self.hasTranscript(for: episode) else {
             let failed = failedPacket(
@@ -180,7 +183,7 @@ final class ExtractStore: ObservableObject {
     /// 听完近结尾（沿用 duration-15s）→ light；轻摘一览，点星可深抽。
     /// 已有 deep 要点时不写轻摘，避免盖掉 `extract.json`。
     func maybeLightOnFinished(episode: Episode, seconds: Double, duration: Double) {
-        guard episode.pendingTranscript == nil else { return }
+        guard episode.pendingTranscript == nil, !episode.isTextReading else { return }
         guard duration > 1, seconds >= max(0, duration - 15) else { return }
         observeTranscript(for: episode)
         if let existing = packet(for: episode.mediaKey) {
@@ -208,7 +211,7 @@ final class ExtractStore: ObservableObject {
 
     /// 详情「本集改主题重抽」。
     func reextract(episode: Episode, schema: ExtractSchemaID) {
-        guard episode.pendingTranscript == nil else { return }
+        guard episode.pendingTranscript == nil, !episode.isTextReading else { return }
         if var old = packets[episode.mediaKey] {
             old.status = .stale
             packets[episode.mediaKey] = old

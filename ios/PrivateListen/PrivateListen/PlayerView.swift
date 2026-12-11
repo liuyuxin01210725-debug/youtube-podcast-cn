@@ -845,7 +845,7 @@ private struct EpisodeCaptionsPane: View {
                         }
                     } else {
                         if showDelayedLoading {
-                            Text("正在载入字幕…")
+                            Text(episode.isTextReading ? "正在载入正文…" : "正在载入字幕…")
                                 .font(.system(size: 14))
                                 .foregroundStyle(WarmPaperColor.inkSecondary)
                                 .frame(maxWidth: .infinity, alignment: .center)
@@ -861,6 +861,7 @@ private struct EpisodeCaptionsPane: View {
                         ListenNoteSection(
                             episodeId: episode.id,
                             isFinished: isFinished,
+                            isTextReading: episode.isTextReading,
                             recordsOnOpen: recordsOnOpen,
                             isEditing: $isEditingListenNote,
                             pendingSentenceQuote: $pendingSentenceQuote
@@ -985,7 +986,7 @@ private struct EpisodeCaptionsPane: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 14))
                             .foregroundStyle(WarmPaperColor.inkSecondary)
-                        TextField("在本集字幕中搜词", text: $searchQuery)
+                        TextField(episode.isTextReading ? "在本篇正文中搜词" : "在本集字幕中搜词", text: $searchQuery)
                             .font(.system(size: 14.5))
                             .foregroundStyle(WarmPaperColor.inkPrimary)
                             .textInputAutocapitalization(.never)
@@ -1025,7 +1026,7 @@ private struct EpisodeCaptionsPane: View {
                 .padding(.vertical, 6)
             } else {
                 HStack(spacing: 16) {
-                    Text(showsSearchBar ? "本集译稿" : "")
+                    Text(showsSearchBar ? (episode.isTextReading ? "全文" : "本集译稿") : "")
                         .font(.system(size: 13))
                         .foregroundStyle(WarmPaperColor.inkTertiary)
 
@@ -1065,7 +1066,7 @@ private struct EpisodeCaptionsPane: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("在本集字幕中搜词")
+                        .accessibilityLabel(episode.isTextReading ? "在本篇正文中搜词" : "在本集字幕中搜词")
                         .accessibilityIdentifier("player.captions.search.open")
                     }
                 }
@@ -1084,7 +1085,11 @@ private struct EpisodeCaptionsPane: View {
                 .accessibilityIdentifier("player.captions.search.count")
 
             if searchHits.isEmpty {
-                Text("本集字幕中未找到「\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。")
+                Text(
+                    episode.isTextReading
+                        ? "本篇正文中未找到「\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。"
+                        : "本集字幕中未找到「\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。"
+                )
                     .font(.system(size: 14.5))
                     .foregroundStyle(WarmPaperColor.inkSecondary)
                     .padding(.vertical, 8)
@@ -1101,7 +1106,7 @@ private struct EpisodeCaptionsPane: View {
                                         .font(WarmPaperFont.timecode())
                                         .foregroundStyle(WarmPaperColor.accentPrimary)
                                 } else {
-                                    Text("译稿")
+                                    Text(episode.isTextReading ? "正文" : "译稿")
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundStyle(WarmPaperColor.inkTertiary)
                                 }
@@ -1268,7 +1273,8 @@ private struct EpisodeCaptionsPane: View {
             canSeekNodes: nodesSeekable && !captionJumpBlocked,
             hasLines: hasLines,
             canSeekLines: linesSeekable && !captionJumpBlocked,
-            hasSeekableTranscript: reading.hasSeekableTranscript
+            hasSeekableTranscript: reading.hasSeekableTranscript,
+            isTextReading: episode.isTextReading
         ), !dismissedCaptionTip {
             HStack(spacing: 8) {
                 Text(hintText)
@@ -1354,7 +1360,7 @@ private struct EpisodeCaptionsPane: View {
 
         if hasLines {
             if hasNodes {
-                Text("中文译稿")
+                Text(episode.isTextReading ? "全文" : "中文译稿")
                     .font(WarmPaperFont.sectionHeader())
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .padding(.top, 10)
@@ -1410,14 +1416,14 @@ private struct EpisodeCaptionsPane: View {
             }
         } else if !hasNodes {
             VStack(spacing: 8) {
-                Text("这期暂未提供字幕")
+                Text(episode.isTextReading ? "这篇暂未提供同步正文" : "这期暂未提供字幕")
                     .font(.system(size: 15.5, weight: .medium))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .multilineTextAlignment(.center)
                 // 第七十二关：上方播放器错误区在显示（本集不可用 / iCloud 下载中 / 音频打不开等）时，
                 // 不再说「音频可以正常收听」，避免同屏矛盾。句子本身不变；正常可播、只是没有字幕的集照旧显示。
                 if episode.unavailableReason == nil && player.errorText == nil {
-                    Text("音频可以正常收听，随时点右上角记一句听后感")
+                    Text("音频可以正常收听，随时点工具栏「听后感」记一句")
                         .font(.system(size: 13))
                         .foregroundStyle(WarmPaperColor.inkTertiary)
                         .multilineTextAlignment(.center)
@@ -1562,10 +1568,14 @@ private struct EpisodeGuidePane: View {
             VStack(alignment: .leading, spacing: 20) {
                 if episode.pendingTranscript != nil {
                     VStack(spacing: 8) {
-                        Text("本集导读尚未生成")
+                        Text(episode.isTextReading ? "本篇导读尚未生成" : "本集导读尚未生成")
                             .font(.system(size: 15.5, weight: .medium))
                             .foregroundStyle(WarmPaperColor.inkPrimary)
-                        Text("试听稿暂时没有导读，可切回「字幕」查看试听稿。")
+                        Text(
+                            episode.isTextReading
+                                ? "试听稿暂时没有导读，可切回「正文」查看试听稿。"
+                                : "试听稿暂时没有导读，可切回「字幕」查看试听稿。"
+                        )
                             .font(.system(size: 13))
                             .foregroundStyle(WarmPaperColor.inkTertiary)
                             .multilineTextAlignment(.center)
@@ -1574,7 +1584,8 @@ private struct EpisodeGuidePane: View {
                     .padding(.top, 44)
                     .accessibilityIdentifier("player.guide.pending")
                 } else {
-                    if let summary = summaryText {
+                    let visibleSummary = episode.isTextReading ? nil : summaryText
+                    if let summary = visibleSummary {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 6) {
                                 Circle()
@@ -1615,7 +1626,7 @@ private struct EpisodeGuidePane: View {
                     ExtractDetailSection(
                         episode: episode,
                         extracts: extracts,
-                        hasSummaryLine: summaryText != nil,
+                        hasSummaryLine: visibleSummary != nil,
                         onJumpViewpoint: onJumpViewpoint
                     )
                 }

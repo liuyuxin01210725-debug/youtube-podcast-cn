@@ -6,6 +6,7 @@ struct ListenNoteSection: View {
 
     let episodeId: String
     let isFinished: Bool
+    var isTextReading: Bool = false
     var recordsOnOpen = true
     @Binding var isEditing: Bool
     @Binding var pendingSentenceQuote: EpisodeSentenceQuoteDraft?
@@ -36,12 +37,14 @@ struct ListenNoteSection: View {
     init(
         episodeId: String,
         isFinished: Bool,
+        isTextReading: Bool = false,
         recordsOnOpen: Bool = true,
         isEditing: Binding<Bool>,
         pendingSentenceQuote: Binding<EpisodeSentenceQuoteDraft?> = .constant(nil)
     ) {
         self.episodeId = episodeId
         self.isFinished = isFinished
+        self.isTextReading = isTextReading
         self.recordsOnOpen = recordsOnOpen
         self._isEditing = isEditing
         self._pendingSentenceQuote = pendingSentenceQuote
@@ -88,7 +91,7 @@ struct ListenNoteSection: View {
             // 单一多行白纸轻输入卡：placeholder 即引导；移除系统键盘听写说明书
             ZStack(alignment: .topLeading) {
                 if ListenNote.trimmed(draftText).isEmpty {
-                    Text("这期对你真正想记住的是什么？")
+                    Text(isTextReading ? "这篇对你真正想记住的是什么？" : "这期对你真正想记住的是什么？")
                         .font(.system(size: 16))
                         .lineSpacing(6)
                         .foregroundStyle(WarmPaperColor.inkTertiary)

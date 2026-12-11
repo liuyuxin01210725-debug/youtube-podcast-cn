@@ -397,6 +397,10 @@ struct LibraryView: View {
                 localCopyFooter
                     .padding(.bottom, shouldShowFloatingMiniBar ? 84 : 28)
                     .modifier(WarmPaperListRow())
+            } else if shouldShowFloatingMiniBar {
+                Color.clear
+                    .frame(height: 84)
+                    .modifier(WarmPaperListRow())
             }
         }
         .listStyle(.plain)
@@ -413,9 +417,26 @@ struct LibraryView: View {
     // MARK: - 筛选条（字 + 下划线）
 
     private var filterBar: some View {
-        VStack(spacing: 0) {
+        let rail = shelfRail
+        let isMoreSelected = !rail.resident.contains(filter)
+        let statusChips = rail.more.filter {
+            switch $0 {
+            case .inProgress, .unplayed: return true
+            default: return false
+            }
+        }
+        let lensChips = rail.more.filter {
+            if case .lens = $0 { return true }
+            return false
+        }
+        let showChips = rail.more.filter {
+            if case .show = $0 { return true }
+            return false
+        }
+
+        return VStack(spacing: 0) {
             HStack(spacing: 24) {
-                ForEach([LibraryShelf.Chip.all, .starred, .finished]) { chip in
+                ForEach(rail.resident) { chip in
                     let isSelected = filter == chip
                     Button {
                         filter = chip
@@ -433,6 +454,51 @@ struct LibraryView: View {
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
+
+                Menu {
+                    ForEach(statusChips) { chip in
+                        filterMenuButton(chip)
+                    }
+                    if !lensChips.isEmpty {
+                        Section("主题") {
+                            ForEach(lensChips) { chip in
+                                filterMenuButton(chip)
+                            }
+                        }
+                    }
+                    if !showChips.isEmpty {
+                        Section("按节目") {
+                            ForEach(showChips) { chip in
+                                filterMenuButton(chip)
+                            }
+                        }
+                    }
+                    if isMoreSelected {
+                        Divider()
+                        Button("清除筛选") {
+                            filter = LibraryShelf.defaultChip
+                        }
+                    }
+                } label: {
+                    VStack(spacing: 8) {
+                        HStack(spacing: 3) {
+                            Text(isMoreSelected ? filter.label : LibraryShelf.filterLabel)
+                                .font(.system(size: 15, weight: isMoreSelected ? .semibold : .regular))
+                                .lineLimit(1)
+                            Text("▾")
+                                .font(.system(size: 11, weight: isMoreSelected ? .semibold : .regular))
+                        }
+                        .foregroundStyle(isMoreSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
+                        Rectangle()
+                            .fill(isMoreSelected ? WarmPaperColor.inkPrimary : Color.clear)
+                            .frame(width: 20, height: 2)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("library.filter.more")
+                .accessibilityLabel(isMoreSelected ? "筛选，当前 \(filter.label)" : LibraryShelf.filterLabel)
+                .accessibilityAddTraits(isMoreSelected ? .isSelected : [])
+
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, WarmPaperLayout.pageMargin)
@@ -440,6 +506,19 @@ struct LibraryView: View {
             Rectangle()
                 .fill(WarmPaperColor.lineHairline)
                 .frame(height: 0.5)
+        }
+    }
+
+    @ViewBuilder
+    private func filterMenuButton(_ chip: LibraryShelf.Chip) -> some View {
+        Button {
+            filter = chip
+        } label: {
+            if filter == chip {
+                Label(chip.label, systemImage: "checkmark")
+            } else {
+                Text(chip.label)
+            }
         }
     }
 
@@ -892,9 +971,12 @@ private struct LibraryEpisodeRow: View, Equatable {
                         Circle()
                             .stroke(isPlaying ? WarmPaperColor.accentPrimary.opacity(0.45) : WarmPaperColor.lineHairline, lineWidth: 1)
                     )
-                    .contentShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .padding(.trailing, -7)
+            .padding(.vertical, -7)
             // 第七十六关：不可用集上 playFromLibrary 直接 return，圆钮点了无反应 → 置灰并禁用；播放逻辑不变。
             .disabled(episode.unavailableReason != nil)
             .opacity(episode.unavailableReason != nil ? 0.35 : 1)

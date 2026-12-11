@@ -23,6 +23,7 @@ enum LibraryShelf {
     static let starLabel = "星标"
     static let archiveLabel = "已听"
     static let moreLabel = "更多"
+    static let filterLabel = "筛选"
     /// Default-row title wraps, but never collapses to a forced single line.
     static let titleLineLimit = 2
     /// Status chips on a row are a cap, not a quota. Empty means no chips.
@@ -212,8 +213,8 @@ enum LibraryShelf {
             )
         case .starred:
             return EmptyState(
-                message: "暂无星标节目",
-                detail: "在播放页点亮星标后，会收在这里",
+                message: "暂无星标内容",
+                detail: "在播放页或列表左滑点亮星标后，会收在这里",
                 action: .showUnfinished
             )
         default:

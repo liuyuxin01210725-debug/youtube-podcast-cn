@@ -249,8 +249,12 @@ enum EpisodeContentTab: String, CaseIterable, Identifiable, Hashable {
     var id: String { rawValue }
 
     var title: String {
+        title(isTextReading: false)
+    }
+
+    func title(isTextReading: Bool) -> String {
         switch self {
-        case .captions: return "字幕"
+        case .captions: return isTextReading ? "正文" : "字幕"
         case .guide: return "导读"
         case .deepRead: return "精读"
         case .qa: return "问答"
@@ -617,21 +621,23 @@ enum EpisodeCaptionsHintPolicy {
         canSeekNodes: Bool,
         hasLines: Bool,
         canSeekLines: Bool,
-        hasSeekableTranscript: Bool
+        hasSeekableTranscript: Bool,
+        isTextReading: Bool = false
     ) -> String? {
         guard hasNodes || hasLines else { return nil }
+        let bodyNoun = isTextReading ? "正文" : "译稿"
 
         if !hasNodes && canSeekLines {
-            return "点一句译稿跳转（暂停时仅定位不出声）；长按任意一句打开句级底栏"
+            return "点一句\(bodyNoun)跳转（暂停时仅定位不出声）；长按任意一句打开句级底栏"
         }
         if !hasNodes && hasLines && !hasSeekableTranscript {
-            return "当前译稿暂不支持点句跳转；长按任意一句打开句级底栏"
+            return "当前\(bodyNoun)暂不支持点句跳转；长按任意一句打开句级底栏"
         }
         if canSeekNodes && hasLines && !hasSeekableTranscript {
-            return "点分段跳转（暂停时仅定位不出声）；长按分段或译稿句、或点当前分段「…」打开句级底栏（下方译稿暂不支持点句跳转）"
+            return "点分段跳转（暂停时仅定位不出声）；长按分段或\(bodyNoun)句、或点当前分段「…」打开句级底栏（下方\(bodyNoun)暂不支持点句跳转）"
         }
         if canSeekNodes && canSeekLines {
-            return "点分段或译稿句跳转（暂停时仅定位不出声）；长按分段或译稿句、或点当前分段「…」打开句级底栏"
+            return "点分段或\(bodyNoun)句跳转（暂停时仅定位不出声）；长按分段或\(bodyNoun)句、或点当前分段「…」打开句级底栏"
         }
         if canSeekNodes && !hasLines {
             return "点分段跳转（暂停时仅定位不出声）；长按任意一段或点当前分段「…」打开句级底栏"

@@ -98,7 +98,9 @@ enum ArtworkImage {
 
     static func placeholderLabels(from title: String) -> (initial: String, subLabel: String) {
         let parts = EpisodeDisplayFormatter.clean(title: title, explicitShow: nil)
-        let labelSource = (parts.show ?? parts.title).trimmingCharacters(in: .whitespacesAndNewlines)
+        let useCleanTitleForInitial = EpisodeDisplayFormatter.isTextReading(title: title, explicitShow: nil)
+        let labelSource = (useCleanTitleForInitial ? parts.title : (parts.show ?? parts.title))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let initial = labelSource.first.map { String($0).uppercased() } ?? "声"
         let subLabel = parts.show ?? "声间"
         return (initial, subLabel)

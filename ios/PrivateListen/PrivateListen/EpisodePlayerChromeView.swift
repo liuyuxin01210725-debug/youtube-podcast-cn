@@ -54,7 +54,11 @@ struct EpisodePlayerChromeView: View {
             .padding(.top, 6)
             .padding(.bottom, 10)
 
-            EpisodeTabBar(visibleTabs: visibleTabs, selectedTab: $selectedTab)
+            EpisodeTabBar(
+                visibleTabs: visibleTabs,
+                selectedTab: $selectedTab,
+                isTextReading: episode.isTextReading
+            )
         }
         .background(WarmPaperColor.bgPaper)
     }
@@ -492,6 +496,7 @@ private struct WarmPaperScrubber: View {
 struct EpisodeTabBar: View {
     let visibleTabs: [EpisodeContentTab]
     @Binding var selectedTab: EpisodeContentTab
+    var isTextReading: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -502,7 +507,7 @@ struct EpisodeTabBar: View {
                         selectedTab = tab
                     } label: {
                         VStack(spacing: 8) {
-                            Text(tab.title)
+                            Text(tab.title(isTextReading: isTextReading))
                                 .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
                             Rectangle()

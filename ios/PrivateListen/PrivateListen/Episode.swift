@@ -72,18 +72,13 @@ struct Episode: Identifiable, Hashable {
         return listenClock(durationSec)
     }
 
-    /// Prefer explicit `show`, else title after ` · ` / ` | `, else 「未分类」.
+    /// Prefer explicit `show`, else convention prefix / leading show before ` · ` / ` | `, else 「未分类」.
     var showName: String {
-        if let show {
-            let trimmed = show.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
-        for separator in [" · ", " | ", "|"] {
-            guard let range = title.range(of: separator) else { continue }
-            let extracted = title[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !extracted.isEmpty { return String(extracted) }
-        }
-        return "未分类"
+        EpisodeTitleParser.clean(title: title, explicitShow: show).show ?? "未分类"
+    }
+
+    var isTextReading: Bool {
+        EpisodeTitleParser.isTextReading(title: title, explicitShow: show)
     }
 
     var isPlayableNow: Bool {
@@ -94,6 +89,147 @@ struct Episode: Identifiable, Hashable {
     var effectiveLensIds: [String] {
         if !lensIds.isEmpty { return lensIds }
         return DiscoverCatalog.derivedLensIDs(for: self)
+    }
+}
+
+enum EpisodeTitleParser {
+    struct DisplayParts: Equatable {
+        let show: String?
+        let title: String
+    }
+
+    enum SourceKindHint: Equatable {
+        case xingtu
+        case article
+        case book
+    }
+
+    private struct ConventionPrefix {
+        let token: String
+        let kind: SourceKindHint
+        let sourceName: String
+    }
+
+    private static let conventionPrefixes: [ConventionPrefix] = [
+        ConventionPrefix(token: "星图", kind: .xingtu, sourceName: "人生星图"),
+        ConventionPrefix(token: "长文", kind: .article, sourceName: "长文"),
+        ConventionPrefix(token: "书", kind: .book, sourceName: "书"),
+    ]
+
+    private static let separators = [" · ", " | ", "｜", " - "]
+
+    static func sourceKindHint(for title: String) -> SourceKindHint? {
+        parseConventionPrefix(title)?.kind
+    }
+
+    static func isTextReading(title: String, explicitShow: String?) -> Bool {
+        if sourceKindHint(for: title) != nil {
+            return true
+        }
+        let cleanedShow = explicitShow?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmptyOrUncategorized
+        return cleanedShow == "人生星图"
+    }
+
+    private static func parseConventionPrefix(_ rawTitle: String) -> (kind: SourceKindHint, source: String, rest: String)? {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        for item in conventionPrefixes {
+            guard trimmed.hasPrefix(item.token) else { continue }
+            let afterToken = trimmed.dropFirst(item.token.count).trimmingCharacters(in: .whitespaces)
+            guard afterToken.hasPrefix("·") else { continue }
+            let rest = afterToken.dropFirst(1).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rest.isEmpty else { continue }
+            return (item.kind, item.sourceName, rest)
+        }
+        return nil
+    }
+
+    static func clean(title: String, explicitShow: String?) -> DisplayParts {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedExplicitShow = explicitShow?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmptyOrUncategorized
+
+        if let show = cleanedExplicitShow {
+            if let parsed = parseConventionPrefix(trimmedTitle),
+               show == parsed.source || (parsed.kind == .xingtu && show == "星图")
+                || (parsed.kind == .article && show == "长文")
+                || (parsed.kind == .book && show == "书") {
+                return DisplayParts(show: show, title: parsed.rest)
+            }
+            let stripped = stripLeadingShowPrefix(from: trimmedTitle, show: show)
+            return DisplayParts(show: show, title: stripped.isEmpty ? trimmedTitle : stripped)
+        }
+
+        if let parsed = parseConventionPrefix(trimmedTitle) {
+            return DisplayParts(show: parsed.source, title: parsed.rest)
+        }
+
+        // Infer leading show name when title follows "Show · Episode Title" (short prefix before separator).
+        for sep in [" · ", " | ", "｜"] {
+            guard let range = trimmedTitle.range(of: sep) else { continue }
+            let prefix = String(trimmedTitle[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rest = String(trimmedTitle[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty, !rest.isEmpty, prefix.count <= 24,
+               !prefix.contains("。"), !prefix.contains("？"), !prefix.contains("！") {
+                let stripped = stripAliasRepeat(from: rest, show: prefix)
+                return DisplayParts(show: prefix, title: stripped.isEmpty ? rest : stripped)
+            }
+        }
+
+        return DisplayParts(show: nil, title: trimmedTitle)
+    }
+
+    private static func stripLeadingShowPrefix(from title: String, show: String) -> String {
+        for sep in separators {
+            let candidate = show + sep
+            if title.localizedCaseInsensitiveHasPrefix(candidate) {
+                let rest = String(title.dropFirst(candidate.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return stripAliasRepeat(from: rest, show: show)
+            }
+        }
+        return stripAliasRepeat(from: title, show: show)
+    }
+
+    /// Strips a secondary alias prefix such as "中女电台 058 期 | ..." when show is "中女 Radio".
+    private static func stripAliasRepeat(from title: String, show: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.localizedCaseInsensitiveHasPrefix(show) {
+            let after = trimmed.dropFirst(show.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            for sep in ["·", "|", "｜", "-", "：", ":"] {
+                if after.hasPrefix(sep) {
+                    return String(after.dropFirst(sep.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+        // Handle bilingual show alias e.g. "中女 Radio" -> "中女电台 058 期..."
+        let showLead = String(show.prefix(2))
+        if showLead.count == 2,
+           trimmed.hasPrefix(showLead),
+           let spaceIdx = trimmed.firstIndex(of: " "),
+           trimmed.distance(from: trimmed.startIndex, to: spaceIdx) <= 8 {
+            let firstToken = trimmed[..<spaceIdx]
+            let rest = trimmed[trimmed.index(after: spaceIdx)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if firstToken.contains("电台") || firstToken.contains("播客") || firstToken.localizedCaseInsensitiveContains("radio") {
+                if !rest.isEmpty {
+                    return rest
+                }
+            }
+        }
+        return trimmed
+    }
+}
+
+private extension String {
+    var nilIfEmptyOrUncategorized: String? {
+        isEmpty || self == "未分类" ? nil : self
+    }
+
+    func localizedCaseInsensitiveHasPrefix(_ prefix: String) -> Bool {
+        guard count >= prefix.count else { return false }
+        let start = self.prefix(prefix.count)
+        return start.compare(prefix, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
     }
 }
 

@@ -23,15 +23,16 @@ struct ExtractDetailSection: View {
                 onJumpViewpoint: onJumpViewpoint
             )
         } else if !hasSummaryLine {
+            let tabName = episode.isTextReading ? "正文" : "字幕"
             VStack(spacing: 8) {
-                Text("这期暂未整理导读与点段")
+                Text(episode.isTextReading ? "这篇暂未整理导读与点段" : "这期暂未整理导读与点段")
                     .font(.system(size: 15.5, weight: .medium))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .multilineTextAlignment(.center)
                 Text(
                     episode.unavailableReason == nil && player.errorText == nil
-                        ? "可以先切回「字幕」或直接听音频"
-                        : "可以先切回「字幕」。"
+                        ? "可以先切回「\(tabName)」或直接听音频"
+                        : "可以先切回「\(tabName)」。"
                 )
                     .font(.system(size: 13))
                     .foregroundStyle(WarmPaperColor.inkTertiary)
