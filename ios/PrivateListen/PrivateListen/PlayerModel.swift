@@ -248,7 +248,7 @@ final class PlayerModel: ObservableObject {
     }
 
     private func seekToResumePoint(_ start: Double, generation: Int, seekID: Int, allowRetry: Bool) {
-        let target = CMTime(seconds: start, preferredTimescale: 600)
+        let target = Self.seekCMTime(for: start)
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self, self.openGeneration == generation, self.resumeSeekID == seekID else { return }
@@ -494,7 +494,7 @@ final class PlayerModel: ObservableObject {
         let seekID = resumeSeekID
         let generation = openGeneration
         player.seek(
-            to: CMTime(seconds: targetSeconds, preferredTimescale: 600),
+            to: Self.seekCMTime(for: targetSeconds),
             toleranceBefore: .zero,
             toleranceAfter: .zero
         ) { [weak self] finished in
@@ -715,6 +715,22 @@ final class PlayerModel: ObservableObject {
             return .success
         }
         syncRemoteCommandAvailability()
+    }
+
+    /// 统一将秒数四舍五入为微秒整数刻度，避免 `CMTime(seconds:preferredTimescale: 600)` 向零截断导致暂停跳段高亮落回上一段。
+    static func seekCMTime(for seconds: Double) -> CMTime {
+        let timescale: CMTimeScale = 1_000_000
+        guard seconds.isFinite, seconds > 0 else {
+            return CMTime(value: 0, timescale: timescale)
+        }
+        let scaled = (seconds * Double(timescale)).rounded()
+        guard scaled.isFinite, scaled >= 0 else {
+            return CMTime(value: 0, timescale: timescale)
+        }
+        if scaled >= Double(Int64.max) {
+            return CMTime(value: Int64.max, timescale: timescale)
+        }
+        return CMTime(value: Int64(scaled), timescale: timescale)
     }
 
     /// 第九十四关：锁屏/控制中心在不可播时关掉播/跳/拖，避免系统键仍亮、点了 resume/seek 静默无反应。

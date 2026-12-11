@@ -723,6 +723,16 @@ private struct EpisodeCaptionsPane: View {
     @State private var showDelayedLoading = false
     @AppStorage("PrivateListen.dismissedCaptionTip") private var dismissedCaptionTip = false
 
+    private func autoScrollIfNeeded(scroll: ScrollViewProxy, targetID: String?) {
+        guard isVisible, !isSearching,
+              followState.shouldAutoScroll(to: targetID),
+              let targetID else { return }
+        withAnimation {
+            scroll.scrollTo(targetID, anchor: .center)
+        }
+        followState.markAutoScrolled(targetID)
+    }
+
     private var activeNodeID: String? {
         guard let reading, let audio = reading.audio else { return nil }
         return SegmentPlaybackTracker.activeNodeID(
@@ -919,13 +929,13 @@ private struct EpisodeCaptionsPane: View {
                 noteScrollSettleTask = nil
             }
             .onChange(of: activeNodeID) { _, newID in
-                guard isVisible, !isSearching,
-                      followState.shouldAutoScroll(to: newID),
-                      let newID else { return }
-                withAnimation {
-                    scroll.scrollTo(newID, anchor: .center)
+                autoScrollIfNeeded(scroll: scroll, targetID: newID)
+            }
+            .onChange(of: isVisible) { _, visible in
+                guard visible else { return }
+                DispatchQueue.main.async {
+                    autoScrollIfNeeded(scroll: scroll, targetID: activeNodeID)
                 }
-                followState.markAutoScrolled(newID)
             }
             .onChange(of: scrollToNoteToken) { _, _ in
                 noteScrollSettleTask?.cancel()
