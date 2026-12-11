@@ -486,13 +486,13 @@ class GuidePendingEmptyPlainWordsFiftyNinth(unittest.TestCase):
 
     def test_new_words_and_title(self) -> None:
         src = (APP / "PlayerView.swift").read_text(encoding="utf-8")
-        self.assertIn(f'Text("{self.NEW}")', src)
-        self.assertIn('Text("本集导读尚未生成")', src)
+        self.assertIn(f'"{self.NEW}"', src)
+        self.assertIn('episode.isTextReading ? "本篇导读尚未生成" : "本集导读尚未生成"', src)
 
     def test_pending_branch_unchanged(self) -> None:
         src = (APP / "PlayerView.swift").read_text(encoding="utf-8")
-        start = src.index('Text("本集导读尚未生成")')
-        block = src[start - 200:start + 600]
+        start = src.index('Text(episode.isTextReading ? "本篇导读尚未生成" : "本集导读尚未生成")')
+        block = src[start - 200:start + 800]
         self.assertIn("if episode.pendingTranscript != nil {", block)
         self.assertIn('.accessibilityIdentifier("player.guide.pending")', block)
 
@@ -718,12 +718,12 @@ class GuidePendingEmptyShitingPlainWordsSixtySixth(unittest.TestCase):
 
     def test_new_words_and_title(self) -> None:
         src = (APP / "PlayerView.swift").read_text(encoding="utf-8")
-        self.assertEqual(src.count(f'Text("{self.NEW}")'), 1)
-        self.assertIn('Text("本集导读尚未生成")', src)
+        self.assertEqual(src.count(f'"{self.NEW}"'), 1)
+        self.assertIn('Text(episode.isTextReading ? "本篇导读尚未生成" : "本集导读尚未生成")', src)
 
     def test_no_daihe_in_guide_pending_block(self) -> None:
         src = (APP / "PlayerView.swift").read_text(encoding="utf-8")
-        start = src.index('Text("本集导读尚未生成")')
+        start = src.index('Text(episode.isTextReading ? "本篇导读尚未生成" : "本集导读尚未生成")')
         end = src.index('.accessibilityIdentifier("player.guide.pending")', start)
         block = src[start:end]
         for line in block.splitlines():
@@ -733,8 +733,8 @@ class GuidePendingEmptyShitingPlainWordsSixtySixth(unittest.TestCase):
 
     def test_pending_branch_unchanged(self) -> None:
         src = (APP / "PlayerView.swift").read_text(encoding="utf-8")
-        start = src.index('Text("本集导读尚未生成")')
-        block = src[start - 200:start + 600]
+        start = src.index('Text(episode.isTextReading ? "本篇导读尚未生成" : "本集导读尚未生成")')
+        block = src[start - 200:start + 800]
         self.assertIn("if episode.pendingTranscript != nil {", block)
         self.assertIn('.accessibilityIdentifier("player.guide.pending")', block)
 
@@ -992,19 +992,22 @@ class CaptionsEmptyPlayableClaimGateSeventySecond(unittest.TestCase):
     CHROME = APP / "EpisodePlayerChromeView.swift"
     PLAYER_MODEL = APP / "PlayerModel.swift"
     READING = APP / "PlayerReading.swift"
-    SUBTITLE = 'Text("音频可以正常收听，随时点右上角记一句听后感")'
+    SUBTITLE = 'Text("音频可以正常收听，随时点工具栏「听后感」记一句")'
     GATE = "if episode.unavailableReason == nil && player.errorText == nil {"
 
     def _empty_block(self) -> str:
         src = self.PLAYER_VIEW.read_text(encoding="utf-8")
-        start = src.index('Text("这期暂未提供字幕")')
+        start = src.index('Text(episode.isTextReading ? "这篇暂未提供同步正文" : "这期暂未提供字幕")')
         end = src.index('.accessibilityIdentifier("player.reading.empty")', start)
         return src[start:end]
 
     def test_subtitle_text_unchanged(self) -> None:
         src = self.PLAYER_VIEW.read_text(encoding="utf-8")
         self.assertEqual(src.count(self.SUBTITLE), 1)
-        self.assertEqual(src.count('Text("这期暂未提供字幕")'), 1)
+        self.assertEqual(
+            src.count('Text(episode.isTextReading ? "这篇暂未提供同步正文" : "这期暂未提供字幕")'),
+            1,
+        )
 
     def test_subtitle_gated_by_no_player_error(self) -> None:
         block = self._empty_block()
@@ -1250,20 +1253,20 @@ class GuideEmptyListenAudioClaimGateSeventyEighth(unittest.TestCase):
     DETAIL = APP / "ExtractDetailSection.swift"
     APP_ENTRY = APP / "PrivateListenApp.swift"
     CHROME = APP / "EpisodePlayerChromeView.swift"
-    FULL = '"可以先切回「字幕」或直接听音频"'
-    SHORT = '"可以先切回「字幕」。"'
+    FULL = '"可以先切回「\\(tabName)」或直接听音频"'
+    SHORT = '"可以先切回「\\(tabName)」。"'
     GATE = "episode.unavailableReason == nil && player.errorText == nil"
 
     def _empty_block(self) -> str:
         src = self.DETAIL.read_text(encoding="utf-8")
-        start = src.index('Text("这期暂未整理导读与点段")')
+        start = src.index('let tabName = episode.isTextReading ? "正文" : "字幕"')
         return src[start:src.index('.accessibilityIdentifier("player.guide.empty")', start)]
 
     def test_empty_subtitle_gated(self) -> None:
         block = self._empty_block()
         gated = re.search(
-            r"Text\(\s*" + re.escape(self.GATE) + r"\s*\?\s*" + re.escape(self.FULL)
-            + r"\s*:\s*" + re.escape(self.SHORT) + r"\s*\)",
+            re.escape(self.GATE) + r"\s*\?\s*" + re.escape(self.FULL)
+            + r"\s*:\s*" + re.escape(self.SHORT),
             block,
         )
         self.assertIsNotNone(gated, "导读页空态第二行应按可播且无播放器错误切换")
@@ -1273,6 +1276,7 @@ class GuideEmptyListenAudioClaimGateSeventyEighth(unittest.TestCase):
     def test_no_unconditional_listen_audio_claim(self) -> None:
         src = self.DETAIL.read_text(encoding="utf-8")
         self.assertNotIn("Text(" + self.FULL + ")", src)
+        self.assertNotIn('Text("可以先切回「字幕」或直接听音频")', src)
 
     def test_player_error_available_via_environment(self) -> None:
         src = self.DETAIL.read_text(encoding="utf-8")
@@ -1283,10 +1287,12 @@ class GuideEmptyListenAudioClaimGateSeventyEighth(unittest.TestCase):
 
     def test_first_line_and_pending_wording_unchanged(self) -> None:
         src = self.DETAIL.read_text(encoding="utf-8")
-        # 第一行在导读页空态出现一次；PointListenTimeline 无行时另有一处同样第一行（无第二行），本关不动
-        self.assertIn('Text("这期暂未整理导读与点段")', self._empty_block())
+        block = self._empty_block()
+        self.assertIn('let tabName = episode.isTextReading ? "正文" : "字幕"', block)
+        self.assertIn('Text(episode.isTextReading ? "这篇暂未整理导读与点段" : "这期暂未整理导读与点段")', block)
         player_view = (APP / "PlayerView.swift").read_text(encoding="utf-8")
-        self.assertEqual(player_view.count('Text("试听稿暂时没有导读，可切回「字幕」查看试听稿。")'), 1)
+        self.assertEqual(player_view.count('"试听稿暂时没有导读，可切回「字幕」查看试听稿。"'), 1)
+        self.assertEqual(player_view.count('"试听稿暂时没有导读，可切回「正文」查看试听稿。"'), 1)
         chrome = self.CHROME.read_text(encoding="utf-8")
         self.assertIn("player.errorText != nil || episode.unavailableReason != nil", chrome)
 
@@ -1585,7 +1591,8 @@ class CaptionsSearchHitUnplayableGateEightyFifth(unittest.TestCase):
 
     def test_search_empty_copy_unchanged(self) -> None:
         src = self.PLAYER.read_text(encoding="utf-8")
-        self.assertIn('Text("本集字幕中未找到「\\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。")', src)
+        self.assertIn('"本篇正文中未找到「\\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。"', src)
+        self.assertIn('"本集字幕中未找到「\\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。"', src)
         self.assertIn('Text(searchHits.isEmpty ? "没有找到匹配句子" : "找到 \\(searchHits.count) 处匹配")', src)
 
     def test_long_press_sheet_wiring_unchanged(self) -> None:

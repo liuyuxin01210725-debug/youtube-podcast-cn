@@ -4,6 +4,14 @@ import SwiftUI
 struct ListenNoteSection: View {
     static let editorScrollID = "listenNoteEditor"
 
+    static func defaultHideDownstream(isTextReading: Bool) -> Bool {
+        isTextReading
+    }
+
+    static func showsLibraryRelateCard(isTextReading: Bool) -> Bool {
+        !isTextReading
+    }
+
     let episodeId: String
     let isFinished: Bool
     var isTextReading: Bool = false
@@ -48,6 +56,7 @@ struct ListenNoteSection: View {
         self.recordsOnOpen = recordsOnOpen
         self._isEditing = isEditing
         self._pendingSentenceQuote = pendingSentenceQuote
+        self._hideDownstream = State(initialValue: Self.defaultHideDownstream(isTextReading: isTextReading))
     }
 
     var body: some View {
@@ -147,7 +156,7 @@ struct ListenNoteSection: View {
             _ = commit()
             loadFromStore()
             savedFlash = false
-            hideDownstream = false
+            hideDownstream = Self.defaultHideDownstream(isTextReading: isTextReading)
             sentenceThought = ""
             sentenceThoughtFocused = false
         }
@@ -292,8 +301,10 @@ struct ListenNoteSection: View {
                 .foregroundStyle(.tertiary)
             }
 
-            // 卡 1：库内关联 或 诚实「暂无」
-            libraryRelateCard
+            if Self.showsLibraryRelateCard(isTextReading: isTextReading) {
+                // 卡 1：库内关联 或 诚实「暂无」
+                libraryRelateCard
+            }
 
             // 卡 2：记一笔给后续（insights sidecar）
             insightCard
@@ -461,7 +472,7 @@ struct ListenNoteSection: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("听完了 · 留下一句？")
                     .font(.subheadline.weight(.semibold))
-                Text("写完后可看库内关联或留给后续。")
+                Text(isTextReading ? "写完后可留给后续。" : "写完后可看库内关联或留给后续。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

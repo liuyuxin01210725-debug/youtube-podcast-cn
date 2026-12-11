@@ -32,6 +32,8 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var hasCloudFolder = false
     /// iCloud is still bringing down library.json or audio; the list polls faster meanwhile.
     @Published private(set) var waitingOnCloud = false
+    /// 最近一次资料库清单读取或解析是否失败（区分「暂时连不上」与「正常空库」）。
+    @Published private(set) var catalogLoadFailed = false
     @Published var message: String?
     @Published private var progress: [String: ListenMark] = [:]
     @Published private var continueDismissedIDs: Set<String> = []
@@ -704,6 +706,7 @@ final class LibraryStore: ObservableObject {
             lastSnapshot = nil
             visibleByID = [:]
             episodes = []
+            catalogLoadFailed = true
             waitingOnCloud = false
             hasLoadedOnce = true
             return
@@ -717,14 +720,18 @@ final class LibraryStore: ObservableObject {
         )
         if loaded.result.accepted {
             lastSnapshot = (root, loaded.result.episodes)
+            catalogLoadFailed = false
             revisionSpecsByKey = loaded.specsByKey
             collectRevisionAudioEvidence(in: loaded.result.episodes)
             pruneInFlightVerifications(keepingKeys: Set(loaded.specsByKey.keys))
-        } else if lastSnapshot?.root != root {
-            revisionSpecsByKey = [:]
-            revisionAudioSHAByMediaKey = injectedRevisionAudioSHAByMediaKey
-            previousAudioChecks = [:]
-            pruneInFlightVerifications(keepingKeys: [])
+        } else {
+            catalogLoadFailed = true
+            if lastSnapshot?.root != root {
+                revisionSpecsByKey = [:]
+                revisionAudioSHAByMediaKey = injectedRevisionAudioSHAByMediaKey
+                previousAudioChecks = [:]
+                pruneInFlightVerifications(keepingKeys: [])
+            }
         }
         let visible = lastSnapshot?.root == root ? lastSnapshot?.episodes ?? [] : []
         visibleByID = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })

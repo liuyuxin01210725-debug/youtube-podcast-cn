@@ -352,6 +352,19 @@ struct LibraryView: View {
                     .modifier(WarmPaperListRow())
             }
 
+            if let fallbackNotice = LibraryShelf.snapshotFallbackNotice(
+                catalogLoadFailed: library.catalogLoadFailed,
+                hasEpisodes: !library.episodes.isEmpty
+            ) {
+                Text(fallbackNotice)
+                    .font(.system(size: 13))
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .padding(.horizontal, WarmPaperLayout.pageMargin)
+                    .padding(.top, 14)
+                    .modifier(WarmPaperListRow())
+                    .accessibilityIdentifier("library.catalog.snapshotFallback")
+            }
+
             // 第一百关：资料库行滑动 / 长按「星标」同样调用 extracts.toggleStar；失败提示旧只在播放页显示。
             // 这里显示同一句（带所属集标题，避免误以为是别的集）。
             if let starBanner = extracts.banner {
@@ -559,7 +572,8 @@ struct LibraryView: View {
 
     private var emptyFilterView: some View {
         let state = emptyFilterState
-        let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isCatalogFailure = library.catalogLoadFailed && library.episodes.isEmpty
+        let isSearching = !isCatalogFailure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(spacing: 8) {
             Text(state.message)
                 .font(.system(size: 15.5, weight: .medium))
@@ -573,7 +587,15 @@ struct LibraryView: View {
                     .multilineTextAlignment(.center)
             }
 
-            if isSearching {
+            if isCatalogFailure {
+                Button("本机库说明") {
+                    showLocalLibraryInfo = true
+                }
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(WarmPaperColor.accentPrimary)
+                .buttonStyle(.plain)
+                .padding(.top, 6)
+            } else if isSearching {
                 Button("清除搜索") {
                     searchText = ""
                 }
@@ -650,7 +672,8 @@ struct LibraryView: View {
         LibraryShelf.emptyState(
             chip: filter,
             query: searchText,
-            hasFinished: library.episodes.contains { library.isFinished($0.id) }
+            hasFinished: library.episodes.contains { library.isFinished($0.id) },
+            catalogLoadFailed: library.catalogLoadFailed && library.episodes.isEmpty
         )
     }
 

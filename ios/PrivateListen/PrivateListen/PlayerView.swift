@@ -606,7 +606,8 @@ struct PlayerView: View {
             text: node.viewpointText,
             timeSeconds: node.tStart,
             originalText: reading.originalText(for: node),
-            canPlayFromHere: canPlay
+            canPlayFromHere: canPlay,
+            isTextReading: episode.isTextReading
         )
     }
 
@@ -620,7 +621,8 @@ struct PlayerView: View {
             text: line.displayText,
             timeSeconds: validSeconds,
             originalText: line.originalText,
-            canPlayFromHere: validSeconds != nil
+            canPlayFromHere: validSeconds != nil,
+            isTextReading: episode.isTextReading
         )
     }
 

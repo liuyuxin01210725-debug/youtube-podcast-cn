@@ -197,4 +197,178 @@ final class WarmPaperDisplayTests: XCTestCase {
         store.unstar(episode: epNoExtract)
         XCTAssertFalse(store.isStarred(epNoExtract.id))
     }
+
+    func testTextReadingGuideRowsPreferSectionTitles() {
+        let packet = ExtractionPacket(
+            packetId: "pkt-sec-1",
+            workId: "xingtu-sec-1",
+            schemaId: .general,
+            mode: .deep,
+            status: .ready,
+            createdAt: "2026-12-11T00:00:00Z",
+            summaryLine: "这是一句独立的一句话导读摘要",
+            transcriptHash: String(repeating: "a", count: 64),
+            claims: [
+                ExtractClaim(
+                    id: "c-article-1",
+                    text: "导读要点一：不应作为主列表标题",
+                    span: "第一段原文",
+                    tStart: 10,
+                    tEnd: 30,
+                    status: .candidate,
+                    pointType: "article_takeaway",
+                    attrs: ["chapter_id": "02-first", "chapter_title": "一、外在简单与秩序感"]
+                ),
+                ExtractClaim(
+                    id: "c-plain-2",
+                    text: "普通观点：没有小节标题",
+                    span: "第二段原文",
+                    tStart: 35,
+                    tEnd: 50,
+                    status: .candidate
+                ),
+            ],
+            methods: [
+                ExtractMethod(
+                    id: "m-chapter-1",
+                    title: "一、外在简单与秩序感",
+                    params: ["chapter_id": "02-first"],
+                    span: "第一段原文",
+                    tStart: 10,
+                    tEnd: 30,
+                    status: .candidate,
+                    pointType: "article_chapter"
+                ),
+                ExtractMethod(
+                    id: "m-chapter-2",
+                    title: "二、内核丰富与自我边界",
+                    params: ["chapter_id": "03-second"],
+                    span: "第三段原文",
+                    tStart: 55,
+                    tEnd: 90,
+                    status: .candidate,
+                    pointType: "article_chapter"
+                ),
+            ],
+            entities: [],
+            quotes: [],
+            openQuestions: [
+                ExtractOpenQuestion(
+                    id: "q-1",
+                    text: "开放问题：不应刷入星图导读主列表",
+                    span: "第四段原文",
+                    tStart: 95,
+                    tEnd: 110,
+                    status: .candidate
+                ),
+            ]
+        )
+
+        let vpClaim = ListenViewpoint(
+            id: "vp-c1",
+            viewpointText: "导读要点一：不应作为主列表标题",
+            span: "第一段原文",
+            tStart: 10,
+            tEnd: 30,
+            sourceKind: "claim",
+            sourcePointId: "c-article-1"
+        )
+        let vpMethodDup = ListenViewpoint(
+            id: "vp-m1",
+            viewpointText: "一、外在简单与秩序感",
+            span: "第一段原文",
+            tStart: 10,
+            tEnd: 30,
+            sourceKind: "method",
+            sourcePointId: "m-chapter-1"
+        )
+        let vpMethod2 = ListenViewpoint(
+            id: "vp-m2",
+            viewpointText: "二、内核丰富与自我边界",
+            span: "第三段原文",
+            tStart: 55,
+            tEnd: 90,
+            sourceKind: "method",
+            sourcePointId: "m-chapter-2"
+        )
+        let vpPlain = ListenViewpoint(
+            id: "vp-c2",
+            viewpointText: "普通观点：没有小节标题",
+            span: "第二段原文",
+            tStart: 35,
+            tEnd: 50,
+            sourceKind: "claim",
+            sourcePointId: "c-plain-2"
+        )
+        let vpQuestion = ListenViewpoint(
+            id: "vp-q1",
+            viewpointText: "开放问题：不应刷入星图导读主列表",
+            span: "第四段原文",
+            tStart: 95,
+            tEnd: 110,
+            sourceKind: "open",
+            sourcePointId: "q-1"
+        )
+        let index = PointListenIndex(
+            workId: "xingtu-sec-1",
+            packetId: "pkt-sec-1",
+            transcriptHash: String(repeating: "a", count: 64),
+            audioSHA256: String(repeating: "b", count: 64),
+            timeline: "output.mp3.seconds",
+            viewpoints: [vpClaim, vpMethodDup, vpPlain, vpMethod2, vpQuestion]
+        )
+
+        // With index: only section titles shown, deduplicated, original row identity preserved.
+        let indexedGuide = PointListening.guideRows(packet: packet, index: index, isTextReading: true)
+        XCTAssertEqual(indexedGuide.map(\.displayTitle), ["一、外在简单与秩序感", "二、内核丰富与自我边界"])
+        XCTAssertEqual(indexedGuide.map(\.row), [vpClaim, vpMethod2])
+        XCTAssertEqual(indexedGuide.first?.row.sourcePointId, "c-article-1")
+        XCTAssertTrue(index.viewpoints.contains(indexedGuide[0].row))
+
+        // Without index (read-only fallback): only section titles, no plain claims/questions.
+        let fallbackGuide = PointListening.guideRows(packet: packet, index: nil, isTextReading: true)
+        XCTAssertEqual(fallbackGuide.map(\.displayTitle), ["一、外在简单与秩序感", "二、内核丰富与自我边界"])
+        XCTAssertEqual(fallbackGuide.map { $0.row.sourcePointId }, ["c-article-1", "m-chapter-2"])
+
+        // Podcast keeps original viewpointText behavior.
+        let podcastGuide = PointListening.guideRows(packet: packet, index: index, isTextReading: false)
+        XCTAssertEqual(podcastGuide.count, 5)
+        XCTAssertEqual(podcastGuide.first?.displayTitle, "导读要点一：不应作为主列表标题")
+    }
+
+    func testLibraryCatalogLoadFailureStatesAndListenNoteDefaults() {
+        // Cold start failure: must not show "当前没有未听完的节目".
+        let coldFailure = LibraryShelf.emptyState(
+            chip: .all,
+            query: "",
+            hasFinished: false,
+            catalogLoadFailed: true
+        )
+        XCTAssertEqual(coldFailure.message, "资料库暂时连不上")
+        XCTAssertEqual(coldFailure.detail, "下拉可以重试，或查看「本机库说明」")
+        XCTAssertNil(coldFailure.action)
+
+        // Snapshot fallback notice when episodes exist.
+        XCTAssertEqual(
+            LibraryShelf.snapshotFallbackNotice(catalogLoadFailed: true, hasEpisodes: true),
+            "暂时连不上资料库，当前显示的是上次读取的内容（下拉可重试）"
+        )
+        XCTAssertNil(LibraryShelf.snapshotFallbackNotice(catalogLoadFailed: true, hasEpisodes: false))
+        XCTAssertNil(LibraryShelf.snapshotFallbackNotice(catalogLoadFailed: false, hasEpisodes: true))
+
+        // Successful empty library keeps normal empty state.
+        let normalEmpty = LibraryShelf.emptyState(
+            chip: .all,
+            query: "",
+            hasFinished: false,
+            catalogLoadFailed: false
+        )
+        XCTAssertEqual(normalEmpty.message, "当前没有未听完的节目")
+
+        // Text-reading ListenNote defaults.
+        XCTAssertTrue(ListenNoteSection.defaultHideDownstream(isTextReading: true))
+        XCTAssertFalse(ListenNoteSection.defaultHideDownstream(isTextReading: false))
+        XCTAssertFalse(ListenNoteSection.showsLibraryRelateCard(isTextReading: true))
+        XCTAssertTrue(ListenNoteSection.showsLibraryRelateCard(isTextReading: false))
+    }
 }

@@ -184,13 +184,15 @@ struct EpisodeSentenceTarget: Identifiable, Equatable {
     let timeSeconds: Double?
     let originalText: String?
     let canPlayFromHere: Bool
+    let isTextReading: Bool
 
     init(
         sentenceID: String,
         text: String,
         timeSeconds: Double?,
         originalText: String?,
-        canPlayFromHere: Bool
+        canPlayFromHere: Bool,
+        isTextReading: Bool = false
     ) {
         self.id = "\(sentenceID)-\(timeSeconds.map { String(Int($0.rounded())) } ?? "na")"
         self.sentenceID = sentenceID
@@ -198,13 +200,14 @@ struct EpisodeSentenceTarget: Identifiable, Equatable {
         self.timeSeconds = timeSeconds
         self.originalText = originalText
         self.canPlayFromHere = canPlayFromHere
+        self.isTextReading = isTextReading
     }
 
     var timeLabel: String {
         if let timeSeconds, timeSeconds.isFinite, timeSeconds >= 0 {
             return listenClock(timeSeconds)
         }
-        return "译稿句"
+        return isTextReading ? "正文句" : "译稿句"
     }
 }
 

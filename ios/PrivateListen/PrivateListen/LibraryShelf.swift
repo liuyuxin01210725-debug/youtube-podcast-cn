@@ -183,7 +183,24 @@ enum LibraryShelf {
         }
     }
 
-    static func emptyState(chip: Chip, query: String, hasFinished: Bool) -> EmptyState {
+    static func snapshotFallbackNotice(catalogLoadFailed: Bool, hasEpisodes: Bool) -> String? {
+        guard catalogLoadFailed, hasEpisodes else { return nil }
+        return "暂时连不上资料库，当前显示的是上次读取的内容（下拉可重试）"
+    }
+
+    static func emptyState(
+        chip: Chip,
+        query: String,
+        hasFinished: Bool,
+        catalogLoadFailed: Bool = false
+    ) -> EmptyState {
+        if catalogLoadFailed {
+            return EmptyState(
+                message: "资料库暂时连不上",
+                detail: "下拉可以重试，或查看「本机库说明」",
+                action: nil
+            )
+        }
         let q = trimmed(query)
         if !q.isEmpty {
             return EmptyState(

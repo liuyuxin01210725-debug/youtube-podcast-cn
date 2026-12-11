@@ -264,6 +264,7 @@ final class EpisodePresentationPolicyTests: XCTestCase {
             originalText: "English line",
             canPlayFromHere: true
         )
+        XCTAssertEqual(nodeTarget.timeLabel, "0:40")
         XCTAssertEqual(
             EpisodeSentenceSheetPolicy.availableActions(for: nodeTarget, canWriteListenNote: true),
             [.note, .playFromHere, .copy, .viewOriginal]
@@ -276,10 +277,31 @@ final class EpisodePresentationPolicyTests: XCTestCase {
             originalText: nil,
             canPlayFromHere: false
         )
+        XCTAssertEqual(paragraphTarget.timeLabel, "译稿句")
         XCTAssertEqual(
             EpisodeSentenceSheetPolicy.availableActions(for: paragraphTarget, canWriteListenNote: false),
             [.copy, .viewOriginal]
         )
+
+        let textReadingNoTimeTarget = EpisodeSentenceTarget(
+            sentenceID: "paragraph-1",
+            text: "星图无时间码句",
+            timeSeconds: nil,
+            originalText: nil,
+            canPlayFromHere: false,
+            isTextReading: true
+        )
+        XCTAssertEqual(textReadingNoTimeTarget.timeLabel, "正文句")
+
+        let textReadingSeekableTarget = EpisodeSentenceTarget(
+            sentenceID: "paragraph-2",
+            text: "星图有时间码句",
+            timeSeconds: 125,
+            originalText: nil,
+            canPlayFromHere: true,
+            isTextReading: true
+        )
+        XCTAssertEqual(textReadingSeekableTarget.timeLabel, "2:05")
     }
 
     // MARK: - 第 3 条：单集页签按实货显隐
@@ -646,6 +668,27 @@ final class EpisodePresentationPolicyTests: XCTestCase {
             hasNodes: true, canSeekNodes: true, hasLines: true, canSeekLines: true, hasSeekableTranscript: true
         )
         XCTAssertEqual(s4, "点分段或译稿句跳转（暂停时仅定位不出声）；长按分段或译稿句、或点当前分段「…」打开句级底栏")
+
+        // 文字类：译稿 / 译稿句替换为 正文 / 正文句
+        let t1 = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: false, canSeekNodes: false, hasLines: true, canSeekLines: true, hasSeekableTranscript: true, isTextReading: true
+        )
+        XCTAssertEqual(t1, "点一句正文跳转（暂停时仅定位不出声）；长按任意一句打开句级底栏")
+
+        let t2 = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: false, canSeekNodes: false, hasLines: true, canSeekLines: false, hasSeekableTranscript: false, isTextReading: true
+        )
+        XCTAssertEqual(t2, "当前正文暂不支持点句跳转；长按任意一句打开句级底栏")
+
+        let t3 = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: true, canSeekNodes: true, hasLines: true, canSeekLines: false, hasSeekableTranscript: false, isTextReading: true
+        )
+        XCTAssertEqual(t3, "点分段跳转（暂停时仅定位不出声）；长按分段或正文句、或点当前分段「…」打开句级底栏（下方正文暂不支持点句跳转）")
+
+        let t4 = EpisodeCaptionsHintPolicy.hintText(
+            hasNodes: true, canSeekNodes: true, hasLines: true, canSeekLines: true, hasSeekableTranscript: true, isTextReading: true
+        )
+        XCTAssertEqual(t4, "点分段或正文句跳转（暂停时仅定位不出声）；长按分段或正文句、或点当前分段「…」打开句级底栏")
 
         // 5. 仅可 seek 分段、无译稿
         let s5 = EpisodeCaptionsHintPolicy.hintText(

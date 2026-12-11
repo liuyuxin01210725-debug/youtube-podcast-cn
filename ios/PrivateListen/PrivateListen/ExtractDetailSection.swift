@@ -63,11 +63,16 @@ private struct PointListenTimeline: View {
     @State private var jumpRefused = false
 
     var body: some View {
-        let allRows = PointListening.rows(packet: packet, index: index)
+        let allGuideRows = PointListening.guideRows(
+            packet: packet,
+            index: index,
+            isTextReading: episode.isTextReading
+        )
+        let allRows = allGuideRows.map(\.row)
         let jumpableCount = PointListening.jumpableCount(rows: allRows, refusal: refusal)
         let displayedRows = filterStarredOnly
-            ? allRows.filter { pointStars.isStarred(workId: episode.id, pointId: $0.sourcePointId ?? $0.id) }
-            : allRows
+            ? allGuideRows.filter { pointStars.isStarred(workId: episode.id, pointId: $0.row.sourcePointId ?? $0.row.id) }
+            : allGuideRows
 
         VStack(alignment: .leading, spacing: 18) {
             if !allRows.isEmpty {
@@ -126,14 +131,14 @@ private struct PointListenTimeline: View {
                             .padding(.bottom, 8)
 
                         VStack(alignment: .leading, spacing: 22) {
-                            ForEach(displayedRows) { row in
-                                timelineItem(row)
+                            ForEach(displayedRows) { item in
+                                timelineItem(item.row, displayTitle: item.displayTitle)
                             }
                         }
                     }
                 }
             } else {
-                Text("这期暂未整理导读与点段")
+                Text(episode.isTextReading ? "这篇暂未整理导读与点段" : "这期暂未整理导读与点段")
                     .font(.system(size: 15.5, weight: .medium))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .frame(maxWidth: .infinity)
@@ -146,7 +151,7 @@ private struct PointListenTimeline: View {
                          transcriptHash: transcriptHash)) { await verify() }
     }
 
-    private func timelineItem(_ row: ListenViewpoint) -> some View {
+    private func timelineItem(_ row: ListenViewpoint, displayTitle: String) -> some View {
         let reason = refusal(row)
         let pointID = row.sourcePointId ?? row.id
         let isStarred = pointStars.isStarred(workId: episode.id, pointId: pointID)
@@ -197,7 +202,7 @@ private struct PointListenTimeline: View {
                     jumpRefused = !jump(row)
                     if jumpRefused { onRefusedJump() }
                 } label: {
-                    Text(row.viewpointText)
+                    Text(displayTitle)
                         .font(.system(size: 15.5, weight: .regular))
                         .foregroundStyle(WarmPaperColor.inkPrimary)
                         .lineSpacing(6)

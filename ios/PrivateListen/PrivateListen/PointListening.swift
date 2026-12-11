@@ -114,6 +114,129 @@ enum PointListening {
                        currentTranscriptHash: transcript.bodyHash ?? knownTranscriptHash)
     }
 
+    struct GuideRow: Identifiable, Hashable {
+        let row: ListenViewpoint
+        let displayTitle: String
+
+        var id: String { row.id }
+    }
+
+    static func guideRows(
+        packet: ExtractionPacket,
+        index: PointListenIndex?,
+        isTextReading: Bool
+    ) -> [GuideRow] {
+        guard isTextReading else {
+            return rows(packet: packet, index: index).map {
+                GuideRow(row: $0, displayTitle: $0.viewpointText)
+            }
+        }
+
+        let claimsByID = Dictionary(
+            packet.claims.filter { $0.status != .discarded }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let methodsByID = Dictionary(
+            packet.methods.filter { $0.status != .discarded }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        if let index {
+            let baseRows = rows(packet: packet, index: index)
+            var sectionRows: [GuideRow] = []
+            var seenKeys = Set<String>()
+
+            for row in baseRows {
+                guard let resolved = textSectionMeta(
+                    for: row,
+                    claimsByID: claimsByID,
+                    methodsByID: methodsByID
+                ) else {
+                    continue
+                }
+                if seenKeys.insert(resolved.key).inserted {
+                    sectionRows.append(GuideRow(row: row, displayTitle: resolved.title))
+                }
+            }
+
+            if !sectionRows.isEmpty {
+                return sectionRows
+            }
+            return baseRows.map { GuideRow(row: $0, displayTitle: $0.viewpointText) }
+        }
+
+        var fallback: [(key: String, item: GuideRow)] = []
+        var seenKeys = Set<String>()
+
+        for claim in packet.claims where claim.status != .discarded {
+            guard let title = trimmedNonEmpty(claim.attrs?["chapter_title"]) else { continue }
+            let key = trimmedNonEmpty(claim.attrs?["chapter_id"]) ?? title
+            guard seenKeys.insert(key).inserted else { continue }
+            let row = ListenViewpoint(
+                id: "claim-" + claim.id,
+                viewpointText: title,
+                span: claim.span,
+                tStart: claim.tStart,
+                tEnd: claim.tEnd,
+                sourceKind: "claim",
+                sourcePointId: claim.id
+            )
+            fallback.append((key, GuideRow(row: row, displayTitle: title)))
+        }
+
+        for method in packet.methods where method.status != .discarded && method.pointType == "article_chapter" {
+            guard let title = trimmedNonEmpty(method.title) else { continue }
+            let key = trimmedNonEmpty(method.params?["chapter_id"]) ?? title
+            guard seenKeys.insert(key).inserted else { continue }
+            let row = ListenViewpoint(
+                id: "method-" + method.id,
+                viewpointText: title,
+                span: method.span,
+                tStart: method.tStart,
+                tEnd: method.tEnd,
+                sourceKind: "method",
+                sourcePointId: method.id
+            )
+            fallback.append((key, GuideRow(row: row, displayTitle: title)))
+        }
+
+        return fallback.enumerated().sorted {
+            let left = $0.element.item.row.tStart.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? .infinity
+            let right = $1.element.item.row.tStart.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } ?? .infinity
+            return left == right ? $0.offset < $1.offset : left < right
+        }.map(\.element.item)
+    }
+
+    private static func textSectionMeta(
+        for row: ListenViewpoint,
+        claimsByID: [String: ExtractClaim],
+        methodsByID: [String: ExtractMethod]
+    ) -> (key: String, title: String)? {
+        if row.sourceKind == "claim",
+           let pointID = row.sourcePointId,
+           let claim = claimsByID[pointID],
+           let title = trimmedNonEmpty(claim.attrs?["chapter_title"]) {
+            let key = trimmedNonEmpty(claim.attrs?["chapter_id"]) ?? title
+            return (key, title)
+        }
+        if row.sourceKind == "method",
+           let pointID = row.sourcePointId,
+           let method = methodsByID[pointID],
+           method.pointType == "article_chapter" || trimmedNonEmpty(method.title) != nil,
+           let title = trimmedNonEmpty(method.title) ?? trimmedNonEmpty(row.viewpointText) {
+            let key = trimmedNonEmpty(method.params?["chapter_id"]) ?? title
+            return (key, title)
+        }
+        return nil
+    }
+
+    private static func trimmedNonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
     static func rows(packet: ExtractionPacket, index: PointListenIndex?) -> [ListenViewpoint] {
         if let index {
             guard Set(index.viewpoints.map(\.id)).count == index.viewpoints.count else { return [] }
