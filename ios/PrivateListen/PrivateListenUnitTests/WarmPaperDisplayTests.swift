@@ -371,4 +371,134 @@ final class WarmPaperDisplayTests: XCTestCase {
         XCTAssertFalse(ListenNoteSection.showsLibraryRelateCard(isTextReading: true))
         XCTAssertTrue(ListenNoteSection.showsLibraryRelateCard(isTextReading: false))
     }
+
+    func testTextReadingGuideRowsRejectNonChapterFallback() {
+        let packet = ExtractionPacket(
+            packetId: "pkt-zero-1",
+            workId: "xingtu-zero-1",
+            schemaId: .general,
+            mode: .deep,
+            status: .ready,
+            createdAt: "2026-12-11T00:00:00Z",
+            summaryLine: "摘要不是小节",
+            transcriptHash: String(repeating: "b", count: 64),
+            claims: [
+                ExtractClaim(
+                    id: "c-chapter",
+                    text: "导读要点：不是小节标题",
+                    span: "段一",
+                    tStart: 1,
+                    tEnd: 2,
+                    status: .candidate,
+                    attrs: ["chapter_id": "ch1", "chapter_title": "真正的小节"]
+                ),
+                ExtractClaim(
+                    id: "c-plain",
+                    text: "普通观点",
+                    span: "段二",
+                    tStart: 3,
+                    tEnd: 4,
+                    status: .candidate
+                ),
+            ],
+            methods: [
+                ExtractMethod(
+                    id: "m-chapter",
+                    title: "真正的小节",
+                    params: ["chapter_id": "ch1"],
+                    span: "段一",
+                    tStart: 1,
+                    tEnd: 2,
+                    status: .candidate,
+                    pointType: "article_chapter"
+                ),
+                ExtractMethod(
+                    id: "m-plain",
+                    title: "通用方法",
+                    params: nil,
+                    span: "段三",
+                    tStart: 5,
+                    tEnd: 6,
+                    status: .candidate,
+                    pointType: "method"
+                ),
+            ],
+            entities: [],
+            quotes: [],
+            openQuestions: [
+                ExtractOpenQuestion(
+                    id: "q-1",
+                    text: "开放问题",
+                    span: "段四",
+                    tStart: 7,
+                    tEnd: 8,
+                    status: .candidate
+                ),
+            ]
+        )
+
+        let vpPlain = ListenViewpoint(
+            id: "vp-plain",
+            viewpointText: "普通观点",
+            span: "段二",
+            tStart: 3,
+            tEnd: 4,
+            sourceKind: "claim",
+            sourcePointId: "c-plain"
+        )
+        let vpQuestion = ListenViewpoint(
+            id: "vp-q",
+            viewpointText: "开放问题",
+            span: "段四",
+            tStart: 7,
+            tEnd: 8,
+            sourceKind: "open",
+            sourcePointId: "q-1"
+        )
+        let vpChapter = ListenViewpoint(
+            id: "vp-ch",
+            viewpointText: "真正的小节",
+            span: "段一",
+            tStart: 1,
+            tEnd: 2,
+            sourceKind: "method",
+            sourcePointId: "m-chapter"
+        )
+        let vpMethodPlain = ListenViewpoint(
+            id: "vp-m-plain",
+            viewpointText: "通用方法",
+            span: "段三",
+            tStart: 5,
+            tEnd: 6,
+            sourceKind: "method",
+            sourcePointId: "m-plain"
+        )
+
+        let plainOnlyIndex = PointListenIndex(
+            workId: "xingtu-zero-1",
+            packetId: "pkt-zero-1",
+            transcriptHash: String(repeating: "b", count: 64),
+            audioSHA256: String(repeating: "c", count: 64),
+            timeline: "output.mp3.seconds",
+            viewpoints: [vpPlain, vpQuestion]
+        )
+        XCTAssertEqual(
+            PointListening.guideRows(packet: packet, index: plainOnlyIndex, isTextReading: true).map(\.displayTitle),
+            ["真正的小节"]
+        )
+
+        let mixedIndex = PointListenIndex(
+            workId: "xingtu-zero-1",
+            packetId: "pkt-zero-1",
+            transcriptHash: String(repeating: "b", count: 64),
+            audioSHA256: String(repeating: "c", count: 64),
+            timeline: "output.mp3.seconds",
+            viewpoints: [vpChapter, vpMethodPlain]
+        )
+        XCTAssertEqual(
+            PointListening.guideRows(packet: packet, index: mixedIndex, isTextReading: true).map(\.displayTitle),
+            ["真正的小节"]
+        )
+    }
+
 }

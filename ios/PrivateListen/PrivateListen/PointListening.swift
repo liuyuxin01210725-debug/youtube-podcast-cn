@@ -162,7 +162,7 @@ enum PointListening {
             if !sectionRows.isEmpty {
                 return sectionRows
             }
-            return baseRows.map { GuideRow(row: $0, displayTitle: $0.viewpointText) }
+            // 索引在但绑不到确认小节：改读提炼包已知小节供只读（下方）。
         }
 
         var fallback: [(key: String, item: GuideRow)] = []
@@ -222,7 +222,7 @@ enum PointListening {
         if row.sourceKind == "method",
            let pointID = row.sourcePointId,
            let method = methodsByID[pointID],
-           method.pointType == "article_chapter" || trimmedNonEmpty(method.title) != nil,
+           method.pointType == "article_chapter",
            let title = trimmedNonEmpty(method.title) ?? trimmedNonEmpty(row.viewpointText) {
             let key = trimmedNonEmpty(method.params?["chapter_id"]) ?? title
             return (key, title)

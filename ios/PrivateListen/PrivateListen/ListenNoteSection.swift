@@ -145,8 +145,28 @@ struct ListenNoteSection: View {
                 }
             }
 
-            if hasDraftContent && !hideDownstream && !listenNotes.isReadOnly {
-                downstreamCards
+            if hasDraftContent && !listenNotes.isReadOnly {
+                if hideDownstream {
+                    // 文字类默认收起「写完之后」，但仍保留可展开入口（不含库内关联）。
+                    Button {
+                        hideDownstream = false
+                        UIEventLog.note("listen_note_downstream_expand", episodeId: episodeId)
+                    } label: {
+                        HStack {
+                            Text("写完之后")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                            Text("展开")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("展开写完之后")
+                } else {
+                    downstreamCards
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
