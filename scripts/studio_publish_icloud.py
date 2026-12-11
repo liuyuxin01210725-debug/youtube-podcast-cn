@@ -1010,11 +1010,408 @@ class MissingSegmentEvidence(PublishError):
     pass
 
 
-def _validate_render(folder: Path, config: dict, duration_sec: float | None, *, require_segments=False):
+_TEXT_SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
+_TEXT_SOURCE_IDENTITY_KEYS = frozenset({
+    'schema_version', 'kind', 'source_kind', 'value', 'rev', 'title',
+    'sha256', 'bytes', 'encoding', 'snapshot_provenance',
+})
+_TEXT_DOCUMENT_KEYS = frozenset({
+    'schema_version', 'content_type', 'source_kind', 'timeline_basis',
+    'script_sha256', 'segments',
+})
+_TEXT_DOCUMENT_SEGMENT_KEYS = frozenset({
+    'id', 'order', 'chapter_id', 'chapter_title', 'text', 'chinese',
+    'is_ad', 'rendered_start_sec', 'rendered_end_sec',
+})
+_TEXT_RENDER_IDENTITY_KEYS = frozenset({
+    'schema_version', 'render_mode', 'backend', 'voice',
+    'document_sha256', 'source_identity_sha256', 'script_sha256',
+    'audio_sha256', 'audio_bytes', 'audio_duration_sec',
+    'sample_rate', 'channels', 'measured_segments',
+})
+_TEXT_MEASURED_SEGMENT_KEYS = frozenset({'id', 't_start', 't_end'})
+_TEXT_FORBIDDEN_METADATA_KEYS = ('audio_url', 'enclosure_url', 'feed_url')
+
+
+def _is_finite_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _is_hex64(value) -> bool:
+    return isinstance(value, str) and bool(_TEXT_SHA256_RE.fullmatch(value))
+
+
+def _is_nonempty_str(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _compute_text_script_sha256(segments: list[dict]) -> str:
+    payload = ''.join(f"{seg['id']}\n{seg['text']}\n" for seg in segments).encode('utf-8')
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _classify_render_mode(document: dict, source_identity: dict, receipt: dict, task_dir: Path) -> str:
+    """Three-state routing: strict bilateral+document match for text_local_tts,
+    fail-closed BLOCK on any mixed/conflicting signals, otherwise 100% podcast path."""
+    has_text_source = source_identity.get('kind') == 'text_snapshot'
+    has_text_doc = (
+        document.get('source_kind') == 'text_snapshot'
+        or document.get('timeline_basis') == 'rendered_audio_measured'
+        or document.get('content_type') == 'article_listen'
+    )
+    has_text_receipt = (
+        receipt.get('render_mode') == 'text_local_tts'
+        or receipt.get('backend') == 'macos-say-local'
+    )
+    any_text_signal = has_text_source or has_text_doc or has_text_receipt
+    if not any_text_signal:
+        return 'podcast'
+
+    full_text_match = (
+        source_identity.get('kind') == 'text_snapshot'
+        and document.get('source_kind') == 'text_snapshot'
+        and document.get('timeline_basis') == 'rendered_audio_measured'
+        and document.get('content_type') == 'article_listen'
+        and receipt.get('render_mode') == 'text_local_tts'
+        and receipt.get('backend') == 'macos-say-local'
+    )
+    if not full_text_match:
+        raise PublishError('文本合成与播客渲染凭证字段冲突或混用，禁止发布')
+
+    if any(k in receipt for k in ('edge_input_version', 'edge_input', 'request_id', 'sdk_receipts', 'timeline')):
+        raise PublishError('文本合成凭证严禁包含 edge 收据或 timeline 字段，禁止发布')
+
+    meta_path = task_dir / 'metadata.json'
+    if meta_path.exists() or meta_path.is_symlink():
+        meta = decode_json_object(original_pending.read_bytes(meta_path))
+        if 'content_type' in meta and meta.get('content_type') != 'article_listen':
+            raise PublishError('文本合成任务 metadata.json content_type 必须为 article_listen')
+    return 'text_local_tts'
+
+
+def _probe_audio_metrics(mp3_path: Path) -> dict:
+    ffprobe = shutil.which('ffprobe')
+    if not ffprobe:
+        raise PublishError('本机缺少 ffprobe，无法核验文本合成成片')
+    result = subprocess.run(
+        [ffprobe, '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', str(mp3_path)],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    if result.returncode != 0:
+        raise PublishError('ffprobe 无法读取成片，禁止发布')
+    try:
+        data = json.loads(result.stdout or '{}')
+    except json.JSONDecodeError as exc:
+        raise PublishError('ffprobe 输出无法解析，禁止发布') from exc
+    streams = [s for s in (data.get('streams') or []) if s.get('codec_type') == 'audio']
+    if not streams:
+        raise PublishError('成片缺少音频流，禁止发布')
+    stream = streams[0]
+    fmt = data.get('format') or {}
+    try:
+        duration_sec = float(fmt.get('duration') or stream.get('duration') or 0)
+        sample_rate = int(stream.get('sample_rate'))
+        channels = int(stream.get('channels'))
+    except (TypeError, ValueError) as exc:
+        raise PublishError('成片实测音频指标无法解析，禁止发布') from exc
+    if not math.isfinite(duration_sec) or duration_sec <= 0 or sample_rate <= 0 or channels < 1:
+        raise PublishError('成片实测音频指标无效，禁止发布')
+    return {'duration_sec': duration_sec, 'sample_rate': sample_rate, 'channels': channels}
+
+
+def _detect_audio_max_volume_db(mp3_path: Path) -> float:
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        raise PublishError('本机缺少 ffmpeg，无法核验成片非静音')
+    result = subprocess.run(
+        [ffmpeg, '-v', 'info', '-i', str(mp3_path), '-af', 'volumedetect', '-f', 'null', '-'],
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    if result.returncode != 0:
+        raise PublishError('ffmpeg 音量检测失败，禁止发布')
+    match = re.search(r'max_volume:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*dB', result.stderr or '')
+    if not match:
+        raise PublishError('无法解析成片最大音量（疑似纯静音或无效轨），禁止发布')
+    return float(match.group(1))
+
+
+def _validate_text_anchors(
+    anchor_dir: Path, document: dict, identity: dict, receipt: dict, probed_duration: float,
+) -> None:
+    tr_path = anchor_dir / TRANSCRIPT_FILE
+    meta_path = anchor_dir / 'metadata.json'
+    ep_path = anchor_dir / 'episode.json'
+    has_tr = tr_path.exists() or tr_path.is_symlink()
+    has_meta = meta_path.exists() or meta_path.is_symlink()
+    has_ep = ep_path.exists() or ep_path.is_symlink()
+
+    if has_meta or not has_ep:
+        if not has_tr or not has_meta:
+            raise PublishError('文本合成预检态缺少 transcript_zh.json 或 metadata.json 业务载体锚点')
+        meta = decode_json_object(original_pending.read_bytes(meta_path))
+        if any(key in meta for key in _TEXT_FORBIDDEN_METADATA_KEYS):
+            raise PublishError('文本合成 metadata.json 不得包含播客 URL 字段')
+        if (
+            meta.get('source_kind') != identity['source_kind']
+            or meta.get('source_key') != identity['value']
+            or meta.get('rev') != identity['rev']
+            or meta.get('backend') != receipt['backend']
+            or meta.get('voice') != receipt['voice']
+        ):
+            raise PublishError('文本合成 metadata.json 与来源/合成凭证不一致')
+        if 'content_type' in meta and meta.get('content_type') != 'article_listen':
+            raise PublishError('文本合成 metadata.json content_type 必须为 article_listen')
+    else:
+        episode = decode_json_object(original_pending.read_bytes(ep_path))
+        if episode.get('content_type') != 'article_listen':
+            raise PublishError('文本合成发布态 episode.json content_type 必须为 article_listen')
+        if not has_tr:
+            raise PublishError('文本合成发布态缺少 transcript_zh.json')
+
+    tr_obj = decode_json_object(original_pending.read_bytes(tr_path))
+    if tr_obj.get('content_type') != 'article_listen':
+        raise PublishError('transcript_zh.json content_type 必须为 article_listen')
+    if tr_obj.get('audio_sha256') != receipt['audio_sha256']:
+        raise PublishError('transcript_zh.json audio_sha256 与成片不一致')
+    tr_segs = tr_obj.get('segments')
+    doc_segs = document['segments']
+    if not isinstance(tr_segs, list) or len(tr_segs) != len(doc_segs):
+        raise PublishError('transcript_zh.json 分段数量与 document.json 不一致')
+    for tr_seg, doc_seg in zip(tr_segs, doc_segs, strict=True):
+        if not isinstance(tr_seg, dict):
+            raise PublishError('transcript_zh.json 分段结构无效')
+        if (
+            tr_seg.get('id') != doc_seg['id']
+            or tr_seg.get('chapter_id') != doc_seg['chapter_id']
+            or tr_seg.get('chapter_title') != doc_seg['chapter_title']
+            or tr_seg.get('text') != doc_seg['text']
+            or tr_seg.get('zh') != doc_seg['chinese']
+            or not _is_finite_number(tr_seg.get('t_start'))
+            or not _is_finite_number(tr_seg.get('t_end'))
+            or abs(float(tr_seg['t_start']) - float(doc_seg['rendered_start_sec'])) > 0.001
+            or abs(float(tr_seg['t_end']) - float(doc_seg['rendered_end_sec'])) > 0.001
+        ):
+            raise PublishError('transcript_zh.json 分段边界或文本与 document.json 不一致')
+
+    pl_path = anchor_dir / POINT_LISTEN_FILE
+    if pl_path.exists() or pl_path.is_symlink():
+        pl_obj = decode_json_object(original_pending.read_bytes(pl_path))
+        if 'audio_sha256' in pl_obj and pl_obj.get('audio_sha256') != receipt['audio_sha256']:
+            raise PublishError('point-listen.json audio_sha256 与成片不一致')
+        valid_seg_ids = {seg['id'] for seg in doc_segs}
+        valid_chapter_ids = {seg['chapter_id'] for seg in doc_segs}
+        for vp in (pl_obj.get('viewpoints') or []):
+            if not isinstance(vp, dict):
+                raise PublishError('point-listen.json 条目结构无效')
+            if 'segment_id' in vp and vp['segment_id'] not in valid_seg_ids:
+                raise PublishError('point-listen.json 引用了不存在的段 ID')
+            if 'chapter_id' in vp and vp['chapter_id'] not in valid_chapter_ids:
+                raise PublishError('point-listen.json 引用了不存在的章 ID')
+            if _is_finite_number(vp.get('t_start')) and _is_finite_number(vp.get('t_end')):
+                if vp['t_start'] < 0 or vp['t_end'] > probed_duration + 0.2 or vp['t_end'] <= vp['t_start']:
+                    raise PublishError('point-listen.json 时间范围超出实测成片时长')
+
+
+def _validate_text_local_tts_render(
+    folder: Path,
+    document: dict,
+    document_bytes: bytes,
+    identity: dict,
+    identity_bytes: bytes,
+    receipt: dict,
+    receipt_bytes: bytes,
+    mp3_path: Path,
+    duration_sec: float | None,
+    *,
+    anchor_dir: Path | None = None,
+) -> dict:
+    if set(identity.keys()) != _TEXT_SOURCE_IDENTITY_KEYS:
+        raise PublishError('source-identity.json 字段集合不符合文本快照规范')
+    if (
+        type(identity['schema_version']) is not int or identity['schema_version'] != 1
+        or identity['kind'] != 'text_snapshot'
+        or not _is_nonempty_str(identity['source_kind'])
+        or not _is_nonempty_str(identity['value'])
+        or not _is_nonempty_str(identity['rev'])
+        or not _is_nonempty_str(identity['title'])
+        or not _is_hex64(identity['sha256'])
+        or type(identity['bytes']) is not int or identity['bytes'] <= 0
+        or identity['encoding'] != 'utf-8'
+        or not _is_nonempty_str(identity['snapshot_provenance'])
+    ):
+        raise PublishError('source-identity.json 字段值不符合文本快照规范')
+
+    if set(document.keys()) != _TEXT_DOCUMENT_KEYS:
+        raise PublishError('document.json 字段集合不符合文本朗读规范')
+    segments = document.get('segments')
+    if (
+        type(document['schema_version']) is not int or document['schema_version'] != 1
+        or document['content_type'] != 'article_listen'
+        or document['source_kind'] != 'text_snapshot'
+        or document['timeline_basis'] != 'rendered_audio_measured'
+        or not _is_hex64(document['script_sha256'])
+        or not isinstance(segments, list) or not segments
+    ):
+        raise PublishError('document.json 顶层字段不符合文本朗读规范')
+
+    seen_ids = set()
+    for idx, seg in enumerate(segments):
+        if not isinstance(seg, dict) or set(seg.keys()) != _TEXT_DOCUMENT_SEGMENT_KEYS:
+            raise PublishError('document.json 分段字段集合不符合规范')
+        if (
+            not _is_nonempty_str(seg['id'])
+            or seg['id'] in seen_ids
+            or type(seg['order']) is not int or seg['order'] != idx
+            or not _is_nonempty_str(seg['chapter_id'])
+            or not _is_nonempty_str(seg['chapter_title'])
+            or not _is_nonempty_str(seg['text'])
+            or not _is_nonempty_str(seg['chinese'])
+            or seg['is_ad'] is not False
+            or not _is_finite_number(seg['rendered_start_sec'])
+            or not _is_finite_number(seg['rendered_end_sec'])
+            or seg['rendered_start_sec'] < 0
+            or seg['rendered_end_sec'] <= seg['rendered_start_sec']
+        ):
+            raise PublishError('document.json 分段内容不符合文本朗读规范')
+        seen_ids.add(seg['id'])
+
+    expected_script_sha = _compute_text_script_sha256(segments)
+    if document['script_sha256'] != expected_script_sha:
+        raise PublishError('document.json script_sha256 与分段朗读文本不匹配')
+
+    if set(receipt.keys()) != _TEXT_RENDER_IDENTITY_KEYS:
+        raise PublishError('render-identity.json 字段集合不符合本机文本合成规范')
+    measured = receipt.get('measured_segments')
+    if (
+        type(receipt['schema_version']) is not int or receipt['schema_version'] != 1
+        or receipt['render_mode'] != 'text_local_tts'
+        or receipt['backend'] != 'macos-say-local'
+        or not _is_nonempty_str(receipt['voice'])
+        or not _is_hex64(receipt['document_sha256'])
+        or not _is_hex64(receipt['source_identity_sha256'])
+        or not _is_hex64(receipt['script_sha256'])
+        or not _is_hex64(receipt['audio_sha256'])
+        or type(receipt['audio_bytes']) is not int or receipt['audio_bytes'] <= 0
+        or not _is_finite_number(receipt['audio_duration_sec']) or receipt['audio_duration_sec'] <= 0
+        or type(receipt['sample_rate']) is not int or receipt['sample_rate'] <= 0
+        or type(receipt['channels']) is not int or receipt['channels'] < 1
+        or not isinstance(measured, list) or len(measured) != len(segments)
+    ):
+        raise PublishError('render-identity.json 顶层字段不符合本机文本合成规范')
+
+    actual_doc_sha = original_pending.digest(document_bytes)
+    actual_identity_sha = original_pending.digest(identity_bytes)
+    actual_audio_sha = sha256_file(mp3_path)
+    actual_audio_bytes = mp3_path.stat().st_size
+    if (
+        receipt['document_sha256'] != actual_doc_sha
+        or receipt['source_identity_sha256'] != actual_identity_sha
+        or receipt['script_sha256'] != expected_script_sha
+        or receipt['audio_sha256'] != actual_audio_sha
+        or receipt['audio_bytes'] != actual_audio_bytes
+    ):
+        raise PublishError('render-identity.json 哈希或字节数与磁盘产物不匹配')
+
+    anchor = anchor_dir if anchor_dir is not None else folder
+    forbidden_hashes = {
+        actual_audio_sha,
+        actual_doc_sha,
+        actual_identity_sha,
+        expected_script_sha,
+        original_pending.digest(receipt_bytes),
+    }
+    for search_dir in {folder, anchor}:
+        if search_dir.is_dir():
+            for entry in search_dir.iterdir():
+                if entry.suffix == '.json' and entry.is_file() and not entry.is_symlink():
+                    forbidden_hashes.add(original_pending.digest(original_pending.read_bytes(entry)))
+    if identity['sha256'] in forbidden_hashes:
+        raise PublishError('source-identity.json sha256 不得冒用音频或任何 JSON 产物哈希')
+
+    probed = _probe_audio_metrics(mp3_path)
+    probed_duration = probed['duration_sec']
+    if (
+        receipt['sample_rate'] != probed['sample_rate']
+        or receipt['channels'] != probed['channels']
+        or abs(float(receipt['audio_duration_sec']) - probed_duration) > 0.2
+    ):
+        raise PublishError('render-identity.json 实测采样率、声道或时长与 ffprobe 结果不符')
+    if duration_sec is not None and (
+        not _is_finite_number(duration_sec) or abs(float(receipt['audio_duration_sec']) - float(duration_sec)) > 0.2
+    ):
+        raise PublishError('render-identity.json 时长与发布记录不一致')
+
+    max_volume_db = _detect_audio_max_volume_db(mp3_path)
+    if max_volume_db <= -55.0:
+        raise PublishError('成片为静音或音量过低（max_volume <= -55.0 dB），禁止发布')
+
+    for idx, (m_seg, d_seg) in enumerate(zip(measured, segments, strict=True)):
+        if not isinstance(m_seg, dict) or set(m_seg.keys()) != _TEXT_MEASURED_SEGMENT_KEYS:
+            raise PublishError('measured_segments 分段字段集合不符合规范')
+        if (
+            m_seg['id'] != d_seg['id']
+            or not _is_finite_number(m_seg['t_start'])
+            or not _is_finite_number(m_seg['t_end'])
+        ):
+            raise PublishError('measured_segments 与 document.segments ID 或时间类型不匹配')
+        t_start = float(m_seg['t_start'])
+        t_end = float(m_seg['t_end'])
+        if (
+            abs(t_start - float(d_seg['rendered_start_sec'])) > 0.001
+            or abs(t_end - float(d_seg['rendered_end_sec'])) > 0.001
+        ):
+            raise PublishError('measured_segments 与 document.segments 时间轴不一致')
+        seg_dur = t_end - t_start
+        if seg_dur < 0.2:
+            raise PublishError('measured_segments 存在时长小于 0.2 秒的异常分段')
+        if len(d_seg['text'].strip()) / seg_dur > 25.0:
+            raise PublishError('measured_segments 存在语速超过 25 字/秒的异常分段')
+        if idx == 0 and not (0.0 <= t_start <= 1.0):
+            raise PublishError('measured_segments 首段起始时间超出 [0, 1.0] 秒范围')
+        if idx > 0:
+            gap = t_start - float(measured[idx - 1]['t_end'])
+            if not (-0.05 <= gap <= 2.5):
+                raise PublishError('measured_segments 相邻段间隙超出 [-0.05, 2.5] 秒范围')
+
+    last_t_end = float(measured[-1]['t_end'])
+    min_tail = probed_duration - min(2.0, max(0.3, probed_duration * 0.15))
+    if not (min_tail <= last_t_end <= probed_duration + 0.2):
+        raise PublishError('measured_segments 末段未完整覆盖实测成片时长')
+
+    _validate_text_anchors(anchor, document, identity, receipt, probed_duration)
+    return {
+        'mode': 'text_local_tts',
+        'backend': receipt['backend'],
+        'voice': receipt['voice'],
+        'segments': len(segments),
+        'duration_sec': probed_duration,
+        'audio_sha256': actual_audio_sha,
+        'receipt_sha256': original_pending.digest(receipt_bytes),
+    }
+
+
+def _validate_render(folder: Path, config: dict, duration_sec: float | None, *, require_segments=False, anchor_dir: Path | None = None):
     try:
         document_bytes, identity_bytes, receipt_bytes = [
             original_pending.read_bytes(folder / name) for name in RENDER_FILES]
         document, identity, receipt = map(decode_json_object, (document_bytes, identity_bytes, receipt_bytes))
+    except (ValueError, OSError, TypeError, KeyError, AttributeError, RecursionError):
+        raise PublishError('新版音频、译稿或合成时轴无法核验') from None
+    mode = _classify_render_mode(document, identity, receipt, anchor_dir if anchor_dir is not None else folder)
+    if mode == 'text_local_tts':
+        return _validate_text_local_tts_render(
+            folder,
+            document,
+            document_bytes,
+            identity,
+            identity_bytes,
+            receipt,
+            receipt_bytes,
+            folder / AUDIO_NAME,
+            duration_sec,
+            anchor_dir=anchor_dir,
+        )
+    try:
         edge_evidence = 'edge_input_version' in receipt or (
             isinstance(receipt.get('timeline'), list)
             and any(isinstance(row, dict) and 'edge_input' in row for row in receipt['timeline']))
@@ -1099,7 +1496,22 @@ def segment_integrity(src, job, *, ffprobe, stream, source_hash):
         config_path = job / 'config.json'
         config = (decode_json_object(original_pending.read_bytes(config_path))
                   if config_path.exists() or config_path.is_symlink() else {})
-        frames, sections, audio_sha, receipt_sha = _validate_render(job, config, None, require_segments=True)
+        render_result = _validate_render(job, config, None, require_segments=True)
+        if isinstance(render_result, dict) and render_result.get('mode') == 'text_local_tts':
+            if src != job / AUDIO_NAME or render_result['audio_sha256'] != source_hash:
+                raise PublishError('文本合成凭证未绑定本次所检成片')
+            return {
+                **item,
+                'severity': 'CLEAR',
+                'mode': 'text_local_tts',
+                'backend': render_result['backend'],
+                'voice': render_result['voice'],
+                'segments': render_result['segments'],
+                'duration_sec': render_result['duration_sec'],
+                'receipt_sha256': render_result['receipt_sha256'],
+                'reason': '文本只读快照与本机合成实测指标一致（mode=text_local_tts, backend=macos-say-local），仍需人耳',
+            }
+        frames, sections, audio_sha, receipt_sha = render_result
         if src != job / AUDIO_NAME or audio_sha != source_hash:
             raise PublishError('逐段收据未绑定本次所检成片')
         if stream.get('sample_rate') != str(SILENCE_RATE) or stream.get('channels') != 1:
@@ -1440,7 +1852,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
             config = read_json(job / 'config.json')
             if (job / 'config.json').exists() and not isinstance(config, dict):
                 raise PublishError('任务配置无效')
-            _validate_render(stage, config or {}, record['duration_sec'])
+            _validate_render(stage, config or {}, record['duration_sec'], anchor_dir=job)
             _validate_revision_audio(stage / AUDIO_NAME)
 
         new_audio_sha = original_pending.file_digest(stage / AUDIO_NAME)
@@ -1920,6 +2332,17 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
             published_record=old_record if existing else None,
             published_dir=current if existing else None,
         )
+        if has_render:
+            try:
+                staged_receipt = decode_json_object(original_pending.read_bytes(stage / 'render-identity.json'))
+            except (PublishError, OSError, ValueError, TypeError, KeyError):
+                staged_receipt = {}
+            if (
+                isinstance(staged_receipt, dict)
+                and staged_receipt.get('render_mode') == 'text_local_tts'
+                and staged_receipt.get('backend') == 'macos-say-local'
+            ):
+                record = {**record, 'content_type': 'article_listen'}
         atomic_write_json(stage / 'episode.json', record)
         if has_render or (existing and has_revision):
             episode_dir, row = _publish_revision(
