@@ -9,6 +9,7 @@ enum WarmPaperColor {
     static let bgPlaceholder = Color(red: 0xEF / 255, green: 0xEA / 255, blue: 0xE0 / 255)
 
     static let inkPrimary = Color(red: 0x1F / 255, green: 0x1D / 255, blue: 0x1A / 255)
+    static let inkSubhead = Color(red: 0x52 / 255, green: 0x4E / 255, blue: 0x47 / 255)
     static let inkSecondary = Color(red: 0x6E / 255, green: 0x68 / 255, blue: 0x60 / 255)
     static let inkTertiary = Color(red: 0x9C / 255, green: 0x96 / 255, blue: 0x8D / 255)
 
@@ -61,7 +62,7 @@ enum WarmPaperFont {
 
     /// 资料库同列表来源小节：次于「未听完 · N」计数标题，不对标分段控件。
     static func sourceSectionHeader() -> Font {
-        .system(size: 13, weight: .medium, design: .default)
+        .system(size: 14, weight: .semibold, design: .default)
     }
 
     static func readingBody() -> Font {
@@ -88,6 +89,7 @@ struct WarmPaperArtwork: View {
     var size: CGFloat
     var cornerRadius: CGFloat = 10
     var showsInnerBorder: Bool = true
+    var hidesPlaceholderSubLabel: Bool = false
 
     @State private var loaded: (key: ArtworkImage.ThumbnailKey, image: UIImage)?
     @State private var failedKey: ArtworkImage.ThumbnailKey?
@@ -104,7 +106,11 @@ struct WarmPaperArtwork: View {
                     .resizable()
                     .scaledToFill()
             } else if isPlaceholderSource || failedKey == currentKey {
-                WarmPaperPlaceholderArtwork(title: episode.title, size: size)
+                WarmPaperPlaceholderArtwork(
+                    title: episode.title,
+                    size: size,
+                    hidesSubLabel: hidesPlaceholderSubLabel
+                )
             } else {
                 WarmPaperColor.bgPlaceholder
             }
@@ -139,6 +145,7 @@ struct WarmPaperArtwork: View {
 private struct WarmPaperPlaceholderArtwork: View {
     let title: String
     let size: CGFloat
+    var hidesSubLabel: Bool = false
 
     var body: some View {
         let labels = ArtworkImage.placeholderLabels(from: title)
@@ -160,12 +167,14 @@ private struct WarmPaperPlaceholderArtwork: View {
                     .font(.system(size: initialSize, weight: .semibold, design: .serif))
                     .foregroundStyle(WarmPaperColor.inkPrimary.opacity(0.78))
                     .lineLimit(1)
-                Text(labels.subLabel)
-                    .font(.system(size: subSize, weight: .medium))
-                    .foregroundStyle(WarmPaperColor.inkSecondary.opacity(0.85))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .padding(.horizontal, inset * 2)
+                if !hidesSubLabel {
+                    Text(labels.subLabel)
+                        .font(.system(size: subSize, weight: .medium))
+                        .foregroundStyle(WarmPaperColor.inkSecondary.opacity(0.85))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, inset * 2)
+                }
                 Spacer(minLength: 0)
             }
         }

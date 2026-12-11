@@ -395,7 +395,7 @@ struct LibraryView: View {
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .padding(.horizontal, WarmPaperLayout.pageMargin)
                     .padding(.top, 26)
-                    .padding(.bottom, hasSourceHeaders ? 4 : 10)
+                    .padding(.bottom, hasSourceHeaders ? 8 : 10)
                     .modifier(WarmPaperListRow())
 
                 LibraryEpisodeList(
@@ -855,10 +855,10 @@ private struct LibraryEpisodeList: View {
                 Text(header)
                     .font(WarmPaperFont.sourceSectionHeader())
                     .tracking(0.3)
-                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .foregroundStyle(WarmPaperColor.inkSubhead)
                     .padding(.horizontal, WarmPaperLayout.pageMargin)
-                    .padding(.top, groupIndex == 0 ? 8 : 20)
-                    .padding(.bottom, 2)
+                    .padding(.top, groupIndex == 0 ? 8 : 16)
+                    .padding(.bottom, 0)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("library.sourceSection.\(group.id)")
@@ -869,6 +869,11 @@ private struct LibraryEpisodeList: View {
                 let parts = EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show)
                 let hideShow = LibraryShelf.shouldHideRowShow(
                     cleanedShow: parts.show,
+                    sectionHeader: group.header,
+                    sectionBucket: group.bucket
+                )
+                let hideArtworkSubLabel = LibraryShelf.shouldHideArtworkSubLabel(
+                    title: episode.title,
                     sectionHeader: group.header,
                     sectionBucket: group.bucket
                 )
@@ -885,6 +890,7 @@ private struct LibraryEpisodeList: View {
                 LibraryEpisodeRow(
                     episode: episode,
                     show: hideShow ? nil : parts.show,
+                    hideArtworkSubLabel: hideArtworkSubLabel,
                     title: parts.title,
                     meta: meta,
                     isPlaying: isPlaying,
@@ -980,6 +986,7 @@ private struct LibraryEpisodeList: View {
 private struct LibraryEpisodeRow: View, Equatable {
     let episode: Episode
     let show: String?
+    let hideArtworkSubLabel: Bool
     let title: String
     let meta: LibraryRowMeta
     let isPlaying: Bool
@@ -995,6 +1002,7 @@ private struct LibraryEpisodeRow: View, Equatable {
         lhs.episode.downloading == rhs.episode.downloading &&
         lhs.episode.unavailableReason == rhs.episode.unavailableReason &&
         lhs.show == rhs.show &&
+        lhs.hideArtworkSubLabel == rhs.hideArtworkSubLabel &&
         lhs.title == rhs.title &&
         lhs.meta == rhs.meta &&
         lhs.isPlaying == rhs.isPlaying &&
@@ -1005,7 +1013,12 @@ private struct LibraryEpisodeRow: View, Equatable {
         HStack(alignment: .center, spacing: 14) {
             NavigationLink(value: episode) {
                 HStack(alignment: .top, spacing: 14) {
-                    WarmPaperArtwork(episode: episode, size: 56, cornerRadius: 10)
+                    WarmPaperArtwork(
+                        episode: episode,
+                        size: 56,
+                        cornerRadius: 10,
+                        hidesPlaceholderSubLabel: hideArtworkSubLabel
+                    )
 
                     VStack(alignment: .leading, spacing: 4) {
                         if let show {

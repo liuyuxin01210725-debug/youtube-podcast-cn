@@ -755,4 +755,53 @@ final class WarmPaperDisplayTests: XCTestCase {
         XCTAssertEqual(groups[0].items.map(\.id), ["p1"])
     }
 
+    func testShouldHideArtworkSubLabelOnlyInsideMatchingSection() {
+        // 人生星图分区内隐藏星图封面的「人生星图」小字
+        XCTAssertTrue(
+            LibraryShelf.shouldHideArtworkSubLabel(
+                title: "星图·外在简单、内核丰富",
+                sectionHeader: "人生星图",
+                sectionBucket: .xingtu
+            )
+        )
+        // 长文、书分区同理隐藏同名来源小字
+        XCTAssertTrue(
+            LibraryShelf.shouldHideArtworkSubLabel(
+                title: "长文·如何阅读一本书",
+                sectionHeader: "长文",
+                sectionBucket: .article
+            )
+        )
+        XCTAssertTrue(
+            LibraryShelf.shouldHideArtworkSubLabel(
+                title: "书·第一章",
+                sectionHeader: "书",
+                sectionBucket: .book
+            )
+        )
+        // 播客分区内保留播客节目标识（如 How I AI / 声间）
+        XCTAssertFalse(
+            LibraryShelf.shouldHideArtworkSubLabel(
+                title: "How I AI · Gemini 4 Neon",
+                sectionHeader: "播客",
+                sectionBucket: .podcast
+            )
+        )
+        XCTAssertFalse(
+            LibraryShelf.shouldHideArtworkSubLabel(
+                title: "Jason Fried 谈 SaaS 会不会被冲掉",
+                sectionHeader: "播客",
+                sectionBucket: .podcast
+            )
+        )
+        // 未分区（单来源或筛选收窄）时保留封面小字
+        XCTAssertFalse(
+            LibraryShelf.shouldHideArtworkSubLabel(
+                title: "星图·外在简单、内核丰富",
+                sectionHeader: nil,
+                sectionBucket: nil
+            )
+        )
+    }
+
 }

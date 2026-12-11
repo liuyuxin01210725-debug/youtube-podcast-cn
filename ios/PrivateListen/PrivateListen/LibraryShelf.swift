@@ -470,6 +470,21 @@ enum LibraryShelf {
         return false
     }
 
+    /// 列表行处于同名来源分区内时，隐藏占位封面上的重复来源小字；未分区或不同名（如播客节目名）保留。
+    static func shouldHideArtworkSubLabel(
+        title: String,
+        sectionHeader: String?,
+        sectionBucket: SourceBucket?
+    ) -> Bool {
+        guard let sectionHeader, !sectionHeader.isEmpty else { return false }
+        let subLabel = ArtworkImage.placeholderLabels(from: title).subLabel
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !subLabel.isEmpty else { return false }
+        if subLabel == sectionHeader { return true }
+        if sectionBucket == .xingtu, subLabel == "星图" { return true }
+        return false
+    }
+
     private static func matches(_ row: Row, query: String) -> Bool {
         if query.isEmpty { return true }
         if row.title.localizedCaseInsensitiveContains(query) { return true }
