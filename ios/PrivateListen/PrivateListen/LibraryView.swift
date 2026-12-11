@@ -886,7 +886,7 @@ private struct LibraryEpisodeList: View {
 
     private static func rowMetaParts(_ episode: Episode, badge: String?, library: LibraryStore) -> LibraryRowMeta {
         if let unavailable = episode.unavailableReason {
-            return LibraryRowMeta(primaryEmphasized: nil, segments: [unavailable.rawValue])
+            return LibraryRowMeta(primaryEmphasized: nil, segments: [unavailable.label(isTextReading: episode.isTextReading)])
         }
         if episode.downloading {
             return LibraryRowMeta(primaryEmphasized: nil, segments: ["正在从 iCloud 下载"])
@@ -1004,7 +1004,7 @@ private struct LibraryEpisodeRow: View, Equatable {
             .disabled(episode.unavailableReason != nil)
             .opacity(episode.unavailableReason != nil ? 0.35 : 1)
             .accessibilityLabel(
-                episode.unavailableReason?.rawValue ?? (isPlaying ? "暂停 \(title)" : "播放 \(title)")
+                episode.unavailableReasonLabel ?? (isPlaying ? "暂停 \(title)" : "播放 \(title)")
             )
         }
         .padding(.horizontal, WarmPaperLayout.pageMargin)

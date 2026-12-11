@@ -269,10 +269,13 @@ private struct PointListenTimeline: View {
     }
 
     private func refusal(_ row: ListenViewpoint) -> String? {
-        if let unavailable = episode.unavailableReason { return unavailable.rawValue }
+        if let unavailable = episode.unavailableReason {
+            return unavailable.label(isTextReading: episode.isTextReading)
+        }
         return PointListening.refusal(row: row, index: index, packet: packet, episodeID: episode.id,
             audioHash: audio?.sha256, duration: audio?.duration ?? 0,
-            seekableLines: verifiedTranscript?.seekableLines ?? [], currentTranscriptHash: currentTranscriptHash)
+            seekableLines: verifiedTranscript?.seekableLines ?? [], currentTranscriptHash: currentTranscriptHash,
+            isTextReading: episode.isTextReading)
     }
 
     private var currentTranscriptHash: String? {
@@ -314,7 +317,10 @@ private struct PointListenTimeline: View {
             // 无点段 / 点段读不出：同一句「无可读点段，回退导读」提示（第四十八关）。
             // 第五十一关：本集不可用时先说本集无法播放，不再说「尚无可用点段索引」。
             verificationError = GuideIndexBanner.message(
-                index: indexState, episodeUnavailable: episode.unavailableReason != nil)
+                index: indexState,
+                episodeUnavailable: episode.unavailableReason != nil,
+                isTextReading: episode.isTextReading
+            )
             return
         }
         do {
@@ -344,7 +350,11 @@ private struct PointListenTimeline: View {
             audio = verified
         } catch {
             guard !Task.isCancelled else { return }
-            verificationError = GuideIndexBanner.message(index: .decoded, laterVerificationFailed: true)
+            verificationError = GuideIndexBanner.message(
+                index: .decoded,
+                laterVerificationFailed: true,
+                isTextReading: episode.isTextReading
+            )
         }
     }
 }

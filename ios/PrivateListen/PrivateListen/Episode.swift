@@ -8,6 +8,18 @@ struct Episode: Identifiable, Hashable {
     enum UnavailableReason: String {
         case audio = "本集音频暂不可用"
         case revision = "本集版本暂时无法确认"
+
+        func label(isTextReading: Bool) -> String {
+            guard isTextReading else { return rawValue }
+            switch self {
+            case .audio: return "本篇音频暂不可用"
+            case .revision: return "本篇版本暂时无法确认"
+            }
+        }
+    }
+
+    var unavailableReasonLabel: String? {
+        unavailableReason?.label(isTextReading: isTextReading)
     }
 
     var id: String

@@ -39,7 +39,7 @@ struct ListenAlongSection: View {
     /// 新：仅 player.isCurrent(episode) 时采信 player.errorText；不是本集时只看本集 unavailableReason，
     /// 读屏回退到屏幕上已显示的「时间，笔记正文」/ 关联要点正文，canJumpPlayback 仍因 isCurrent 保持禁用置灰。
     private var jumpBlockedReason: String? {
-        episode.unavailableReason?.rawValue ?? (player.isCurrent(episode) ? player.errorText : nil)
+        episode.unavailableReasonLabel ?? (player.isCurrent(episode) ? player.errorText : nil)
     }
 
     /// 第一百一十四关（同屏矛盾 / 弄坏主路径）：播放器当前集不是本集时（例如播放页刚打开未校验集、

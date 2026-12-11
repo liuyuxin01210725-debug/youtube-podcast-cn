@@ -268,8 +268,28 @@ enum PointListening {
     /// （Neon post49 裁定）。只换字：分支顺序、返回 nil（可跳）与非 nil（不可跳）的判定一律不变。
     /// 整集类：提炼包 / 点段 / 成片 / 译稿层面的原因，同一集所有条目都会显示同一句。
     static let episodeNotJumpableLabel = "本集暂不支持跳听"
+    /// 文字朗读路径上的对应小标签；播客路径与常量 `episodeNotJumpableLabel` 保持原样。
+    static let textReadingNotJumpableLabel = "本篇暂不支持跳听"
     /// 单条类：只有这一条自己没有可用起点 / 时间范围 / 对不上成片译稿句。
     static let rowNotJumpableLabel = "本条暂不支持跳听"
+
+    static func localizedRefusalLabel(_ label: String, isTextReading: Bool) -> String {
+        guard isTextReading else { return label }
+        return label == episodeNotJumpableLabel ? textReadingNotJumpableLabel : label
+    }
+
+    static func refusal(
+        row: ListenViewpoint, index: PointListenIndex?, packet: ExtractionPacket,
+        episodeID: String, audioHash: String?, duration: Double,
+        seekableLines: [PlayerReading.Line], currentTranscriptHash: String? = nil,
+        isTextReading: Bool
+    ) -> String? {
+        refusal(
+            row: row, index: index, packet: packet,
+            episodeID: episodeID, audioHash: audioHash, duration: duration,
+            seekableLines: seekableLines, currentTranscriptHash: currentTranscriptHash
+        ).map { localizedRefusalLabel($0, isTextReading: isTextReading) }
+    }
 
     /// 第五十二关：跳听在点击时被拒（点击前那一刻成片 / 译稿已变化，或暂时无法定位）后，页面上的提示。
     /// 导读页顶部（ExtractDetailSection，jumpRefused）与播放页精选区（PlayerView.jumpToPick）共用这一句，

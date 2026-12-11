@@ -174,7 +174,7 @@ struct EpisodeSentenceSheetView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("player.reading.original")
             } else {
-                Text("本集没有对应原文")
+                Text(target.isTextReading ? "本篇没有对应原文" : "本集没有对应原文")
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("player.reading.original.unavailable")

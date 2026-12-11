@@ -6,6 +6,7 @@ struct PendingTranscriptSection: View {
     let episodeID: String
     let audioURL: URL
     let reference: PendingTranscriptReference
+    var isTextReading: Bool = false
 
     @State private var result: Result<PendingTranscript, PendingTranscript.ReadFailure>?
     @State private var attempt = 0
@@ -22,7 +23,7 @@ struct PendingTranscriptSection: View {
                     .font(.system(size: 14))
                     .foregroundStyle(WarmPaperColor.inkSecondary)
             case .failure(let reason):
-                Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "试听稿与本集音频对不上，暂时无法显示。")
+                Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : (isTextReading ? "试听稿与本篇音频对不上，暂时无法显示。" : "试听稿与本集音频对不上，暂时无法显示。"))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button("重新读取") { attempt += 1 }

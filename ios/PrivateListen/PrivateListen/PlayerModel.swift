@@ -152,7 +152,7 @@ final class PlayerModel: ObservableObject {
         lastSaved = -1
         itemWatchers.removeAll()
         if let unavailable {
-            errorText = unavailable.rawValue
+            errorText = unavailable.label(isTextReading: episode?.isTextReading ?? false)
             player.replaceCurrentItem(with: nil)
             updateNowPlaying()
             return

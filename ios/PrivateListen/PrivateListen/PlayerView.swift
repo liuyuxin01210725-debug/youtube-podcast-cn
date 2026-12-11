@@ -272,7 +272,7 @@ struct PlayerView: View {
                 }
 
                 Menu {
-                    Button("本集信息") {
+                    Button(episode.isTextReading ? "本篇信息" : "本集信息") {
                         showEpisodeInfo = true
                     }
                     // 第七十九关：performPolicySeek 在不可用 / 音频未落地 / 播放器错误时直接 return → 置灰禁用；播放逻辑不变。
@@ -289,10 +289,10 @@ struct PlayerView: View {
                     Image(systemName: "ellipsis")
                         .foregroundStyle(WarmPaperColor.inkPrimary)
                 }
-                .accessibilityLabel("本集更多")
+                .accessibilityLabel(episode.isTextReading ? "本篇更多" : "本集更多")
             }
         }
-        .alert("本集信息", isPresented: $showEpisodeInfo) {
+        .alert(episode.isTextReading ? "本篇信息" : "本集信息", isPresented: $showEpisodeInfo) {
             Button("知道了", role: .cancel) {}
         } message: {
             let status = EpisodeContentStatus.resolve(episode: episode)
@@ -333,7 +333,7 @@ struct PlayerView: View {
                     && player.isCurrent(episode),
                 // 第一百二十二关：仅 player.isCurrent(episode) 时采信 player.errorText；
                 // 避免在播放器还没切到本集时，把上一集错误（甚至「请点「重新读取」」）念进本集句级底栏。
-                playFromHereBlockedReason: episode.unavailableReason?.rawValue
+                playFromHereBlockedReason: episode.unavailableReasonLabel
                     ?? (player.isCurrent(episode) ? player.errorText : nil),
                 onPlayFromHere: { _ in
                     if let node = sentenceSheetSourceNode {
@@ -834,7 +834,8 @@ private struct EpisodeCaptionsPane: View {
                         PendingTranscriptSection(
                             episodeID: episode.id,
                             audioURL: episode.audioURL,
-                            reference: reference
+                            reference: reference,
+                            isTextReading: episode.isTextReading
                         )
                     } else if let reading {
                         if isSearching {
@@ -1502,7 +1503,7 @@ private struct EpisodeCaptionsPane: View {
                         // 第一百二十三关：仅 player.isCurrent(episode) 时采信 player.errorText；
                         // 避免在播放器不是本集时，把另一集的错误（甚至「请点「重新读取」」）念进本集「回到刚才」按钮。
                         .accessibilityLabel(
-                            episode.unavailableReason?.rawValue
+                            episode.unavailableReasonLabel
                                 ?? (player.isCurrent(episode) ? player.errorText : nil)
                                 ?? "回到刚才 \(listenClock(anchor.previousSeconds))"
                         )

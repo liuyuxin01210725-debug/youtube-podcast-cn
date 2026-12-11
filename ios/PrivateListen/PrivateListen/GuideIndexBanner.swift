@@ -12,6 +12,8 @@ enum GuideIndexBanner {
     /// 改为与第五十关小标签「本集暂不支持跳听」、第五十三关「本集版本暂时无法确认」同口径的人话。
     /// 句末无句号（与第五十 / 五十二关跳听相关句一致）。
     static let indexVerifiedButAudioUnverified = "本集暂时无法确认，暂不支持跳听"
+    /// 文字朗读路径对应的确认失败文案；播客路径与常量 `indexVerifiedButAudioUnverified` 保持原样。
+    static let textReadingIndexVerifiedButAudioUnverified = "本篇暂时无法确认，暂不支持跳听"
 
     /// point-listen.json 对 App 的可读状态。
     enum IndexReadState: Equatable {
@@ -39,18 +41,23 @@ enum GuideIndexBanner {
     /// 导读页顶部提示。此时 `ExtractDetailSection.indexURL` 为 nil，readIndex 得 absent，
     /// 旧逻辑会显示「尚无可用点段索引」，与同屏小标签（当时「当前音轨缺失或校验失败」/「节目版本无法验证」）矛盾。
     static let episodeUnavailable = "本集暂时无法播放，以下仅供阅读。"
+    static let textReadingEpisodeUnavailable = "本篇暂时无法播放，以下仅供阅读。"
 
     /// 导读页 `verificationError` 文案。
     /// - Parameter laterVerificationFailed: 索引已读出之后，成片 / 译稿核实抛错。
     /// - Parameter episodeUnavailable: 本集 `unavailableReason != nil`（第五十一关，优先于点段可读状态）。
+    /// - Parameter isTextReading: 文字朗读路径选用「本篇…」文案。
     static func message(index: IndexReadState, laterVerificationFailed: Bool = false,
-                        episodeUnavailable: Bool = false) -> String? {
-        if episodeUnavailable { return Self.episodeUnavailable }
+                        episodeUnavailable: Bool = false, isTextReading: Bool = false) -> String? {
+        if episodeUnavailable {
+            return isTextReading ? Self.textReadingEpisodeUnavailable : Self.episodeUnavailable
+        }
         switch index {
         case .absent, .presentUnreadable:
             return noReadablePoints
         case .decoded:
-            return laterVerificationFailed ? indexVerifiedButAudioUnverified : nil
+            guard laterVerificationFailed else { return nil }
+            return isTextReading ? Self.textReadingIndexVerifiedButAudioUnverified : Self.indexVerifiedButAudioUnverified
         }
     }
 }

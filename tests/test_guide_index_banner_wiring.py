@@ -58,11 +58,15 @@ class GuideIndexBannerWiring(unittest.TestCase):
         # 第五十一关：同一调用多传 episodeUnavailable（本集不可用优先）。
         self.assertRegex(
             body,
-            r"verificationError = GuideIndexBanner\.message\(\s*index: indexState, episodeUnavailable: episode\.unavailableReason != nil\)",
+            r"verificationError = GuideIndexBanner\.message\(\s*"
+            r"index: indexState,\s*episodeUnavailable: episode\.unavailableReason != nil,\s*"
+            r"isTextReading: episode\.isTextReading\s*\)",
         )
-        self.assertIn(
-            "verificationError = GuideIndexBanner.message(index: .decoded, laterVerificationFailed: true)",
+        self.assertRegex(
             body,
+            r"verificationError = GuideIndexBanner\.message\(\s*"
+            r"index: \.decoded,\s*laterVerificationFailed: true,\s*"
+            r"isTextReading: episode\.isTextReading\s*\)",
         )
         self.assertNotIn(OLD_ABSENT, body)
         self.assertNotIn(LATER_FAIL, body)
@@ -169,7 +173,11 @@ class GuideBannerEpisodeUnavailableFiftyFirst(unittest.TestCase):
     def test_banner_constant_and_priority(self) -> None:
         src = BANNER.read_text(encoding="utf-8")
         self.assertIn('static let episodeUnavailable = "本集暂时无法播放，以下仅供阅读。"', src)
-        self.assertRegex(src, r"if episodeUnavailable \{ return Self\.episodeUnavailable \}")
+        self.assertIn('static let textReadingEpisodeUnavailable = "本篇暂时无法播放，以下仅供阅读。"', src)
+        self.assertRegex(
+            src,
+            r"if episodeUnavailable \{\s*return isTextReading \? Self\.textReadingEpisodeUnavailable : Self\.episodeUnavailable\s*\}",
+        )
 
     def test_index_url_nil_when_episode_unavailable(self) -> None:
         # 现象来源：本集不可用时 indexURL 为 nil → readIndex 得 absent。
@@ -248,15 +256,14 @@ class UnavailableReasonPlainWordsFiftyThird(unittest.TestCase):
         for case, text in UNAVAILABLE_NEW.items():
             self.assertIn(f'case {case} = "{text}"', src)
 
-    def test_display_sites_still_use_raw_value(self) -> None:
-        # 三处显示位置不变：都直接用 unavailable.rawValue / unavailableReason?.rawValue。
+    def test_display_sites_still_use_unavailable_label(self) -> None:
+        # 三处显示位置不变：均通过 UnavailableReason.label(isTextReading:) / episode.unavailableReasonLabel 分流。
         lib = (APP / "LibraryView.swift").read_text(encoding="utf-8")
-        self.assertIn("segments: [unavailable.rawValue]", lib)
+        self.assertIn("segments: [unavailable.label(isTextReading: episode.isTextReading)]", lib)
         chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
-        # 第一百一十八关起：经 currentPlayerError 只采信当前集的 player.errorText；unavailableReason?.rawValue 不变。
-        self.assertIn("episode.unavailableReason?.rawValue ?? currentPlayerError", chrome)
+        self.assertIn("episode.unavailableReasonLabel ?? currentPlayerError", chrome)
         detail = DETAIL.read_text(encoding="utf-8")
-        self.assertIn("if let unavailable = episode.unavailableReason { return unavailable.rawValue }", detail)
+        self.assertIn("return unavailable.label(isTextReading: episode.isTextReading)", detail)
 
     def test_consistent_with_fifty_first_top(self) -> None:
         top = "本集暂时无法播放"
@@ -297,12 +304,20 @@ class GuideLaterFailBannerPlainWordsFiftyFourth(unittest.TestCase):
     def test_branch_unchanged(self) -> None:
         # 只换字：decoded 且 laterVerificationFailed 才给这句；episodeUnavailable 仍优先。
         src = BANNER.read_text(encoding="utf-8")
-        self.assertRegex(src, r"case \.decoded:\s*\n\s*return laterVerificationFailed \? indexVerifiedButAudioUnverified : nil")
-        self.assertRegex(src, r"if episodeUnavailable \{ return Self\.episodeUnavailable \}")
+        self.assertRegex(
+            src,
+            r"case \.decoded:\s*\n\s*guard laterVerificationFailed else \{ return nil \}\s*\n\s*return isTextReading \? Self\.textReadingIndexVerifiedButAudioUnverified : Self\.indexVerifiedButAudioUnverified",
+        )
+        self.assertRegex(
+            src,
+            r"if episodeUnavailable \{\s*return isTextReading \? Self\.textReadingEpisodeUnavailable : Self\.episodeUnavailable\s*\}",
+        )
         body = verify_body(DETAIL.read_text(encoding="utf-8"))
-        self.assertIn(
-            "verificationError = GuideIndexBanner.message(index: .decoded, laterVerificationFailed: true)",
+        self.assertRegex(
             body,
+            r"verificationError = GuideIndexBanner\.message\(\s*"
+            r"index: \.decoded,\s*laterVerificationFailed: true,\s*"
+            r"isTextReading: episode\.isTextReading\s*\)",
         )
 
     def test_plain_words(self) -> None:
@@ -352,14 +367,14 @@ class ContentStatusPlainWordsFiftyFifth(unittest.TestCase):
 
     def test_revision_branch_uses_shared_enum(self) -> None:
         b = content_status_branch(CONTENT_STATUS.read_text(encoding="utf-8"), "if episode.unavailableReason == .revision {")
-        self.assertIn("primaryLabel: Episode.UnavailableReason.revision.rawValue", b)
-        self.assertIn("listBadgeLabel: Episode.UnavailableReason.revision.rawValue", b)
+        self.assertIn("primaryLabel: Episode.UnavailableReason.revision.label(isTextReading: episode.isTextReading)", b)
+        self.assertIn("listBadgeLabel: Episode.UnavailableReason.revision.label(isTextReading: episode.isTextReading)", b)
         self.assertNotIn("校验未通过", b)
 
     def test_audio_branch_uses_shared_enum(self) -> None:
         b = content_status_branch(CONTENT_STATUS.read_text(encoding="utf-8"), "if episode.unavailableReason == .audio || !episode.isPlayableNow {")
-        self.assertIn("primaryLabel: Episode.UnavailableReason.audio.rawValue", b)
-        self.assertIn("listBadgeLabel: Episode.UnavailableReason.audio.rawValue", b)
+        self.assertIn("primaryLabel: Episode.UnavailableReason.audio.label(isTextReading: episode.isTextReading)", b)
+        self.assertIn("listBadgeLabel: Episode.UnavailableReason.audio.label(isTextReading: episode.isTextReading)", b)
 
     def test_branch_order_unchanged(self) -> None:
         src = CONTENT_STATUS.read_text(encoding="utf-8")
@@ -403,7 +418,7 @@ class PendingTranscriptPlainWordsFiftySixth(unittest.TestCase):
         self.assertIn('Text("正在读取试听稿…")', src)
         self.assertIn('Button("重新读取") { attempt += 1 }', src)
         self.assertIn(
-            'Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "试听稿与本集音频对不上，暂时无法显示。")',
+            'Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : (isTextReading ? "试听稿与本篇音频对不上，暂时无法显示。" : "试听稿与本集音频对不上，暂时无法显示。"))',
             src,
         )
 
@@ -564,7 +579,7 @@ class ResumePositionErrorPlainWordsSixtySecond(unittest.TestCase):
         self.assertEqual(src.count(self.NEW), 1)
         chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
         # 第一百一十八关起：错误区经 currentPlayerError 门控 isCurrent；本集恢复位置失败仍可见。
-        block = chrome[chrome.index("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {"):]
+        block = chrome[chrome.index("if let errorText = episode.unavailableReasonLabel ?? currentPlayerError {"):]
         # 第九十七关起：按钮在 unavailableReason == nil 闸内；恢复位置失败属 player.errorText，仍应可见。
         self.assertIn("if episode.unavailableReason == nil {", block[:800])
         self.assertIn('Button("重新读取", action: onRetry)', block[:800])
@@ -603,7 +618,7 @@ class PointSeekErrorPlainWordsSixtyThird(unittest.TestCase):
         self.assertEqual(src.count(self.NEW), 2)  # 报错赋值 + 成功后清错比对
         chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
         # 第一百一十八关起：错误区经 currentPlayerError 门控 isCurrent；本集点段定位失败仍可见。
-        block = chrome[chrome.index("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {"):]
+        block = chrome[chrome.index("if let errorText = episode.unavailableReasonLabel ?? currentPlayerError {"):]
         # 第九十七关起：按钮在 unavailableReason == nil 闸内；点段定位失败属 player.errorText，仍应可见。
         self.assertIn("if episode.unavailableReason == nil {", block[:800])
         self.assertIn('Button("重新读取", action: onRetry)', block[:800])
@@ -754,7 +769,7 @@ class PendingTranscriptSectionShitingPlainWordsSixtySeventh(unittest.TestCase):
 
     NEW_TITLE = '            Text("试听稿")\n'
     NEW_LOADING = 'Text("正在读取试听稿…")'
-    NEW_MISMATCH = 'Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : "试听稿与本集音频对不上，暂时无法显示。")'
+    NEW_MISMATCH = 'Text(reason == .unavailable ? "缺少稿件或配套文件，暂时无法读取。" : (isTextReading ? "试听稿与本篇音频对不上，暂时无法显示。" : "试听稿与本集音频对不上，暂时无法显示。"))'
 
     def test_new_wording(self) -> None:
         src = PENDING_SECTION.read_text(encoding="utf-8")
@@ -1023,7 +1038,7 @@ class CaptionsEmptyPlayableClaimGateSeventySecond(unittest.TestCase):
     def test_gate_matches_error_area_condition(self) -> None:
         # 矛盾前提：错误区显示条件为 unavailableReason?.rawValue ?? currentPlayerError 非空；闸与之互补。
         chrome = self.CHROME.read_text(encoding="utf-8")
-        self.assertIn("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {", chrome)
+        self.assertIn("if let errorText = episode.unavailableReasonLabel ?? currentPlayerError {", chrome)
         self.assertIn('Button("重新读取", action: onRetry)', chrome)
         self.assertIn("player.errorText != nil || episode.unavailableReason != nil", chrome)
 
@@ -1035,7 +1050,7 @@ class CaptionsEmptyPlayableClaimGateSeventySecond(unittest.TestCase):
             reading,
         )
         model = self.PLAYER_MODEL.read_text(encoding="utf-8")
-        self.assertIn("errorText = unavailable.rawValue", model)
+        self.assertIn("errorText = unavailable.label(isTextReading: episode?.isTextReading ?? false)", model)
 
 
 class ListenNoteLibraryHitOpenViewWordsSeventyFourth(unittest.TestCase):
@@ -1147,7 +1162,7 @@ class LibraryUnavailableRowPlayDisabledSeventySixth(unittest.TestCase):
     DIMMED = ".opacity(episode.unavailableReason != nil ? 0.35 : 1)"
     A11Y = (
         ".accessibilityLabel(\n"
-        '                episode.unavailableReason?.rawValue ?? (isPlaying ? "暂停 \\(title)" : "播放 \\(title)")\n'
+        '                episode.unavailableReasonLabel ?? (isPlaying ? "暂停 \\(title)" : "播放 \\(title)")\n'
         "            )"
     )
 
@@ -1310,7 +1325,7 @@ class PlayerMenuReplayFromStartDisabledSeventyNinth(unittest.TestCase):
     def _menu(self) -> str:
         src = self.PLAYER_VIEW.read_text(encoding="utf-8")
         start = src.index("                Menu {")
-        return src[start:src.index('                .accessibilityLabel("本集更多")', start)]
+        return src[start:src.index('                .accessibilityLabel(episode.isTextReading ? "本篇更多" : "本集更多")', start)]
 
     def test_replay_from_start_disabled_when_unplayable(self) -> None:
         menu = self._menu()
@@ -1342,8 +1357,8 @@ class PlayerMenuReplayFromStartDisabledSeventyNinth(unittest.TestCase):
 
     def test_info_item_still_enabled(self) -> None:
         menu = self._menu()
-        self.assertIn('Button("本集信息") {', menu)
-        info_to_replay = menu[menu.index('Button("本集信息")'): menu.index('Button("从头播放")')]
+        self.assertIn('Button(episode.isTextReading ? "本篇信息" : "本集信息") {', menu)
+        info_to_replay = menu[menu.index('Button(episode.isTextReading ? "本篇信息" : "本集信息")'): menu.index('Button("从头播放")')]
         self.assertNotIn(".disabled(", info_to_replay)
 
     def test_menu_label_unchanged(self) -> None:
@@ -1436,7 +1451,7 @@ class SentencePlayFromHereDisabledEightyFirst(unittest.TestCase):
             r"&& player\.isCurrent\(episode\),\s*"
             # 第一百二十二关起：仅 player.isCurrent(episode) 时采信 player.errorText，避免把上一集错误念进本集句级底栏。
             r"(?://[^\n]*\n\s*)*"
-            r"playFromHereBlockedReason: episode\.unavailableReason\?\.rawValue\s*"
+            r"playFromHereBlockedReason: episode\.unavailableReasonLabel\s*"
             r"\?\? \(player\.isCurrent\(episode\) \? player\.errorText : nil\),\s*"
             r"onPlayFromHere:",
             src,
@@ -1485,7 +1500,7 @@ class ReturnBackDisabledWhenUnplayableEightyThird(unittest.TestCase):
 
     def test_a11y_reuses_existing_reason(self) -> None:
         btn = self._return_back_button()
-        self.assertIn("episode.unavailableReason?.rawValue", btn)
+        self.assertIn("episode.unavailableReasonLabel", btn)
         self.assertIn("player.errorText", btn)
 
     def test_dismiss_and_back_to_current_unchanged(self) -> None:
@@ -1662,7 +1677,7 @@ class ChromeTransportA11yWhenDisabledEightyEighth(unittest.TestCase):
         start = src.index("    private var transportAccessibilityLabel: String {")
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("if transportDisabled {", body)
-        self.assertIn("episode.unavailableReason?.rawValue", body)
+        self.assertIn("episode.unavailableReasonLabel", body)
         # 第一百一十八关起：经 currentPlayerError 只采信当前集的 player.errorText。
         self.assertIn("currentPlayerError", body)
         # 第一百一十六关起：改用 isCurrentPlaying 与屏幕图标同源，避免非当前集时念出上一集的「暂停」。
@@ -1786,7 +1801,7 @@ class ChromeSkipA11yWhenDisabledNinetyFirst(unittest.TestCase):
         start = src.index("    private func skipAccessibilityLabel(_ enabledLabel: String) -> String {")
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("if transportDisabled {", body)
-        self.assertIn("episode.unavailableReason?.rawValue", body)
+        self.assertIn("episode.unavailableReasonLabel", body)
         # 第一百一十八关起：经 currentPlayerError 只采信当前集的 player.errorText。
         self.assertIn("currentPlayerError", body)
 
@@ -1835,7 +1850,7 @@ class ChromeScrubberDisabledOnErrorNinetyThird(unittest.TestCase):
         start = src.index("    private var scrubberAccessibilityLabel: String {")
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("if transportDisabled {", body)
-        self.assertIn("episode.unavailableReason?.rawValue", body)
+        self.assertIn("episode.unavailableReasonLabel", body)
         # 第一百一十八关起：经 currentPlayerError 只采信当前集的 player.errorText。
         self.assertIn("currentPlayerError", body)
         self.assertIn('"播放进度"', body)
@@ -1984,7 +1999,7 @@ class RetryOnlyWhenRecoverableNinetySeventh(unittest.TestCase):
         self.assertIn("if episode.unavailableReason == nil {", src)
         self.assertIn('Button("重新读取", action: onRetry)', src)
         # 按钮必须包在 unavailable == nil 分支内，不能与 Text(errorText) 同级无条件。
-        start = src.index("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {")
+        start = src.index("if let errorText = episode.unavailableReasonLabel ?? currentPlayerError {")
         block = src[start:src.index("\n            }\n", start)]
         self.assertIn("if episode.unavailableReason == nil {", block)
         btn_at = block.index('Button("重新读取", action: onRetry)')
@@ -1994,7 +2009,7 @@ class RetryOnlyWhenRecoverableNinetySeventh(unittest.TestCase):
     def test_old_ungated_retry_caught(self) -> None:
         """证明能抓旧行为：错误 VStack 里若无条件直接 Button 重新读取则失败。"""
         src = self.CHROME.read_text(encoding="utf-8")
-        start = src.index("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {")
+        start = src.index("if let errorText = episode.unavailableReasonLabel ?? currentPlayerError {")
         block = src[start:src.index("\n            }\n", start)]
         # 旧写法：Text 后直接 Button，中间没有 unavailable == nil 闸。
         self.assertNotRegex(
@@ -2781,7 +2796,7 @@ class ChromeTransportA11yMatchesIconHundredSixteenth(unittest.TestCase):
     def test_transport_a11y_preserves_error_reason_priority(self) -> None:
         body = self._prop_body("    private var transportAccessibilityLabel: String {")
         self.assertIn("if transportDisabled {", body)
-        self.assertIn("episode.unavailableReason?.rawValue", body)
+        self.assertIn("episode.unavailableReasonLabel", body)
         # 第一百一十八关起：经 currentPlayerError 只采信当前集的 player.errorText。
         self.assertIn("currentPlayerError", body)
 
@@ -2899,7 +2914,7 @@ class ChromeErrorNotStaleWhenPlayerNotCurrentHundredEighteenth(unittest.TestCase
 
     def test_error_banner_uses_current_player_error(self) -> None:
         src = self._src()
-        self.assertIn("if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {", src)
+        self.assertIn("if let errorText = episode.unavailableReasonLabel ?? currentPlayerError {", src)
         self.assertNotIn("if let errorText = episode.unavailableReason?.rawValue ?? player.errorText {", src)
 
     def test_all_three_a11y_labels_use_current_player_error(self) -> None:
@@ -3066,7 +3081,7 @@ class ListenAlongJumpBlockedReasonNotStaleWhenPlayerNotCurrentHundredTwentyFirst
 
     def test_jump_blocked_reason_gates_on_is_current(self) -> None:
         body = self._prop_body("    private var jumpBlockedReason: String? {")
-        self.assertIn("episode.unavailableReason?.rawValue ?? (player.isCurrent(episode) ? player.errorText : nil)", body)
+        self.assertIn("episode.unavailableReasonLabel ?? (player.isCurrent(episode) ? player.errorText : nil)", body)
         self.assertLess(
             body.index("player.isCurrent(episode)"),
             body.index("player.errorText"),
@@ -3126,7 +3141,7 @@ class SentenceSheetBlockedReasonNotStaleWhenPlayerNotCurrentHundredTwentySecond(
         call = self._sheet_call()
         self.assertRegex(
             call,
-            r"playFromHereBlockedReason:\s*episode\.unavailableReason\?\.rawValue\s*"
+            r"playFromHereBlockedReason:\s*episode\.unavailableReasonLabel\s*"
             r"\?\?\s*\(player\.isCurrent\(episode\) \? player\.errorText : nil\)",
         )
         reason_line = call[call.index("playFromHereBlockedReason:"):]
@@ -3191,7 +3206,7 @@ class ReturnBackA11yNotStaleWhenPlayerNotCurrentHundredTwentyThird(unittest.Test
         a11y = self._a11y_block()
         self.assertRegex(
             a11y,
-            r"episode\.unavailableReason\?\.rawValue\s*"
+            r"episode\.unavailableReasonLabel\s*"
             r"\?\?\s*\(player\.isCurrent\(episode\) \? player\.errorText : nil\)\s*"
             r'\?\?\s*"回到刚才 \\\(listenClock\(anchor\.previousSeconds\)\)"',
         )
@@ -3215,4 +3230,45 @@ class ReturnBackA11yNotStaleWhenPlayerNotCurrentHundredTwentyThird(unittest.Test
         self.assertIn("&& player.isCurrent(episode)", btn)
         self.assertIn(") ? 1 : 0.35", btn)
         self.assertNotIn(") ? 0.35 : 1", btn)
+
+
+class TextReadingBenjiLabelWiringTests(unittest.TestCase):
+    """文字朗读路径「本集」→「本篇」接线测试（播客路径与常量保持「本集」不变）。"""
+
+    def test_point_listening_keeps_podcast_constant_and_adds_text_reading_branch(self) -> None:
+        src = POINT_LISTENING.read_text(encoding="utf-8")
+        self.assertIn('static let episodeNotJumpableLabel = "本集暂不支持跳听"', src)
+        self.assertIn('static let textReadingNotJumpableLabel = "本篇暂不支持跳听"', src)
+        self.assertIn("static func localizedRefusalLabel(_ label: String, isTextReading: Bool) -> String", src)
+        detail = DETAIL.read_text(encoding="utf-8")
+        self.assertIn("isTextReading: episode.isTextReading", detail)
+
+    def test_guide_index_banner_has_text_reading_branches(self) -> None:
+        src = BANNER.read_text(encoding="utf-8")
+        self.assertIn('static let indexVerifiedButAudioUnverified = "本集暂时无法确认，暂不支持跳听"', src)
+        self.assertIn('static let textReadingIndexVerifiedButAudioUnverified = "本篇暂时无法确认，暂不支持跳听"', src)
+        self.assertIn('static let episodeUnavailable = "本集暂时无法播放，以下仅供阅读。"', src)
+        self.assertIn('static let textReadingEpisodeUnavailable = "本篇暂时无法播放，以下仅供阅读。"', src)
+
+    def test_player_and_sub_views_have_text_reading_benpian_branches(self) -> None:
+        player = (APP / "PlayerView.swift").read_text(encoding="utf-8")
+        self.assertIn('Button(episode.isTextReading ? "本篇信息" : "本集信息")', player)
+        self.assertIn('.accessibilityLabel(episode.isTextReading ? "本篇更多" : "本集更多")', player)
+        self.assertIn('.alert(episode.isTextReading ? "本篇信息" : "本集信息"', player)
+
+        sheet = (APP / "EpisodeSentenceSheetView.swift").read_text(encoding="utf-8")
+        self.assertIn('Text(target.isTextReading ? "本篇没有对应原文" : "本集没有对应原文")', sheet)
+
+        note = (APP / "ListenNoteSection.swift").read_text(encoding="utf-8")
+        self.assertIn(
+            'isTextReading ? "点「保存」后写入本篇听后感；未经本人确认，不会写入人生星图。" : "点「保存」后写入本集听后感；未经本人确认，不会写入人生星图。"',
+            note,
+        )
+
+        episode = EPISODE.read_text(encoding="utf-8")
+        self.assertIn('case audio = "本集音频暂不可用"', episode)
+        self.assertIn('case revision = "本集版本暂时无法确认"', episode)
+        self.assertIn('case .audio: return "本篇音频暂不可用"', episode)
+        self.assertIn('case .revision: return "本篇版本暂时无法确认"', episode)
+
 

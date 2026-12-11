@@ -501,4 +501,96 @@ final class WarmPaperDisplayTests: XCTestCase {
         )
     }
 
+    func testTextReadingUsesBenpianLabelsWhilePodcastKeepsBenji() {
+        let packet = ExtractionPacket(
+            packetId: "pkt-benji-1",
+            workId: "xingtu-benji-1",
+            schemaId: .general,
+            mode: .deep,
+            status: .ready,
+            createdAt: "2026-12-11T00:00:00Z",
+            summaryLine: "摘要",
+            transcriptHash: String(repeating: "a", count: 64),
+            claims: [
+                ExtractClaim(
+                    id: "c1",
+                    text: "正文要点",
+                    span: "一段正文",
+                    tStart: 1,
+                    tEnd: 5,
+                    status: .candidate,
+                    attrs: ["chapter_id": "ch1", "chapter_title": "一、第一章"]
+                ),
+            ],
+            methods: [],
+            entities: [],
+            quotes: [],
+            openQuestions: []
+        )
+        let row = ListenViewpoint(
+            id: "vp-1",
+            viewpointText: "一、第一章",
+            span: "一段正文",
+            tStart: 1,
+            tEnd: 5,
+            sourceKind: "claim",
+            sourcePointId: "c1"
+        )
+        let mismatchIndex = PointListenIndex(
+            workId: "xingtu-benji-1",
+            packetId: "pkt-other",
+            transcriptHash: String(repeating: "a", count: 64),
+            audioSHA256: String(repeating: "b", count: 64),
+            timeline: "output.mp3.seconds",
+            viewpoints: [row]
+        )
+
+        XCTAssertEqual(
+            PointListening.refusal(
+                row: row, index: mismatchIndex, packet: packet,
+                episodeID: "xingtu-benji-1", audioHash: nil, duration: 0,
+                seekableLines: [], isTextReading: true
+            ),
+            "本篇暂不支持跳听"
+        )
+        XCTAssertEqual(
+            PointListening.refusal(
+                row: row, index: mismatchIndex, packet: packet,
+                episodeID: "xingtu-benji-1", audioHash: nil, duration: 0,
+                seekableLines: [], isTextReading: false
+            ),
+            "本集暂不支持跳听"
+        )
+        XCTAssertEqual(
+            PointListening.localizedRefusalLabel(PointListening.rowNotJumpableLabel, isTextReading: true),
+            "本条暂不支持跳听"
+        )
+        XCTAssertEqual(
+            PointListening.localizedRefusalLabel(PointListening.noReadablePointsLabel, isTextReading: true),
+            "尚无可用点段索引"
+        )
+
+        XCTAssertEqual(
+            GuideIndexBanner.message(index: .absent, episodeUnavailable: true, isTextReading: true),
+            "本篇暂时无法播放，以下仅供阅读。"
+        )
+        XCTAssertEqual(
+            GuideIndexBanner.message(index: .absent, episodeUnavailable: true, isTextReading: false),
+            "本集暂时无法播放，以下仅供阅读。"
+        )
+        XCTAssertEqual(
+            GuideIndexBanner.message(index: .decoded, laterVerificationFailed: true, isTextReading: true),
+            "本篇暂时无法确认，暂不支持跳听"
+        )
+        XCTAssertEqual(
+            GuideIndexBanner.message(index: .decoded, laterVerificationFailed: true, isTextReading: false),
+            "本集暂时无法确认，暂不支持跳听"
+        )
+
+        XCTAssertEqual(Episode.UnavailableReason.audio.label(isTextReading: true), "本篇音频暂不可用")
+        XCTAssertEqual(Episode.UnavailableReason.audio.label(isTextReading: false), "本集音频暂不可用")
+        XCTAssertEqual(Episode.UnavailableReason.revision.label(isTextReading: true), "本篇版本暂时无法确认")
+        XCTAssertEqual(Episode.UnavailableReason.revision.label(isTextReading: false), "本集版本暂时无法确认")
+    }
+
 }

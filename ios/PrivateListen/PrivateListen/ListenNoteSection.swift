@@ -273,7 +273,7 @@ struct ListenNoteSection: View {
                 .focused($sentenceThoughtFocused)
                 .accessibilityIdentifier("player.listenNote.sentenceDraft.editor")
 
-            Text("点「保存」后写入本集听后感；未经本人确认，不会写入人生星图。")
+            Text(isTextReading ? "点「保存」后写入本篇听后感；未经本人确认，不会写入人生星图。" : "点「保存」后写入本集听后感；未经本人确认，不会写入人生星图。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

@@ -287,7 +287,7 @@ struct EpisodePlayerChromeView: View {
                 .accessibilityIdentifier("player.speed")
             }
 
-            if let errorText = episode.unavailableReason?.rawValue ?? currentPlayerError {
+            if let errorText = episode.unavailableReasonLabel ?? currentPlayerError {
                 VStack(spacing: 6) {
                     Text(errorText)
                         .font(.system(size: 13))
@@ -409,7 +409,7 @@ struct EpisodePlayerChromeView: View {
     /// 第一百一十八关：仅 player.isCurrent(episode) 时读 player.errorText（currentPlayerError），不把上一集错误念给本集。
     private var transportAccessibilityLabel: String {
         if transportDisabled {
-            return episode.unavailableReason?.rawValue
+            return episode.unavailableReasonLabel
                 ?? currentPlayerError
                 ?? (isCurrentPlaying ? "暂停" : "播放")
         }
@@ -419,7 +419,7 @@ struct EpisodePlayerChromeView: View {
     /// 第九十一关：快进退禁用时同样改读既有原因，避免仍说「后退/前进 15 秒」。
     private func skipAccessibilityLabel(_ enabledLabel: String) -> String {
         if transportDisabled {
-            return episode.unavailableReason?.rawValue
+            return episode.unavailableReasonLabel
                 ?? currentPlayerError
                 ?? enabledLabel
         }
@@ -429,7 +429,7 @@ struct EpisodePlayerChromeView: View {
     /// 第九十三关：进度条禁用时改读既有原因，避免仍说「播放进度」像还能拖。
     private var scrubberAccessibilityLabel: String {
         if transportDisabled {
-            return episode.unavailableReason?.rawValue
+            return episode.unavailableReasonLabel
                 ?? currentPlayerError
                 ?? "播放进度"
         }

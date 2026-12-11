@@ -49,10 +49,10 @@ struct EpisodeContentStatus: Equatable {
             return EpisodeContentStatus(
                 kind: .unavailableRevision,
                 humanReview: review,
-                primaryLabel: Episode.UnavailableReason.revision.rawValue,
+                primaryLabel: Episode.UnavailableReason.revision.label(isTextReading: episode.isTextReading),
                 reviewLabel: reviewText,
                 detailLabel: "暂不可播 · \(reviewText)",
-                listBadgeLabel: Episode.UnavailableReason.revision.rawValue
+                listBadgeLabel: Episode.UnavailableReason.revision.label(isTextReading: episode.isTextReading)
             )
         }
         if episode.downloading {
@@ -69,10 +69,10 @@ struct EpisodeContentStatus: Equatable {
             return EpisodeContentStatus(
                 kind: .unavailableAudio,
                 humanReview: review,
-                primaryLabel: Episode.UnavailableReason.audio.rawValue,
+                primaryLabel: Episode.UnavailableReason.audio.label(isTextReading: episode.isTextReading),
                 reviewLabel: reviewText,
                 detailLabel: reviewText,
-                listBadgeLabel: Episode.UnavailableReason.audio.rawValue
+                listBadgeLabel: Episode.UnavailableReason.audio.label(isTextReading: episode.isTextReading)
             )
         }
         if episode.pendingTranscript != nil {
