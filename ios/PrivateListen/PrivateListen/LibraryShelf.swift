@@ -326,6 +326,150 @@ enum LibraryShelf {
         return label
     }
 
+
+    // MARK: - 同列表按来源分区（显示层；不增存储字段）
+
+    enum SourceBucket: String, Equatable, Hashable {
+        case xingtu
+        case podcast
+        case article
+        case book
+        case unknown
+
+        /// 非 nil 才渲染小节标题。unknown 永不出标题。
+        var sectionHeader: String? {
+            switch self {
+            case .xingtu: return "人生星图"
+            case .podcast: return "播客"
+            case .article: return "长文"
+            case .book: return "书"
+            case .unknown: return nil
+            }
+        }
+
+        var isTitled: Bool { sectionHeader != nil }
+    }
+
+    struct SourceGroup<Item>: Identifiable {
+        let id: String
+        let bucket: SourceBucket?
+        let header: String?
+        let items: [Item]
+    }
+
+    /// 沿用 EpisodeTitleParser / showName 识别；无可靠来源 → `.unknown`。
+    static func sourceBucket(title: String, explicitShow: String?) -> SourceBucket {
+        if let hint = EpisodeTitleParser.sourceKindHint(for: title) {
+            switch hint {
+            case .xingtu: return .xingtu
+            case .article: return .article
+            case .book: return .book
+            }
+        }
+        let show = EpisodeTitleParser.clean(title: title, explicitShow: explicitShow).show?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let show, !show.isEmpty else { return .unknown }
+        switch show {
+        case "人生星图", "星图": return .xingtu
+        case "长文": return .article
+        case "书": return .book
+        default: return .podcast
+        }
+    }
+
+    static func sourceGroups(for episodes: [Episode]) -> [SourceGroup<Episode>] {
+        groupBySource(
+            episodes,
+            id: \.id,
+            title: \.title,
+            explicitShow: \.show
+        )
+    }
+
+    /// 可见列表里有标题桶 < 2 → 整表不分区（含仅一种已知来源 + 未知条）。
+    /// ≥ 2 时按首次出现建槽；未知条进无标题组，保持相对原位置，永不假标题。
+    static func groupBySource<Item>(
+        _ items: [Item],
+        id: (Item) -> String,
+        title: (Item) -> String,
+        explicitShow: (Item) -> String?
+    ) -> [SourceGroup<Item>] {
+        guard !items.isEmpty else { return [] }
+
+        let classified: [(Item, SourceBucket)] = items.map {
+            ($0, sourceBucket(title: title($0), explicitShow: explicitShow($0)))
+        }
+        let titledKinds = Set(classified.map(\.1).filter(\.isTitled))
+        if titledKinds.count < 2 {
+            return [
+                SourceGroup(id: "flat", bucket: nil, header: nil, items: items)
+            ]
+        }
+
+        var groups: [SourceGroup<Item>] = []
+        var titledIndex: [SourceBucket: Int] = [:]
+
+        for (item, bucket) in classified {
+            if bucket.isTitled {
+                if let idx = titledIndex[bucket] {
+                    let existing = groups[idx]
+                    groups[idx] = SourceGroup(
+                        id: existing.id,
+                        bucket: existing.bucket,
+                        header: existing.header,
+                        items: existing.items + [item]
+                    )
+                } else {
+                    titledIndex[bucket] = groups.count
+                    groups.append(
+                        SourceGroup(
+                            id: "bucket.\(bucket.rawValue)",
+                            bucket: bucket,
+                            header: bucket.sectionHeader,
+                            items: [item]
+                        )
+                    )
+                }
+                continue
+            }
+
+            // unknown: merge into trailing untitled group, else start a new one here
+            if let last = groups.last, last.header == nil, last.bucket == .unknown {
+                let updated = SourceGroup(
+                    id: last.id,
+                    bucket: last.bucket,
+                    header: nil,
+                    items: last.items + [item]
+                )
+                groups[groups.count - 1] = updated
+            } else {
+                groups.append(
+                    SourceGroup(
+                        id: "unknown.\(id(item))",
+                        bucket: .unknown,
+                        header: nil,
+                        items: [item]
+                    )
+                )
+            }
+        }
+        return groups
+    }
+
+    /// 分区标题已写出来源名时，行内同名 show（含星图别名）隐藏，避免写两遍。
+    static func shouldHideRowShow(
+        cleanedShow: String?,
+        sectionHeader: String?,
+        sectionBucket: SourceBucket?
+    ) -> Bool {
+        guard let sectionHeader, !sectionHeader.isEmpty else { return false }
+        let show = cleanedShow?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !show.isEmpty else { return false }
+        if show == sectionHeader { return true }
+        if sectionBucket == .xingtu, show == "星图" { return true }
+        return false
+    }
+
     private static func matches(_ row: Row, query: String) -> Bool {
         if query.isEmpty { return true }
         if row.title.localizedCaseInsensitiveContains(query) { return true }

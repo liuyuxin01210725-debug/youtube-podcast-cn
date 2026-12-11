@@ -593,4 +593,166 @@ final class WarmPaperDisplayTests: XCTestCase {
         XCTAssertEqual(Episode.UnavailableReason.revision.label(isTextReading: false), "本集版本暂时无法确认")
     }
 
+
+    private func makeShelfEpisode(
+        id: String,
+        title: String,
+        show: String? = nil
+    ) -> Episode {
+        Episode(
+            id: id,
+            title: title,
+            show: show,
+            guests: [],
+            lensIds: [],
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSec: 600,
+            audioURL: URL(fileURLWithPath: "/tmp/\(id).mp3"),
+            downloading: false
+        )
+    }
+
+    func testSourceGroupsMultiSourceStableOrder() {
+        let episodes = [
+            makeShelfEpisode(id: "p1", title: "词元之外 · #011 测试", show: "词元之外"),
+            makeShelfEpisode(id: "x1", title: "星图·外在简单、内核丰富", show: nil),
+            makeShelfEpisode(id: "p2", title: "中女 Radio · 一期", show: "中女 Radio"),
+            makeShelfEpisode(id: "x2", title: "星图·演变怎么读", show: "人生星图"),
+        ]
+        let groups = LibraryShelf.sourceGroups(for: episodes)
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertEqual(groups[0].header, "播客")
+        XCTAssertEqual(groups[0].items.map(\.id), ["p1", "p2"])
+        XCTAssertEqual(groups[1].header, "人生星图")
+        XCTAssertEqual(groups[1].items.map(\.id), ["x1", "x2"])
+    }
+
+    func testSourceGroupsSingleSourceOmitsHeaders() {
+        let podcasts = [
+            makeShelfEpisode(id: "p1", title: "词元之外 · A", show: "词元之外"),
+            makeShelfEpisode(id: "p2", title: "中女 Radio · B", show: "中女 Radio"),
+        ]
+        let podcastGroups = LibraryShelf.sourceGroups(for: podcasts)
+        XCTAssertEqual(podcastGroups.count, 1)
+        XCTAssertNil(podcastGroups[0].header)
+        XCTAssertEqual(podcastGroups[0].items.map(\.id), ["p1", "p2"])
+
+        let xingtu = [
+            makeShelfEpisode(id: "x1", title: "星图·外在简单、内核丰富"),
+            makeShelfEpisode(id: "x2", title: "星图·演变怎么读", show: "人生星图"),
+        ]
+        let xingtuGroups = LibraryShelf.sourceGroups(for: xingtu)
+        XCTAssertEqual(xingtuGroups.count, 1)
+        XCTAssertNil(xingtuGroups[0].header)
+    }
+
+    func testSourceGroupsOmitsEmptyBookAndArticleHeaders() {
+        let episodes = [
+            makeShelfEpisode(id: "p1", title: "词元之外 · A", show: "词元之外"),
+            makeShelfEpisode(id: "x1", title: "星图·外在简单、内核丰富"),
+        ]
+        let headers = LibraryShelf.sourceGroups(for: episodes).compactMap(\.header)
+        XCTAssertEqual(headers, ["播客", "人生星图"])
+        XCTAssertFalse(headers.contains("书"))
+        XCTAssertFalse(headers.contains("长文"))
+
+        let withArticle = episodes + [
+            makeShelfEpisode(id: "a1", title: "长文·如何阅读一本书"),
+            makeShelfEpisode(id: "b1", title: "书·人生星图｜第1章"),
+        ]
+        let richHeaders = LibraryShelf.sourceGroups(for: withArticle).compactMap(\.header)
+        XCTAssertEqual(Set(richHeaders), Set(["播客", "人生星图", "长文", "书"]))
+    }
+
+    func testSourceGroupsUnknownKeepsUntitledAndDoesNotForceBucket() {
+        let mixed = [
+            makeShelfEpisode(id: "p1", title: "词元之外 · A", show: "词元之外"),
+            makeShelfEpisode(id: "u1", title: "没有分隔符的旧标题", show: nil),
+            makeShelfEpisode(id: "x1", title: "星图·外在简单、内核丰富"),
+            makeShelfEpisode(id: "u2", title: "另一条未知", show: "未分类"),
+        ]
+        let groups = LibraryShelf.sourceGroups(for: mixed)
+        XCTAssertEqual(groups.map(\.header), ["播客", nil, "人生星图", nil])
+        XCTAssertEqual(groups[1].bucket, .unknown)
+        XCTAssertEqual(groups[1].items.map(\.id), ["u1"])
+        XCTAssertEqual(groups[3].items.map(\.id), ["u2"])
+        XCTAssertEqual(groups[1].id, "unknown.u1")
+        XCTAssertEqual(groups[3].id, "unknown.u2")
+
+        let singleKnownPlusUnknown = [
+            makeShelfEpisode(id: "p1", title: "词元之外 · A", show: "词元之外"),
+            makeShelfEpisode(id: "u1", title: "没有分隔符的旧标题", show: nil),
+        ]
+        let flat = LibraryShelf.sourceGroups(for: singleKnownPlusUnknown)
+        XCTAssertEqual(flat.count, 1)
+        XCTAssertNil(flat[0].header)
+        XCTAssertEqual(flat[0].items.map(\.id), ["p1", "u1"])
+    }
+
+    func testSourceBucketAliasesAndShouldHideRowShow() {
+        XCTAssertEqual(LibraryShelf.sourceBucket(title: "星图·外在简单", explicitShow: nil), .xingtu)
+        XCTAssertEqual(LibraryShelf.sourceBucket(title: "星图·外在简单", explicitShow: "星图"), .xingtu)
+        XCTAssertEqual(LibraryShelf.sourceBucket(title: "纯标题", explicitShow: "人生星图"), .xingtu)
+        XCTAssertEqual(LibraryShelf.sourceBucket(title: "长文·如何阅读一本书", explicitShow: nil), .article)
+        XCTAssertEqual(LibraryShelf.sourceBucket(title: "书·第一章", explicitShow: nil), .book)
+        XCTAssertEqual(LibraryShelf.sourceBucket(title: "词元之外 · #011", explicitShow: nil), .podcast)
+        XCTAssertEqual(LibraryShelf.sourceBucket(title: "没有分隔符的旧标题", explicitShow: nil), .unknown)
+        XCTAssertEqual(LibraryShelf.sourceBucket(title: "任意", explicitShow: "未分类"), .unknown)
+
+        XCTAssertTrue(
+            LibraryShelf.shouldHideRowShow(
+                cleanedShow: "人生星图",
+                sectionHeader: "人生星图",
+                sectionBucket: .xingtu
+            )
+        )
+        XCTAssertTrue(
+            LibraryShelf.shouldHideRowShow(
+                cleanedShow: "星图",
+                sectionHeader: "人生星图",
+                sectionBucket: .xingtu
+            )
+        )
+        XCTAssertFalse(
+            LibraryShelf.shouldHideRowShow(
+                cleanedShow: "中女 Radio",
+                sectionHeader: "播客",
+                sectionBucket: .podcast
+            )
+        )
+        XCTAssertFalse(
+            LibraryShelf.shouldHideRowShow(
+                cleanedShow: "人生星图",
+                sectionHeader: nil,
+                sectionBucket: nil
+            )
+        )
+    }
+
+    func testSourceGroupsDisappearWhenFilterLeavesOneSource() {
+        let rows: [LibraryShelf.Row] = [
+            LibraryShelf.Row(
+                id: "p1", title: "词元之外 · A", showName: "词元之外",
+                guests: [], finished: true, inProgress: false, unplayed: false,
+                starred: false, lensIDs: []
+            ),
+            LibraryShelf.Row(
+                id: "x1", title: "星图·外在简单、内核丰富", showName: "人生星图",
+                guests: [], finished: true, inProgress: false, unplayed: false,
+                starred: false, lensIDs: []
+            ),
+        ]
+        let visibleIDs = Set(
+            LibraryShelf.visible(rows, chip: .show("词元之外"), query: "").map(\.id)
+        )
+        let episodes = [
+            makeShelfEpisode(id: "p1", title: "词元之外 · A", show: "词元之外"),
+            makeShelfEpisode(id: "x1", title: "星图·外在简单、内核丰富"),
+        ].filter { visibleIDs.contains($0.id) }
+        let groups = LibraryShelf.sourceGroups(for: episodes)
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertNil(groups[0].header)
+        XCTAssertEqual(groups[0].items.map(\.id), ["p1"])
+    }
+
 }

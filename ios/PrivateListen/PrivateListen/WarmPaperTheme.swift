@@ -59,6 +59,11 @@ enum WarmPaperFont {
         .system(size: 16, weight: .semibold, design: .default)
     }
 
+    /// 资料库同列表来源小节：次于「未听完 · N」计数标题，不对标分段控件。
+    static func sourceSectionHeader() -> Font {
+        .system(size: 13, weight: .medium, design: .default)
+    }
+
     static func readingBody() -> Font {
         .system(size: 16, weight: .regular, design: .default)
     }

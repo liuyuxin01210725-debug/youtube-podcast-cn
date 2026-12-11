@@ -104,8 +104,9 @@ struct LibraryView: View {
                 sanitizeFilter()
             }
             .task(id: library.episodes.map(\.mediaKey)) {
+                let warmOrder = LibraryShelf.sourceGroups(for: visibleEpisodes).flatMap(\.items)
                 ArtworkImage.prewarmThumbnails(
-                    for: Array(visibleEpisodes.prefix(10)),
+                    for: Array(warmOrder.prefix(10)),
                     pointSize: 56,
                     displayScale: displayScale
                 )
@@ -387,16 +388,18 @@ struct LibraryView: View {
                 emptyFilterView
                     .modifier(WarmPaperListRow())
             } else {
+                let groups = LibraryShelf.sourceGroups(for: episodes)
+                let hasSourceHeaders = groups.contains { $0.header != nil }
                 Text(LibraryShelf.sectionTitle(chip: filter, query: searchText, count: episodes.count))
                     .font(WarmPaperFont.sectionHeader())
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .padding(.horizontal, WarmPaperLayout.pageMargin)
                     .padding(.top, 26)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, hasSourceHeaders ? 4 : 10)
                     .modifier(WarmPaperListRow())
 
                 LibraryEpisodeList(
-                    episodes: episodes,
+                    groups: groups,
                     activePlayingMediaKey: player.isPlaying ? player.currentEpisode?.mediaKey : nil,
                     library: library,
                     extracts: extracts,
@@ -838,53 +841,100 @@ private struct LibraryRowMeta: Equatable {
 }
 
 private struct LibraryEpisodeList: View {
-    let episodes: [Episode]
+    let groups: [LibraryShelf.SourceGroup<Episode>]
     let activePlayingMediaKey: String?
     let library: LibraryStore
     let extracts: ExtractStore
     let onPlay: (Episode) -> Void
 
     var body: some View {
-        var density = 0
-        return ForEach(episodes) { episode in
-            let badge = episode.pendingTranscript == nil ? extracts.badge(for: episode.mediaKey, densityUsed: &density) : nil
-            let parts = EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show)
-            let isPlaying = activePlayingMediaKey == episode.mediaKey
-            let isStarred = extracts.isStarred(episode.id)
-            let meta = Self.rowMetaParts(episode, badge: badge, library: library)
+        // 预计算 badge，避免嵌套 ForEach 捕获可变 density。
+        let badgesByMediaKey = Self.precomputedBadges(groups: groups, extracts: extracts)
+        return ForEach(Array(groups.enumerated()), id: \.element.id) { groupIndex, group in
+            if let header = group.header {
+                Text(header)
+                    .font(WarmPaperFont.sourceSectionHeader())
+                    .tracking(0.3)
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .padding(.horizontal, WarmPaperLayout.pageMargin)
+                    .padding(.top, groupIndex == 0 ? 8 : 20)
+                    .padding(.bottom, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("library.sourceSection.\(group.id)")
+                    .modifier(WarmPaperListRow())
+            }
 
-            LibraryEpisodeRow(
-                episode: episode,
-                show: parts.show,
-                title: parts.title,
-                meta: meta,
-                isPlaying: isPlaying,
-                isStarred: isStarred,
-                onPlay: { onPlay(episode) },
-                onToggleStar: { extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds) }
-            )
-            .equatable()
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(WarmPaperColor.bgPaper)
-            .listRowSeparatorTint(WarmPaperColor.lineHairline)
-            .listRowSeparator(.visible, edges: .bottom)
-            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                if episode.pendingTranscript == nil {
-                    Button {
-                        extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
-                    } label: {
-                        Label(
-                            isStarred ? "取消星标" : "星标",
-                            systemImage: isStarred ? "star.slash" : "star.fill"
-                        )
+            ForEach(Array(group.items.enumerated()), id: \.element.id) { itemIndex, episode in
+                let parts = EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show)
+                let hideShow = LibraryShelf.shouldHideRowShow(
+                    cleanedShow: parts.show,
+                    sectionHeader: group.header,
+                    sectionBucket: group.bucket
+                )
+                let isPlaying = activePlayingMediaKey == episode.mediaKey
+                let isStarred = extracts.isStarred(episode.id)
+                let meta = Self.rowMetaParts(
+                    episode,
+                    badge: badgesByMediaKey[episode.mediaKey],
+                    library: library
+                )
+                let isLastInGroup = itemIndex == group.items.count - 1
+                let hasFollowingGroup = groupIndex < groups.count - 1
+
+                LibraryEpisodeRow(
+                    episode: episode,
+                    show: hideShow ? nil : parts.show,
+                    title: parts.title,
+                    meta: meta,
+                    isPlaying: isPlaying,
+                    isStarred: isStarred,
+                    onPlay: { onPlay(episode) },
+                    onToggleStar: { extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds) }
+                )
+                .equatable()
+                .padding(.top, (group.header == nil && groupIndex > 0 && itemIndex == 0) ? 10 : 0)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(WarmPaperColor.bgPaper)
+                .listRowSeparatorTint(WarmPaperColor.lineHairline)
+                .listRowSeparator(
+                    (isLastInGroup && hasFollowingGroup) ? .hidden : .visible,
+                    edges: .bottom
+                )
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    if episode.pendingTranscript == nil {
+                        Button {
+                            extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
+                        } label: {
+                            Label(
+                                isStarred ? "取消星标" : "星标",
+                                systemImage: isStarred ? "star.slash" : "star.fill"
+                            )
+                        }
+                        .tint(.orange)
                     }
-                    .tint(.orange)
                 }
             }
         }
     }
 
+    private static func precomputedBadges(
+        groups: [LibraryShelf.SourceGroup<Episode>],
+        extracts: ExtractStore
+    ) -> [String: String] {
+        var density = 0
+        var map: [String: String] = [:]
+        for episode in groups.flatMap(\.items) {
+            if episode.pendingTranscript == nil,
+               let badge = extracts.badge(for: episode.mediaKey, densityUsed: &density) {
+                map[episode.mediaKey] = badge
+            }
+        }
+        return map
+    }
+
     private static func rowMetaParts(_ episode: Episode, badge: String?, library: LibraryStore) -> LibraryRowMeta {
+
         if let unavailable = episode.unavailableReason {
             return LibraryRowMeta(primaryEmphasized: nil, segments: [unavailable.label(isTextReading: episode.isTextReading)])
         }
