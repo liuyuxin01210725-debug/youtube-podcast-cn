@@ -100,7 +100,7 @@ enum LibraryShelf {
         var actionLabel: String? {
             switch action {
             case .showArchive: return "去看看已听"
-            case .showUnfinished: return "去看看未听完"
+            case .showUnfinished: return "返回未听完"
             case nil: return nil
             }
         }
@@ -224,8 +224,8 @@ enum LibraryShelf {
             )
         case .finished:
             return EmptyState(
-                message: "还没有已听完的节目",
-                detail: "听完的节目会自动收进这里",
+                message: "还没有听完的内容",
+                detail: "听完后，会自动收在这里",
                 action: .showUnfinished
             )
         case .starred:
@@ -258,7 +258,7 @@ enum LibraryShelf {
             parts.append(show)
         }
         let remaining = remainingLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if remaining.hasPrefix("剩余") {
+        if remaining.hasPrefix("剩余") || remaining.hasPrefix("还剩") {
             parts.append(remaining)
         } else if !durationLabel.isEmpty && durationLabel != "时长未知" {
             parts.append(durationLabel)
@@ -327,6 +327,88 @@ enum LibraryShelf {
     }
 
 
+    /// 仅在可能同时包含未听完与已听完内容的混合列表中，为已听完条目补「已听完」；
+    /// 默认未听完、在听、未听及已听页不重复展示。
+    static func showsFinishedLabel(chip: Chip, query: String, finished: Bool) -> Bool {
+        guard finished else { return false }
+        switch chip {
+        case .finished, .inProgress, .unplayed:
+            return false
+        case .all:
+            return !trimmed(query).isEmpty
+        case .starred, .lens, .show:
+            return true
+        }
+    }
+
+    struct RowMetaDisplay: Equatable {
+        let primaryEmphasized: String?
+        let segments: [String]
+    }
+
+    /// 资料库行辅助信息（优先级：不可用 ＞ 下载中 ＞ 实时播放 ＞ 已听完 / 剩余时间或时长 ＞ 要点 ＞ 待转写）。
+    /// 仅真正正在播放时使用强调色「播放中」；听过但暂停只显示辅助墨色的剩余时间。
+    static func rowMetaDisplay(
+        unavailableLabel: String?,
+        downloading: Bool,
+        isPlaying: Bool,
+        isInProgress: Bool,
+        isFinished: Bool,
+        chip: Chip,
+        query: String,
+        remainingLabel: String?,
+        durationLabel: String?,
+        badge: String?,
+        pendingStatusLabel: String?
+    ) -> RowMetaDisplay {
+        if let unavailableLabel, !unavailableLabel.isEmpty {
+            return RowMetaDisplay(primaryEmphasized: nil, segments: [unavailableLabel])
+        }
+        if downloading {
+            return RowMetaDisplay(primaryEmphasized: nil, segments: ["正在从 iCloud 下载"])
+        }
+
+        var emphasized: String?
+        var segments: [String] = []
+
+        let cleanedRemaining = remainingLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validRemaining = (cleanedRemaining?.isEmpty == false) ? cleanedRemaining : nil
+        let cleanedDuration = durationLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validDuration = (cleanedDuration?.isEmpty == false && cleanedDuration != "时长未知") ? cleanedDuration : nil
+
+        if isPlaying {
+            if let validRemaining {
+                emphasized = "播放中 · \(validRemaining)"
+            } else {
+                emphasized = "播放中"
+            }
+        } else {
+            if showsFinishedLabel(chip: chip, query: query, finished: isFinished) {
+                segments.append("已听完")
+            }
+            if isInProgress, let validRemaining {
+                segments.append(validRemaining)
+            } else if let validDuration {
+                segments.append(validDuration)
+            }
+        }
+
+        if let badge, !badge.isEmpty {
+            let formattedBadge = badge.replacingOccurrences(of: "要点", with: " 要点")
+                .replacingOccurrences(of: "  ", with: " ")
+            segments.append(formattedBadge)
+        }
+
+        if let pendingStatusLabel, !pendingStatusLabel.isEmpty {
+            segments.append(pendingStatusLabel)
+        }
+
+        var allSegments: [String] = []
+        if let emphasized { allSegments.append(emphasized) }
+        allSegments.append(contentsOf: segments)
+        return RowMetaDisplay(primaryEmphasized: emphasized, segments: allSegments)
+    }
+
     // MARK: - 同列表按来源分区（显示层；不增存储字段）
 
     enum SourceBucket: String, Equatable, Hashable {
@@ -377,9 +459,34 @@ enum LibraryShelf {
         }
     }
 
-    static func sourceGroups(for episodes: [Episode]) -> [SourceGroup<Episode>] {
+    /// 从完整资料库确定稳定的基础来源顺序（仅统计有标题来源，按首次出现去重）。
+    static func baseSourceOrder<Item>(
+        for items: [Item],
+        title: (Item) -> String,
+        explicitShow: (Item) -> String?
+    ) -> [SourceBucket] {
+        var order: [SourceBucket] = []
+        var seen: Set<SourceBucket> = []
+        for item in items {
+            let bucket = sourceBucket(title: title(item), explicitShow: explicitShow(item))
+            if bucket.isTitled, seen.insert(bucket).inserted {
+                order.append(bucket)
+            }
+        }
+        return order
+    }
+
+    static func baseSourceOrder(for episodes: [Episode]) -> [SourceBucket] {
+        baseSourceOrder(for: episodes, title: \.title, explicitShow: \.show)
+    }
+
+    static func sourceGroups(
+        for episodes: [Episode],
+        baseOrder: [SourceBucket] = []
+    ) -> [SourceGroup<Episode>] {
         groupBySource(
             episodes,
+            baseOrder: baseOrder,
             id: \.id,
             title: \.title,
             explicitShow: \.show
@@ -387,9 +494,13 @@ enum LibraryShelf {
     }
 
     /// 可见列表里有标题桶 < 2 → 整表不分区（含仅一种已知来源 + 未知条）。
-    /// ≥ 2 时按首次出现建槽；未知条进无标题组，保持相对原位置，永不假标题。
+    /// ≥ 2 时：
+    /// - 若提供了完整资料库的 `baseOrder`，按 `baseOrder` 固定各来源分区先后位置，避免听完首条导致整段分区换位；
+    /// - 分区内保持原顺序，空分区不出现；未知条进无标题组，永不假标题。
+    /// - 未提供 `baseOrder` 时按可见列表首次出现建槽（兼容旧调用）。
     static func groupBySource<Item>(
         _ items: [Item],
+        baseOrder: [SourceBucket] = [],
         id: (Item) -> String,
         title: (Item) -> String,
         explicitShow: (Item) -> String?
@@ -404,6 +515,53 @@ enum LibraryShelf {
             return [
                 SourceGroup(id: "flat", bucket: nil, header: nil, items: items)
             ]
+        }
+
+        if !baseOrder.isEmpty {
+            var orderedBuckets: [SourceBucket] = []
+            var seenBuckets: Set<SourceBucket> = []
+            for bucket in baseOrder where bucket.isTitled && titledKinds.contains(bucket) {
+                if seenBuckets.insert(bucket).inserted {
+                    orderedBuckets.append(bucket)
+                }
+            }
+            for (_, bucket) in classified where bucket.isTitled && seenBuckets.insert(bucket).inserted {
+                orderedBuckets.append(bucket)
+            }
+
+            var itemsByBucket: [SourceBucket: [Item]] = [:]
+            var unknownItems: [Item] = []
+            for (item, bucket) in classified {
+                if bucket.isTitled {
+                    itemsByBucket[bucket, default: []].append(item)
+                } else {
+                    unknownItems.append(item)
+                }
+            }
+
+            var groups: [SourceGroup<Item>] = []
+            for bucket in orderedBuckets {
+                guard let bucketItems = itemsByBucket[bucket], !bucketItems.isEmpty else { continue }
+                groups.append(
+                    SourceGroup(
+                        id: "bucket.\(bucket.rawValue)",
+                        bucket: bucket,
+                        header: bucket.sectionHeader,
+                        items: bucketItems
+                    )
+                )
+            }
+            if let firstUnknown = unknownItems.first {
+                groups.append(
+                    SourceGroup(
+                        id: "unknown.\(id(firstUnknown))",
+                        bucket: .unknown,
+                        header: nil,
+                        items: unknownItems
+                    )
+                )
+            }
+            return groups
         }
 
         var groups: [SourceGroup<Item>] = []
@@ -456,30 +614,45 @@ enum LibraryShelf {
         return groups
     }
 
-    /// 分区标题已写出来源名时，行内同名 show（含星图别名）隐藏，避免写两遍。
+    /// 分区标题已写出来源名，或当前明确筛到该具体节目（`.show`）时，隐藏行内重复节目名。
     static func shouldHideRowShow(
         cleanedShow: String?,
         sectionHeader: String?,
-        sectionBucket: SourceBucket?
+        sectionBucket: SourceBucket?,
+        selectedFilter: Chip = .all
     ) -> Bool {
-        guard let sectionHeader, !sectionHeader.isEmpty else { return false }
         let show = cleanedShow?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !show.isEmpty else { return false }
+        if case .show(let selectedShow) = selectedFilter {
+            let trimmedSelected = selectedShow.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedSelected.isEmpty && show == trimmedSelected {
+                return true
+            }
+        }
+        guard let sectionHeader, !sectionHeader.isEmpty else { return false }
         if show == sectionHeader { return true }
         if sectionBucket == .xingtu, show == "星图" { return true }
         return false
     }
 
-    /// 列表行处于同名来源分区内时，隐藏占位封面上的重复来源小字；未分区或不同名（如播客节目名）保留。
+    /// 列表行处于同名来源分区内，或明确筛到同名节目（`.show`）时，隐藏占位封面上的重复小字。
     static func shouldHideArtworkSubLabel(
         title: String,
+        explicitShow: String? = nil,
         sectionHeader: String?,
-        sectionBucket: SourceBucket?
+        sectionBucket: SourceBucket?,
+        selectedFilter: Chip = .all
     ) -> Bool {
-        guard let sectionHeader, !sectionHeader.isEmpty else { return false }
-        let subLabel = ArtworkImage.placeholderLabels(from: title).subLabel
+        let subLabel = ArtworkImage.placeholderLabels(from: title, explicitShow: explicitShow).subLabel
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !subLabel.isEmpty else { return false }
+        if case .show(let selectedShow) = selectedFilter {
+            let trimmedSelected = selectedShow.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedSelected.isEmpty && subLabel == trimmedSelected {
+                return true
+            }
+        }
+        guard let sectionHeader, !sectionHeader.isEmpty else { return false }
         if subLabel == sectionHeader { return true }
         if sectionBucket == .xingtu, subLabel == "星图" { return true }
         return false

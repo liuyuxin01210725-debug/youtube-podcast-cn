@@ -23,7 +23,7 @@ struct ContinueListeningSection: View {
                 duration: row.episode.durationSec
             ) ?? ContinueListening.remainingLabel(seconds: row.item.seconds, duration: row.episode.durationSec)
 
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 11) {
                 HStack(spacing: 6) {
                     Image(systemName: "waveform")
                         .font(.system(size: 11, weight: .semibold))
@@ -35,7 +35,7 @@ struct ContinueListeningSection: View {
                 }
 
                 NavigationLink(value: row.episode) {
-                    HStack(alignment: .top, spacing: 14) {
+                    HStack(alignment: .center, spacing: 14) {
                         Text(parts.title)
                             .font(WarmPaperFont.continueTitle())
                             .foregroundStyle(WarmPaperColor.inkPrimary)
@@ -44,7 +44,7 @@ struct ContinueListeningSection: View {
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                        WarmPaperArtwork(episode: row.episode, size: 68, cornerRadius: 12)
+                        WarmPaperArtwork(episode: row.episode, size: 60, cornerRadius: 11)
                     }
                     .contentShape(Rectangle())
                 }
@@ -88,7 +88,8 @@ struct ContinueListeningSection: View {
                     }
                 }
             }
-            .padding(18)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 15)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(WarmPaperColor.bgSurface)

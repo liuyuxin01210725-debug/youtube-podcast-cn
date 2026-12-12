@@ -108,6 +108,7 @@ struct WarmPaperArtwork: View {
             } else if isPlaceholderSource || failedKey == currentKey {
                 WarmPaperPlaceholderArtwork(
                     title: episode.title,
+                    explicitShow: episode.show,
                     size: size,
                     hidesSubLabel: hidesPlaceholderSubLabel
                 )
@@ -144,11 +145,12 @@ struct WarmPaperArtwork: View {
 
 private struct WarmPaperPlaceholderArtwork: View {
     let title: String
+    var explicitShow: String? = nil
     let size: CGFloat
     var hidesSubLabel: Bool = false
 
     var body: some View {
-        let labels = ArtworkImage.placeholderLabels(from: title)
+        let labels = ArtworkImage.placeholderLabels(from: title, explicitShow: explicitShow)
         let inset = size * (28.0 / 600.0)
         let innerRadius = max(2, size * (24.0 / 600.0))
         let initialSize = max(12, size * (176.0 / 600.0))
@@ -213,16 +215,16 @@ enum EpisodeDisplayFormatter {
     static func formattedRemaining(seconds: Double, duration: Double?) -> String? {
         guard let duration, duration.isFinite, duration > 1 else { return nil }
         let rem = max(0, duration - seconds)
-        // Under 90 seconds, a clock (剩余 0:55) is more honest than rounding to "还剩 1 分钟".
+        // Under 90 seconds, a clock (还剩 0:55) is more honest than rounding to "还剩 1 分钟".
         if rem < 90 {
             let whole = max(0, Int(rem.rounded()))
-            return String(format: "剩余 %d:%02d", whole / 60, whole % 60)
+            return String(format: "还剩 %d:%02d", whole / 60, whole % 60)
         }
         let totalMinutes = max(1, Int((rem / 60).rounded()))
         let hours = totalMinutes / 60
         let minutes = totalMinutes % 60
         if hours > 0 {
-            return minutes > 0 ? "剩 \(hours) 小时 \(minutes) 分" : "剩 \(hours) 小时"
+            return minutes > 0 ? "还剩 \(hours) 小时 \(minutes) 分" : "还剩 \(hours) 小时"
         }
         return "还剩 \(totalMinutes) 分钟"
     }

@@ -136,7 +136,16 @@ final class ExtractStore: ObservableObject {
                 reason: "no_transcript",
                 summary: "无译稿，无法深抽。请先完成听译。"
             )
-            banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine ?? ExtractStarBanner.starredButDeepUnavailable)
+            if hasShowablePoints(for: episode) {
+                if banner?.episodeID == episode.id {
+                    banner = nil
+                }
+            } else {
+                banner = ExtractStarBanner(
+                    episodeID: episode.id,
+                    text: ExtractStarBanner.starredButPointsUnavailable
+                )
+            }
             publishIfNoShowable(episode, failed)
             return
         }
@@ -254,6 +263,12 @@ final class ExtractStore: ObservableObject {
         runDeep(episode: episode, schema: schema, token: token)
     }
 
+    /// 已有可展示要点（就绪包或 LKG）时，星标后无需误报「暂时无法生成要点」。
+    private func hasShowablePoints(for episode: Episode) -> Bool {
+        guard let existing = packet(for: episode.mediaKey) else { return false }
+        return ExtractDisplay.isShowable(existing)
+    }
+
     /// 没有可展示要点时才把排队/失败壳放上界面并落盘。已有要点则继续展示，不改 `extract.json`。
     private func publishIfNoShowable(_ episode: Episode, _ shell: ExtractionPacket) {
         let id = episode.mediaKey
@@ -345,7 +360,16 @@ final class ExtractStore: ObservableObject {
                     reason: reason,
                     summary: error.localizedDescription
                 )
-                banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine ?? ExtractStarBanner.starredButDeepUnavailable)
+                if hasShowablePoints(for: episode) {
+                    if banner?.episodeID == episode.id {
+                        banner = nil
+                    }
+                } else {
+                    banner = ExtractStarBanner(
+                        episodeID: episode.id,
+                        text: failed.summaryLine ?? ExtractStarBanner.starredButPointsUnavailable
+                    )
+                }
                 publishIfNoShowable(episode, failed)
             }
         }
@@ -637,20 +661,21 @@ struct ExtractStarBanner: Equatable {
         self.episodeID == episodeID ? displayText : nil
     }
 
-    /// 第一百零一关：只换屏幕上显示的字。extract 文件里的 summaryLine 不改。
-    /// 旧显示句指向手机上做不到的事或带内部术语：
-    /// - 「无译稿，无法深抽。请先完成听译。」（App 内没有听译入口）
-    /// - 「未配置抽取密钥，无法深抽。已有要点会保留。」（密钥来自环境变量，手机无设置入口）
-    /// - 「真模型抽取尚未接线」（LiveExtractor 总是抛 notWired）
-    /// 星标本身已成功（starred 在失败之前已写入），所以先说已星标。
-    static let starredButDeepUnavailable = "已星标。这集暂时不能深抽。"
+    /// 消费者界面文案：不暴露「深抽」等内部术语；星标已写入成功，
+    /// 确实没有可用要点时才说明「已星标，暂时无法生成要点」。
+    static let starredSuccess = "已星标"
+    static let starredButPointsUnavailable = "已星标，暂时无法生成要点"
 
     var displayText: String {
         let misleading = [
             "无译稿，无法深抽。请先完成听译。",
             ExtractDisplay.missingLiveKeySummary,
             "真模型抽取尚未接线",
+            "已星标。这集暂时不能深抽。",
         ]
-        return misleading.contains(text) ? Self.starredButDeepUnavailable : text
+        if misleading.contains(text) || text.contains("深抽") {
+            return Self.starredButPointsUnavailable
+        }
+        return text
     }
 }

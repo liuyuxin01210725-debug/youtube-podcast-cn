@@ -96,14 +96,24 @@ enum ArtworkImage {
         thumbnailCache.setObject(image, forKey: key.cacheKey, cost: max(1, cost))
     }
 
-    static func placeholderLabels(from title: String) -> (initial: String, subLabel: String) {
-        let parts = EpisodeDisplayFormatter.clean(title: title, explicitShow: nil)
-        let useCleanTitleForInitial = EpisodeDisplayFormatter.isTextReading(title: title, explicitShow: nil)
+    static func placeholderLabels(from title: String, explicitShow: String? = nil) -> (initial: String, subLabel: String) {
+        let parts = EpisodeDisplayFormatter.clean(title: title, explicitShow: explicitShow)
+        let useCleanTitleForInitial = EpisodeDisplayFormatter.isTextReading(title: title, explicitShow: explicitShow)
         let labelSource = (useCleanTitleForInitial ? parts.title : (parts.show ?? parts.title))
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let initial = labelSource.first.map { String($0).uppercased() } ?? "声"
+        let initial = firstDisplayInitial(in: labelSource) ?? "声"
         let subLabel = parts.show ?? "声间"
         return (initial, subLabel)
+    }
+
+    private static func firstDisplayInitial(in text: String) -> String? {
+        guard !text.isEmpty else { return nil }
+        if let meaningful = text.first(where: { ch in
+            ch.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
+        }) {
+            return String(meaningful).uppercased()
+        }
+        return text.first.map { String($0).uppercased() }
     }
 
     static func nowPlayingItem(for episode: Episode) -> MPMediaItemArtwork {
@@ -125,7 +135,7 @@ enum ArtworkImage {
         if let url = episode.artworkURL, episode.artworkKind != "placeholder" {
             try? FileManager.default.startDownloadingUbiquitousItem(at: url)
         }
-        return generated(from: episode.title)
+        return generated(from: episode.title, explicitShow: episode.show)
     }
 
     /// Do not reuse LocalAudio.isPlayable — that rejects iCloud placeholders and is meant for mp3.
@@ -161,13 +171,13 @@ enum ArtworkImage {
         }
     }
 
-    static func generated(from title: String) -> UIImage {
+    static func generated(from title: String, explicitShow: String? = nil) -> UIImage {
         let size = CGSize(width: 600, height: 600)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
-        let labels = placeholderLabels(from: title)
+        let labels = placeholderLabels(from: title, explicitShow: explicitShow)
         let initial = labels.initial
         let subLabel = labels.subLabel
         return renderer.image { _ in

@@ -24,9 +24,17 @@ struct LibraryView: View {
     @State private var pendingPlayTask: Task<Void, Never>?
     @State private var showDelayedLoading = false
     @State private var continueCardVisible = true
+    @State private var starNotice: StarNotice?
+    @State private var starNoticeTask: Task<Void, Never>?
     #if DEBUG
     @State private var handledSyntheticEpisodeLaunch = false
     #endif
+
+    private struct StarNotice: Equatable {
+        let id = UUID()
+        let episodeID: String
+        let text: String
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -43,18 +51,25 @@ struct LibraryView: View {
                     contentBody
                 }
 
-                if shouldShowFloatingMiniBar, let episode = miniEpisode {
-                    MiniPlayerBar(
-                        episode: episode,
-                        isPlaying: player.isCurrent(episode) && player.isPlaying,
-                        transportUsable: miniTransportUsable,
-                        transportBlockedReason: player.errorText,
-                        onToggle: { toggleMini(episode) }
-                    )
-                    .padding(.horizontal, WarmPaperLayout.pageMargin)
-                    .padding(.bottom, 10)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                VStack(spacing: 8) {
+                    if let feedback = activeStarFeedbackText {
+                        starFeedbackToast(feedback)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    if shouldShowFloatingMiniBar, let episode = miniEpisode {
+                        MiniPlayerBar(
+                            episode: episode,
+                            isPlaying: player.isCurrent(episode) && player.isPlaying,
+                            transportUsable: miniTransportUsable,
+                            transportBlockedReason: player.errorText,
+                            onToggle: { toggleMini(episode) }
+                        )
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
+                .padding(.horizontal, WarmPaperLayout.pageMargin)
+                .padding(.bottom, 10)
             }
             .toolbar(.hidden, for: .navigationBar)
             .onAppear {
@@ -103,8 +118,23 @@ struct LibraryView: View {
             .onChange(of: library.episodes.map(\.id)) { _, _ in
                 sanitizeFilter()
             }
+            .onChange(of: filter) { _, _ in
+                dismissAllStarFeedback()
+            }
+            .onChange(of: searchText) { _, _ in
+                dismissAllStarFeedback()
+            }
+            .onChange(of: extracts.banner) { _, newBanner in
+                if let newBanner {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        starNotice = nil
+                    }
+                    scheduleStarFeedbackClear(after: 3.6, expectedBanner: newBanner)
+                }
+            }
             .task(id: library.episodes.map(\.mediaKey)) {
-                let warmOrder = LibraryShelf.sourceGroups(for: visibleEpisodes).flatMap(\.items)
+                let baseOrder = LibraryShelf.baseSourceOrder(for: library.episodes)
+                let warmOrder = LibraryShelf.sourceGroups(for: visibleEpisodes, baseOrder: baseOrder).flatMap(\.items)
                 ArtworkImage.prewarmThumbnails(
                     for: Array(warmOrder.prefix(10)),
                     pointSize: 56,
@@ -366,18 +396,6 @@ struct LibraryView: View {
                     .accessibilityIdentifier("library.catalog.snapshotFallback")
             }
 
-            // 第一百关：资料库行滑动 / 长按「星标」同样调用 extracts.toggleStar；失败提示旧只在播放页显示。
-            // 这里显示同一句（带所属集标题，避免误以为是别的集）。
-            if let starBanner = extracts.banner {
-                Text(starBannerText(starBanner))
-                    .font(.system(size: 13))
-                    .foregroundStyle(WarmPaperColor.inkSecondary)
-                    .padding(.horizontal, WarmPaperLayout.pageMargin)
-                    .padding(.top, 14)
-                    .modifier(WarmPaperListRow())
-                    .accessibilityIdentifier("library.extract.banner")
-            }
-
             if !library.inbox.isEmpty && filter == LibraryShelf.defaultChip && searchText.isEmpty {
                 inboxSection
                     .padding(.top, 22)
@@ -388,7 +406,8 @@ struct LibraryView: View {
                 emptyFilterView
                     .modifier(WarmPaperListRow())
             } else {
-                let groups = LibraryShelf.sourceGroups(for: episodes)
+                let baseOrder = LibraryShelf.baseSourceOrder(for: library.episodes)
+                let groups = LibraryShelf.sourceGroups(for: episodes, baseOrder: baseOrder)
                 let hasSourceHeaders = groups.contains { $0.header != nil }
                 Text(LibraryShelf.sectionTitle(chip: filter, query: searchText, count: episodes.count))
                     .font(WarmPaperFont.sectionHeader())
@@ -400,10 +419,13 @@ struct LibraryView: View {
 
                 LibraryEpisodeList(
                     groups: groups,
+                    filter: filter,
+                    searchText: searchText,
                     activePlayingMediaKey: player.isPlaying ? player.currentEpisode?.mediaKey : nil,
                     library: library,
                     extracts: extracts,
-                    onPlay: playFromLibrary
+                    onPlay: playFromLibrary,
+                    onToggleStar: toggleStarFromLibrary
                 )
             }
 
@@ -461,6 +483,8 @@ struct LibraryView: View {
                             Text(chip.label)
                                 .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             Rectangle()
                                 .fill(isSelected ? WarmPaperColor.inkPrimary : Color.clear)
                                 .frame(width: 20, height: 2)
@@ -468,6 +492,7 @@ struct LibraryView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .layoutPriority(1)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
 
@@ -501,8 +526,10 @@ struct LibraryView: View {
                             Text(isMoreSelected ? filter.label : LibraryShelf.filterLabel)
                                 .font(.system(size: 15, weight: isMoreSelected ? .semibold : .regular))
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                             Text("▾")
                                 .font(.system(size: 11, weight: isMoreSelected ? .semibold : .regular))
+                                .fixedSize()
                         }
                         .foregroundStyle(isMoreSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
                         Rectangle()
@@ -586,7 +613,7 @@ struct LibraryView: View {
             if let detail = state.detail {
                 Text(detail)
                     .font(.system(size: 13))
-                    .foregroundStyle(WarmPaperColor.inkTertiary)
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
                     .multilineTextAlignment(.center)
             }
 
@@ -727,13 +754,93 @@ struct LibraryView: View {
         }
     }
 
-    /// 第一百关：资料库提示带所属集标题：「标题」：原句。找不到该集时只显示原句。
-    private func starBannerText(_ banner: ExtractStarBanner) -> String {
-        guard let episode = library.episodes.first(where: { $0.id == banner.episodeID }) else {
-            return banner.displayText
+    private var activeStarFeedbackText: String? {
+        extracts.banner?.displayText ?? starNotice?.text
+    }
+
+    private func starFeedbackToast(_ text: String) -> some View {
+        Button {
+            dismissAllStarFeedback()
+        } label: {
+            Text(text)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(WarmPaperColor.inkPrimary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(WarmPaperColor.bgSurface)
+                        .shadow(color: WarmPaperColor.cardShadow, radius: 8, x: 0, y: 2)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(WarmPaperColor.cardBorder, lineWidth: 1)
+                )
         }
-        let title = EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show).title
-        return "「\(title)」：\(banner.displayText)"
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("library.extract.banner")
+    }
+
+    private func toggleStarFromLibrary(_ episode: Episode) {
+        let wasStarred = extracts.isStarred(episode.id)
+        extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
+        if wasStarred {
+            if starNotice?.episodeID == episode.id {
+                dismissStarNoticeOnly()
+            }
+            return
+        }
+        guard extracts.isStarred(episode.id) else { return }
+        if let banner = extracts.banner, banner.episodeID == episode.id {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                starNotice = nil
+            }
+            scheduleStarFeedbackClear(after: 3.6, expectedBanner: banner)
+        } else {
+            let notice = StarNotice(episodeID: episode.id, text: ExtractStarBanner.starredSuccess)
+            withAnimation(.easeInOut(duration: 0.18)) {
+                starNotice = notice
+            }
+            scheduleStarFeedbackClear(after: 2.2, expectedNoticeID: notice.id)
+        }
+    }
+
+    private func scheduleStarFeedbackClear(
+        after seconds: Double,
+        expectedNoticeID: UUID? = nil,
+        expectedBanner: ExtractStarBanner? = nil
+    ) {
+        starNoticeTask?.cancel()
+        starNoticeTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                if let expectedNoticeID, starNotice?.id == expectedNoticeID {
+                    starNotice = nil
+                }
+                if let expectedBanner, extracts.banner == expectedBanner {
+                    extracts.banner = nil
+                }
+            }
+        }
+    }
+
+    private func dismissStarNoticeOnly() {
+        starNoticeTask?.cancel()
+        starNoticeTask = nil
+        withAnimation(.easeOut(duration: 0.16)) {
+            starNotice = nil
+        }
+    }
+
+    private func dismissAllStarFeedback() {
+        starNoticeTask?.cancel()
+        starNoticeTask = nil
+        withAnimation(.easeOut(duration: 0.16)) {
+            starNotice = nil
+            extracts.banner = nil
+        }
     }
 
     private var miniTransportUsable: Bool {
@@ -835,17 +942,17 @@ private struct WarmPaperListRow: ViewModifier {
     }
 }
 
-private struct LibraryRowMeta: Equatable {
-    let primaryEmphasized: String?
-    let segments: [String]
-}
+private typealias LibraryRowMeta = LibraryShelf.RowMetaDisplay
 
 private struct LibraryEpisodeList: View {
     let groups: [LibraryShelf.SourceGroup<Episode>]
+    let filter: LibraryShelf.Chip
+    let searchText: String
     let activePlayingMediaKey: String?
     let library: LibraryStore
     let extracts: ExtractStore
     let onPlay: (Episode) -> Void
+    let onToggleStar: (Episode) -> Void
 
     var body: some View {
         // 预计算 badge，避免嵌套 ForEach 捕获可变 density。
@@ -870,47 +977,41 @@ private struct LibraryEpisodeList: View {
                 let hideShow = LibraryShelf.shouldHideRowShow(
                     cleanedShow: parts.show,
                     sectionHeader: group.header,
-                    sectionBucket: group.bucket
-                )
-                let hideArtworkSubLabel = LibraryShelf.shouldHideArtworkSubLabel(
-                    title: episode.title,
-                    sectionHeader: group.header,
-                    sectionBucket: group.bucket
+                    sectionBucket: group.bucket,
+                    selectedFilter: filter
                 )
                 let isPlaying = activePlayingMediaKey == episode.mediaKey
                 let isStarred = extracts.isStarred(episode.id)
                 let meta = Self.rowMetaParts(
                     episode,
                     badge: badgesByMediaKey[episode.mediaKey],
+                    isPlaying: isPlaying,
+                    filter: filter,
+                    searchText: searchText,
                     library: library
                 )
                 let isLastInGroup = itemIndex == group.items.count - 1
-                let hasFollowingGroup = groupIndex < groups.count - 1
 
                 LibraryEpisodeRow(
                     episode: episode,
                     show: hideShow ? nil : parts.show,
-                    hideArtworkSubLabel: hideArtworkSubLabel,
                     title: parts.title,
                     meta: meta,
                     isPlaying: isPlaying,
                     isStarred: isStarred,
+                    showsDivider: !isLastInGroup,
                     onPlay: { onPlay(episode) },
-                    onToggleStar: { extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds) }
+                    onToggleStar: { onToggleStar(episode) }
                 )
                 .equatable()
                 .padding(.top, (group.header == nil && groupIndex > 0 && itemIndex == 0) ? 10 : 0)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(WarmPaperColor.bgPaper)
-                .listRowSeparatorTint(WarmPaperColor.lineHairline)
-                .listRowSeparator(
-                    (isLastInGroup && hasFollowingGroup) ? .hidden : .visible,
-                    edges: .bottom
-                )
+                .listRowSeparator(.hidden)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                     if episode.pendingTranscript == nil {
                         Button {
-                            extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
+                            onToggleStar(episode)
                         } label: {
                             Label(
                                 isStarred ? "取消星标" : "星标",
@@ -939,58 +1040,60 @@ private struct LibraryEpisodeList: View {
         return map
     }
 
-    private static func rowMetaParts(_ episode: Episode, badge: String?, library: LibraryStore) -> LibraryRowMeta {
-
-        if let unavailable = episode.unavailableReason {
-            return LibraryRowMeta(primaryEmphasized: nil, segments: [unavailable.label(isTextReading: episode.isTextReading)])
-        }
-        if episode.downloading {
-            return LibraryRowMeta(primaryEmphasized: nil, segments: ["正在从 iCloud 下载"])
-        }
-
-        var emphasized: String?
-        var segments: [String] = []
-
-        if library.isInProgress(episode.id), let duration = episode.durationSec, duration > 1 {
-            let rem = EpisodeDisplayFormatter.formattedRemaining(
+    private static func rowMetaParts(
+        _ episode: Episode,
+        badge: String?,
+        isPlaying: Bool,
+        filter: LibraryShelf.Chip,
+        searchText: String,
+        library: LibraryStore
+    ) -> LibraryRowMeta {
+        let isInProgress = library.isInProgress(episode.id)
+        let isFinished = library.isFinished(episode.id)
+        let remainingLabel: String?
+        if let duration = episode.durationSec, duration > 1, isPlaying || isInProgress {
+            remainingLabel = EpisodeDisplayFormatter.formattedRemaining(
                 seconds: library.resumeSeconds(for: episode),
                 duration: duration
-            ) ?? ContinueListening.remainingLabel(seconds: library.resumeSeconds(for: episode), duration: duration)
-            emphasized = "在听 · \(rem)"
-        } else if let dur = EpisodeDisplayFormatter.formattedDuration(episode.durationSec) {
-            segments.append(dur)
-        } else if !episode.durationLabel.isEmpty && episode.durationLabel != "时长未知" {
-            segments.append(episode.durationLabel)
+            )
+        } else {
+            remainingLabel = nil
         }
 
-        if let badge, !badge.isEmpty {
-            let formattedBadge = badge.replacingOccurrences(of: "要点", with: " 要点")
-                .replacingOccurrences(of: "  ", with: " ")
-            segments.append(formattedBadge)
-        }
+        let durationLabel = EpisodeDisplayFormatter.formattedDuration(episode.durationSec)
+            ?? (episode.durationLabel != "时长未知" ? episode.durationLabel : nil)
 
-        if episode.pendingTranscript != nil {
-            let contentStatus = EpisodeContentStatus.resolve(episode: episode)
-            if let statusLabel = contentStatus.listBadgeLabel {
-                segments.append(statusLabel)
-            }
-        }
+        let pendingStatusLabel: String? = episode.pendingTranscript != nil
+            ? EpisodeContentStatus.resolve(episode: episode).listBadgeLabel
+            : nil
 
-        var allSegments: [String] = []
-        if let emphasized { allSegments.append(emphasized) }
-        allSegments.append(contentsOf: segments)
-        return LibraryRowMeta(primaryEmphasized: emphasized, segments: allSegments)
+        return LibraryShelf.rowMetaDisplay(
+            unavailableLabel: episode.unavailableReason?.label(isTextReading: episode.isTextReading),
+            downloading: episode.downloading,
+            isPlaying: isPlaying,
+            isInProgress: isInProgress,
+            isFinished: isFinished,
+            chip: filter,
+            query: searchText,
+            remainingLabel: remainingLabel,
+            durationLabel: durationLabel,
+            badge: badge,
+            pendingStatusLabel: pendingStatusLabel
+        )
     }
 }
 
 private struct LibraryEpisodeRow: View, Equatable {
+    private static let artworkSize: CGFloat = 56
+    private static let artworkTextSpacing: CGFloat = 14
+
     let episode: Episode
     let show: String?
-    let hideArtworkSubLabel: Bool
     let title: String
     let meta: LibraryRowMeta
     let isPlaying: Bool
     let isStarred: Bool
+    let showsDivider: Bool
     let onPlay: () -> Void
     let onToggleStar: () -> Void
 
@@ -1002,22 +1105,22 @@ private struct LibraryEpisodeRow: View, Equatable {
         lhs.episode.downloading == rhs.episode.downloading &&
         lhs.episode.unavailableReason == rhs.episode.unavailableReason &&
         lhs.show == rhs.show &&
-        lhs.hideArtworkSubLabel == rhs.hideArtworkSubLabel &&
         lhs.title == rhs.title &&
         lhs.meta == rhs.meta &&
         lhs.isPlaying == rhs.isPlaying &&
-        lhs.isStarred == rhs.isStarred
+        lhs.isStarred == rhs.isStarred &&
+        lhs.showsDivider == rhs.showsDivider
     }
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
             NavigationLink(value: episode) {
-                HStack(alignment: .top, spacing: 14) {
+                HStack(alignment: .top, spacing: Self.artworkTextSpacing) {
                     WarmPaperArtwork(
                         episode: episode,
-                        size: 56,
+                        size: Self.artworkSize,
                         cornerRadius: 10,
-                        hidesPlaceholderSubLabel: hideArtworkSubLabel
+                        hidesPlaceholderSubLabel: true
                     )
 
                     VStack(alignment: .leading, spacing: 4) {
@@ -1072,6 +1175,15 @@ private struct LibraryEpisodeRow: View, Equatable {
         }
         .padding(.horizontal, WarmPaperLayout.pageMargin)
         .padding(.vertical, 14)
+        .overlay(alignment: .bottom) {
+            if showsDivider {
+                Rectangle()
+                    .fill(WarmPaperColor.lineHairline)
+                    .frame(height: 0.5)
+                    .padding(.leading, WarmPaperLayout.pageMargin + Self.artworkSize + Self.artworkTextSpacing)
+                    .padding(.trailing, WarmPaperLayout.pageMargin)
+            }
+        }
         .contextMenu {
             if episode.pendingTranscript == nil {
                 Button {
@@ -1087,13 +1199,16 @@ private struct LibraryEpisodeRow: View, Equatable {
     }
 
     private var metaLineView: some View {
-        HStack(spacing: 4) {
+        Group {
             if let emphasized = meta.primaryEmphasized {
-                Text(emphasized)
-                    .foregroundStyle(WarmPaperColor.accentPrimary)
                 let tail = Array(meta.segments.dropFirst())
-                if !tail.isEmpty {
-                    Text("· \(tail.joined(separator: " · "))")
+                if tail.isEmpty {
+                    Text(emphasized)
+                        .foregroundStyle(WarmPaperColor.accentPrimary)
+                } else {
+                    Text(emphasized)
+                        .foregroundStyle(WarmPaperColor.accentPrimary)
+                    + Text(" · \(tail.joined(separator: " · "))")
                         .foregroundStyle(WarmPaperColor.inkSecondary)
                 }
             } else {
@@ -1103,5 +1218,6 @@ private struct LibraryEpisodeRow: View, Equatable {
         }
         .font(WarmPaperFont.listMeta().monospacedDigit())
         .lineLimit(1)
+        .truncationMode(.tail)
     }
 }

@@ -23,10 +23,11 @@ final class WarmPaperDisplayTests: XCTestCase {
     func testEpisodeDisplayFormatterDurationAndRemaining() {
         XCTAssertEqual(EpisodeDisplayFormatter.formattedDuration(5460), "1 小时 31 分")
         XCTAssertEqual(EpisodeDisplayFormatter.formattedDuration(1800), "30 分钟")
-        XCTAssertEqual(EpisodeDisplayFormatter.formattedRemaining(seconds: 600, duration: 4500), "剩 1 小时 5 分")
+        XCTAssertEqual(EpisodeDisplayFormatter.formattedRemaining(seconds: 600, duration: 4500), "还剩 1 小时 5 分")
+        XCTAssertEqual(EpisodeDisplayFormatter.formattedRemaining(seconds: 0, duration: 4320), "还剩 1 小时 12 分")
         XCTAssertEqual(EpisodeDisplayFormatter.formattedRemaining(seconds: 600, duration: 2400), "还剩 30 分钟")
-        XCTAssertEqual(EpisodeDisplayFormatter.formattedRemaining(seconds: 4, duration: 60), "剩余 0:56")
-        XCTAssertEqual(EpisodeDisplayFormatter.formattedRemaining(seconds: 5, duration: 60), "剩余 0:55")
+        XCTAssertEqual(EpisodeDisplayFormatter.formattedRemaining(seconds: 4, duration: 60), "还剩 0:56")
+        XCTAssertEqual(EpisodeDisplayFormatter.formattedRemaining(seconds: 5, duration: 60), "还剩 0:55")
     }
 
     func testLibraryShelfWarmPaperEmptyStates() {
@@ -47,6 +48,12 @@ final class WarmPaperDisplayTests: XCTestCase {
         XCTAssertEqual(noSearch.message, "没有找到与「Claude」相关的节目")
         XCTAssertEqual(noSearch.detail, "可以换个节目名、嘉宾名或更短的词试试")
         XCTAssertNil(noSearch.action)
+
+        let emptyFinished = LibraryShelf.emptyState(chip: .finished, query: "", hasFinished: false)
+        XCTAssertEqual(emptyFinished.message, "还没有听完的内容")
+        XCTAssertEqual(emptyFinished.detail, "听完后，会自动收在这里")
+        XCTAssertEqual(emptyFinished.action, .showUnfinished)
+        XCTAssertEqual(emptyFinished.actionLabel, "返回未听完")
     }
 
     func testConventionPrefixParsingAndShowNameAlignment() {
@@ -802,6 +809,242 @@ final class WarmPaperDisplayTests: XCTestCase {
                 sectionBucket: nil
             )
         )
+    }
+
+    func testStableSourceOrderUsesFullLibraryAndDoesNotFlipAfterFinishingFirst() {
+        let fullLibrary = [
+            makeShelfEpisode(id: "x1", title: "星图·外在简单、内核丰富"),
+            makeShelfEpisode(id: "p1", title: "How I AI · 第一期", show: "How I AI"),
+            makeShelfEpisode(id: "x2", title: "星图·演变怎么读"),
+            makeShelfEpisode(id: "p2", title: "The Every Podcast · 第二期", show: "The Every Podcast"),
+        ]
+        let baseOrder = LibraryShelf.baseSourceOrder(for: fullLibrary)
+        XCTAssertEqual(baseOrder, [.xingtu, .podcast])
+
+        // 听完 x1 后，可见列表首条变成播客 p1，但「人生星图」仍保持在「播客」之前
+        let afterFinishFirst = [fullLibrary[1], fullLibrary[2], fullLibrary[3]]
+        let groups = LibraryShelf.sourceGroups(for: afterFinishFirst, baseOrder: baseOrder)
+        XCTAssertEqual(groups.map(\.header), ["人生星图", "播客"])
+        XCTAssertEqual(groups[0].items.map(\.id), ["x2"])
+        XCTAssertEqual(groups[1].items.map(\.id), ["p1", "p2"])
+
+        // 再听完 x2 后，人生星图为空，空分区消失、退回平铺
+        let podcastOnly = [fullLibrary[1], fullLibrary[3]]
+        let flat = LibraryShelf.sourceGroups(for: podcastOnly, baseOrder: baseOrder)
+        XCTAssertEqual(flat.count, 1)
+        XCTAssertNil(flat[0].header)
+        XCTAssertEqual(flat[0].items.map(\.id), ["p1", "p2"])
+    }
+
+    func testShowFilterHidesDuplicateShowWithoutExpandingToSingleSource() {
+        XCTAssertTrue(
+            LibraryShelf.shouldHideRowShow(
+                cleanedShow: "How I AI",
+                sectionHeader: nil,
+                sectionBucket: nil,
+                selectedFilter: .show("How I AI")
+            )
+        )
+        XCTAssertTrue(
+            LibraryShelf.shouldHideArtworkSubLabel(
+                title: "Jason Fried 谈 SaaS 会不会被冲掉",
+                explicitShow: "The Every Podcast",
+                sectionHeader: nil,
+                sectionBucket: nil,
+                selectedFilter: .show("The Every Podcast")
+            )
+        )
+        // 单来源平铺（未选 .show）不能隐藏播客节目名
+        XCTAssertFalse(
+            LibraryShelf.shouldHideRowShow(
+                cleanedShow: "How I AI",
+                sectionHeader: nil,
+                sectionBucket: nil,
+                selectedFilter: .all
+            )
+        )
+        XCTAssertFalse(
+            LibraryShelf.shouldHideRowShow(
+                cleanedShow: "How I AI",
+                sectionHeader: "播客",
+                sectionBucket: .podcast,
+                selectedFilter: .all
+            )
+        )
+    }
+
+    func testRowMetaPlaybackPausedAndMixedListFinishedSemantics() {
+        // 听过但暂停：不用红色「在听」，只用辅助墨色显示剩余时间
+        let paused = LibraryShelf.rowMetaDisplay(
+            unavailableLabel: nil,
+            downloading: false,
+            isPlaying: false,
+            isInProgress: true,
+            isFinished: false,
+            chip: .all,
+            query: "",
+            remainingLabel: "还剩 2 分钟",
+            durationLabel: "10 分钟",
+            badge: "7要点",
+            pendingStatusLabel: nil
+        )
+        XCTAssertNil(paused.primaryEmphasized)
+        XCTAssertEqual(paused.segments, ["还剩 2 分钟", "7 要点"])
+
+        // 真正正在播放：才用强调色「播放中」
+        let playing = LibraryShelf.rowMetaDisplay(
+            unavailableLabel: nil,
+            downloading: false,
+            isPlaying: true,
+            isInProgress: true,
+            isFinished: false,
+            chip: .all,
+            query: "",
+            remainingLabel: "还剩 2 分钟",
+            durationLabel: "10 分钟",
+            badge: "7要点",
+            pendingStatusLabel: nil
+        )
+        XCTAssertEqual(playing.primaryEmphasized, "播放中 · 还剩 2 分钟")
+        XCTAssertEqual(playing.segments, ["播放中 · 还剩 2 分钟", "7 要点"])
+
+        // 混合列表（搜索 / 星标 / 节目 / 主题）里已听完补「已听完」（非强调色）
+        for (chip, query) in [
+            (LibraryShelf.Chip.all, "Gemini"),
+            (LibraryShelf.Chip.starred, ""),
+            (LibraryShelf.Chip.show("How I AI"), ""),
+            (LibraryShelf.Chip.lens(id: "ai", label: "AI"), ""),
+        ] {
+            let finishedInMixed = LibraryShelf.rowMetaDisplay(
+                unavailableLabel: nil,
+                downloading: false,
+                isPlaying: false,
+                isInProgress: false,
+                isFinished: true,
+                chip: chip,
+                query: query,
+                remainingLabel: nil,
+                durationLabel: "37 分钟",
+                badge: "14要点",
+                pendingStatusLabel: nil
+            )
+            XCTAssertNil(finishedInMixed.primaryEmphasized)
+            XCTAssertEqual(finishedInMixed.segments, ["已听完", "37 分钟", "14 要点"])
+        }
+
+        // 默认未听完和已听页不重复「已听完」
+        XCTAssertFalse(LibraryShelf.showsFinishedLabel(chip: .all, query: "", finished: true))
+        XCTAssertFalse(LibraryShelf.showsFinishedLabel(chip: .finished, query: "", finished: true))
+        XCTAssertFalse(LibraryShelf.showsFinishedLabel(chip: .finished, query: "Gemini", finished: true))
+    }
+
+    func testPlaceholderArtworkLabelsUseExplicitPodcastShowAndXingtuTitle() {
+        let every = ArtworkImage.placeholderLabels(
+            from: "Jason Fried 谈 SaaS 会不会被冲掉",
+            explicitShow: "The Every Podcast"
+        )
+        XCTAssertEqual(every.initial, "T")
+        XCTAssertEqual(every.subLabel, "The Every Podcast")
+
+        let physical = ArtworkImage.placeholderLabels(
+            from: "Physical AI · 第017期 · 小鹏人形一月当展厅导览",
+            explicitShow: "Researcher's Guide to Physical AI"
+        )
+        XCTAssertEqual(physical.initial, "R")
+        XCTAssertEqual(physical.subLabel, "Researcher's Guide to Physical AI")
+
+        let xingtu = ArtworkImage.placeholderLabels(
+            from: "星图·外在简单、内核丰富",
+            explicitShow: "人生星图"
+        )
+        XCTAssertEqual(xingtu.initial, "外")
+        XCTAssertEqual(xingtu.subLabel, "人生星图")
+    }
+
+    @MainActor
+    func testStarBannerAvoidsInternalJargonAndKeepsExistingPointsQuiet() async throws {
+        let legacyMissingKey = ExtractStarBanner(
+            episodeID: "ep-1",
+            text: ExtractDisplay.missingLiveKeySummary
+        )
+        XCTAssertEqual(legacyMissingKey.displayText, "已星标，暂时无法生成要点")
+        XCTAssertFalse(legacyMissingKey.displayText.contains("深抽"))
+
+        let legacyNoTranscript = ExtractStarBanner(
+            episodeID: "ep-1",
+            text: "无译稿，无法深抽。请先完成听译。"
+        )
+        XCTAssertEqual(legacyNoTranscript.displayText, "已星标，暂时无法生成要点")
+
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("astra-star-banner-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let epWithPointsDir = tmp.appendingPathComponent("with-points", isDirectory: true)
+        try FileManager.default.createDirectory(at: epWithPointsDir, withIntermediateDirectories: true)
+        let audioWithPoints = epWithPointsDir.appendingPathComponent("audio.mp3")
+        try Data("mp3".utf8).write(to: audioWithPoints)
+
+        let readyPacket = ExtractionPacket(
+            packetId: "pkt-ready",
+            workId: "pod-with-points",
+            schemaId: .general,
+            mode: .deep,
+            status: .ready,
+            createdAt: "2026-12-12T00:00:00Z",
+            summaryLine: "已有要点",
+            claims: [ExtractClaim(id: "c1", text: "要点一", tStart: 1, tEnd: 5, status: .candidate)],
+            methods: [], entities: [], quotes: [], openQuestions: []
+        )
+        try JSONEncoder().encode(readyPacket).write(to: epWithPointsDir.appendingPathComponent("extract.json"))
+
+        let epWithPoints = Episode(
+            id: "pod-with-points",
+            title: "How I AI · 已有要点的播客",
+            show: "How I AI",
+            guests: [],
+            lensIds: [],
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSec: 1800,
+            audioURL: audioWithPoints,
+            downloading: false,
+            mediaRevision: String(repeating: "a", count: 64),
+            revisionFiles: ["extract.json"]
+        )
+
+        let store = ExtractStore(supportRoot: tmp)
+        store.unstar(episode: epWithPoints)
+        store.load(episode: epWithPoints)
+        store.star(episode: epWithPoints)
+        try? await Task.sleep(nanoseconds: 80_000_000)
+
+        // 已有可用要点时：星标成功、保留已有要点、不弹失败 banner
+        XCTAssertTrue(store.isStarred(epWithPoints.id))
+        XCTAssertEqual(store.packet(for: epWithPoints.mediaKey)?.packetId, "pkt-ready")
+        XCTAssertNil(store.banner)
+        store.unstar(episode: epWithPoints)
+
+        // 确实没有可用要点且无译稿时：星标成功，并给出不含「深抽」的消费者说明
+        let epWithoutPoints = Episode(
+            id: "pod-no-points",
+            title: "How I AI · 暂无要点和译稿",
+            show: "How I AI",
+            guests: [],
+            lensIds: [],
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            durationSec: 1800,
+            audioURL: tmp.appendingPathComponent("no-points.mp3"),
+            downloading: false,
+            mediaRevision: String(repeating: "b", count: 64),
+            revisionFiles: []
+        )
+        store.unstar(episode: epWithoutPoints)
+        store.star(episode: epWithoutPoints)
+        XCTAssertTrue(store.isStarred(epWithoutPoints.id))
+        XCTAssertEqual(store.banner?.displayText, "已星标，暂时无法生成要点")
+        store.unstar(episode: epWithoutPoints)
+        XCTAssertNil(store.banner)
     }
 
 }
