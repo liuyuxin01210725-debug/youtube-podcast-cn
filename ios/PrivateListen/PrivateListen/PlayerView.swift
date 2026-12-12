@@ -25,6 +25,7 @@ struct PlayerView: View {
     @State private var tapGuard = EpisodeSentenceTapGuard()
     @State private var pickRefusalMessage: String?
     @State private var picksDismissed = false
+    @State private var seekNotice: (id: UUID, text: String)?
     @State private var returnAnchor: EpisodeSeekReturnAnchor?
     @State private var returnAnchorOfferedAt: Date?
     @State private var returnAnchorExpiryTask: Task<Void, Never>?
@@ -147,7 +148,6 @@ struct PlayerView: View {
                     recordsOnOpen: !isPassiveOpen && episode.unavailableReason == nil,
                     picksDismissed: picksDismissed,
                     pickRefusalMessage: pickRefusalMessage,
-                    returnAnchor: returnAnchor,
                     searchQuery: $searchQuery,
                     isListScrolling: $isListScrolling,
                     followState: $followState,
@@ -165,8 +165,6 @@ struct PlayerView: View {
                     onJumpPick: jumpToPick,
                     onDismissPicks: dismissPicks,
                     onJumpSeconds: jumpToSeconds,
-                    onReturnBack: jumpReturnBack,
-                    onDismissReturnBack: { updateReturnAnchor(nil) },
                     onOpenNodeSheet: openNodeSentenceSheet,
                     onOpenLineSheet: openLineSentenceSheet,
                     onSelectSearchHit: handleSearchHit,
@@ -191,6 +189,20 @@ struct PlayerView: View {
                 .accessibilityHidden(selectedTab != .guide)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if seekNotice != nil || returnAnchor != nil {
+                    EpisodeSeekFeedbackBar(
+                        episode: episode, player: player, notice: seekNotice?.text, returnAnchor: returnAnchor,
+                        onReturnBack: jumpReturnBack, onDismissReturnBack: { updateReturnAnchor(nil) }
+                    )
+                }
+            }
+            .task(id: seekNotice?.id) {
+                guard seekNotice != nil else { return }
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
+                seekNotice = nil
+            }
         }
         .background(WarmPaperColor.bgPaper.ignoresSafeArea())
         .onChange(of: selectedTab) { _, newTab in
@@ -202,6 +214,7 @@ struct PlayerView: View {
         .onChange(of: episode.mediaKey) { _, newKey in
             picksDismissed = picksDismissStore.isDismissed(mediaKey: newKey)
             pickRefusalMessage = nil
+            seekNotice = nil
             updateReturnAnchor(nil)
             searchQuery = ""
             pendingSentenceQuote = nil
@@ -316,6 +329,7 @@ struct PlayerView: View {
         }
         .onDisappear {
             viewActive = false
+            seekNotice = nil
             openVerifyTask?.cancel()
             openVerifyTask = nil
             returnAnchorExpiryTask?.cancel()
@@ -425,26 +439,23 @@ struct PlayerView: View {
             )
         )
 
-        switch decision.action {
-        case .ignore:
-            return
-        case .seekOnly(let target):
+        guard let target = decision.targetSeconds else { return }
+        let requestedEpisode = episode
+        seekNotice = nil
+        updateReturnAnchor(nil)
+        player.seek(
+            to: target,
+            autoplay: decision.shouldAutoplay,
+            waitForPlaybackAdvance: true,
+            keepTransportRunning: decision.shouldAutoplay && intent != .explicitPlayFromHere
+        ) { landed in
+            guard viewActive, episode.matchesMedia(requestedEpisode), player.isCurrent(requestedEpisode) else { return }
+            guard let landed else {
+                seekNotice = (UUID(), "暂时无法定位到这里")
+                return
+            }
+            seekNotice = (UUID(), "已定位到 \(listenClock(landed))")
             updateReturnAnchor(decision.returnAnchor)
-            player.seek(
-                to: target,
-                autoplay: false,
-                waitForPlaybackAdvance: true,
-                keepTransportRunning: false
-            )
-        case .seekAndPlay(let target):
-            updateReturnAnchor(decision.returnAnchor)
-            let keepRunning = intent != .explicitPlayFromHere && player.isPlaying
-            player.seek(
-                to: target,
-                autoplay: true,
-                waitForPlaybackAdvance: true,
-                keepTransportRunning: keepRunning
-            )
         }
     }
 
@@ -695,7 +706,6 @@ private struct EpisodeCaptionsPane: View {
     let recordsOnOpen: Bool
     let picksDismissed: Bool
     let pickRefusalMessage: String?
-    let returnAnchor: EpisodeSeekReturnAnchor?
     @Binding var searchQuery: String
     @Binding var isListScrolling: Bool
     @Binding var followState: SegmentScrollFollowState
@@ -709,8 +719,6 @@ private struct EpisodeCaptionsPane: View {
     let onJumpPick: (ListenPick, PlayerReading) -> Void
     let onDismissPicks: () -> Void
     let onJumpSeconds: (Double) -> Void
-    let onReturnBack: () -> Void
-    let onDismissReturnBack: () -> Void
     let onOpenNodeSheet: (ListenViewpoint, PlayerReading, Bool) -> Void
     let onOpenLineSheet: (Int, PlayerReading.Line, PlayerReading) -> Void
     let onSelectSearchHit: (EpisodeSearchHit) -> Void
@@ -1491,87 +1499,104 @@ private struct EpisodeCaptionsPane: View {
         .contentShape(Rectangle())
     }
 
-    // MARK: - 底部浮条（回到刚才 / 回到当前）
-
+    // 「回到当前」只滚动正文，不改变收听位置。
     @ViewBuilder
     private func floatingReturnBar(scroll: ScrollViewProxy) -> some View {
-        let showBackToCurrent = !isSearching
-            && followState.showsBackToCurrentButton(activeID: activeNodeID)
-            && activeNodeID != nil
-        if returnAnchor != nil || showBackToCurrent {
-            HStack(spacing: 10) {
-                if let anchor = returnAnchor {
-                    HStack(spacing: 4) {
-                        // 第八十三关：jumpReturnBack → performPolicySeek 在不可播时直接 return → 置灰禁用。
-                        Button(action: onReturnBack) {
-                            Label("回到刚才 \(listenClock(anchor.previousSeconds))", systemImage: "arrow.uturn.left")
-                                .font(.subheadline.weight(.medium))
-                                .padding(.leading, 12)
-                                .padding(.vertical, 8)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(
-                            episode.unavailableReason != nil
-                                || !episode.isPlayableNow
-                                || player.errorText != nil
-                                || !player.isCurrent(episode)
-                        )
-                        .opacity(
-                            (
-                                episode.unavailableReason == nil
-                                    && episode.isPlayableNow
-                                    && player.errorText == nil
-                                    && player.isCurrent(episode)
-                            ) ? 1 : 0.35
-                        )
-                        // 第一百二十三关：仅 player.isCurrent(episode) 时采信 player.errorText；
-                        // 避免在播放器不是本集时，把另一集的错误（甚至「请点「重新读取」」）念进本集「回到刚才」按钮。
-                        .accessibilityLabel(
-                            episode.unavailableReasonLabel
-                                ?? (player.isCurrent(episode) ? player.errorText : nil)
-                                ?? "回到刚才 \(listenClock(anchor.previousSeconds))"
-                        )
-                        .accessibilityIdentifier("player.seek.returnBack")
-
-                        Button(action: onDismissReturnBack) {
-                            Image(systemName: "xmark")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 26, height: 28)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("关闭回到刚才")
-                        .accessibilityIdentifier("player.seek.returnBack.dismiss")
-                    }
+        if !isSearching, followState.showsBackToCurrentButton(activeID: activeNodeID),
+           let activeID = activeNodeID {
+            Button {
+                followState.returnToCurrent()
+                withAnimation {
+                    scroll.scrollTo(activeID, anchor: .center)
+                }
+                followState.markAutoScrolled(activeID)
+            } label: {
+                Label("回到当前", systemImage: "arrow.up")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(WarmPaperColor.inkPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
                     .background(WarmPaperColor.bgSurface, in: Capsule())
                     .overlay(Capsule().stroke(WarmPaperColor.cardBorder, lineWidth: 0.75))
                     .shadow(color: WarmPaperColor.inkPrimary.opacity(0.08), radius: 6, x: 0, y: 2)
-                }
-
-                if showBackToCurrent, let activeID = activeNodeID {
-                    Button {
-                        followState.returnToCurrent()
-                        withAnimation {
-                            scroll.scrollTo(activeID, anchor: .center)
-                        }
-                        followState.markAutoScrolled(activeID)
-                    } label: {
-                        Label("回到当前", systemImage: "arrow.up")
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(WarmPaperColor.inkPrimary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(WarmPaperColor.bgSurface, in: Capsule())
-                            .overlay(Capsule().stroke(WarmPaperColor.cardBorder, lineWidth: 0.75))
-                            .shadow(color: WarmPaperColor.inkPrimary.opacity(0.08), radius: 6, x: 0, y: 2)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("player.reading.backToCurrent")
-                }
             }
-            .padding(.horizontal, 12)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("player.reading.backToCurrent")
             .padding(.bottom, 8)
         }
+    }
+}
+
+/// The same feedback stays reachable across the guide and transcript tabs.
+private struct EpisodeSeekFeedbackBar: View {
+    let episode: Episode
+    @ObservedObject var player: PlayerModel
+    let notice: String?
+    let returnAnchor: EpisodeSeekReturnAnchor?
+    let onReturnBack: () -> Void
+    let onDismissReturnBack: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let notice {
+                Text(notice)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("player.seek.notice")
+            }
+            if let anchor = returnAnchor {
+                HStack(spacing: 4) {
+                    // 第八十三关：jumpReturnBack → performPolicySeek 在不可播时直接 return → 置灰禁用。
+                    Button(action: onReturnBack) {
+                        Label("回到刚才 \(listenClock(anchor.previousSeconds))", systemImage: "arrow.uturn.left")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.leading, 12)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(
+                        episode.unavailableReason != nil
+                            || !episode.isPlayableNow
+                            || player.errorText != nil
+                            || !player.isCurrent(episode)
+                    )
+                    .opacity(
+                        (
+                            episode.unavailableReason == nil
+                                && episode.isPlayableNow
+                                && player.errorText == nil
+                                && player.isCurrent(episode)
+                        ) ? 1 : 0.35
+                    )
+                    // 第一百二十三关：仅 player.isCurrent(episode) 时采信 player.errorText；
+                    // 避免在播放器不是本集时，把另一集的错误（甚至「请点「重新读取」」）念进本集「回到刚才」按钮。
+                    .accessibilityLabel(
+                        episode.unavailableReasonLabel
+                            ?? (player.isCurrent(episode) ? player.errorText : nil)
+                            ?? "回到刚才 \(listenClock(anchor.previousSeconds))"
+                    )
+                    .accessibilityIdentifier("player.seek.returnBack")
+
+                    Button(action: onDismissReturnBack) {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭回到刚才")
+                    .accessibilityIdentifier("player.seek.returnBack.dismiss")
+                }
+                .background(WarmPaperColor.bgSurface, in: Capsule())
+                .overlay(Capsule().stroke(WarmPaperColor.cardBorder, lineWidth: 0.75))
+                .shadow(color: WarmPaperColor.inkPrimary.opacity(0.08), radius: 6, x: 0, y: 2)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(WarmPaperColor.bgPaper)
     }
 }
 

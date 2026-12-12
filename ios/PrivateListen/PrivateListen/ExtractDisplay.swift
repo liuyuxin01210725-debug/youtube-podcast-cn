@@ -152,7 +152,7 @@ enum ExtractDisplay {
                 return "无法提炼"
             }
             return packet.summaryLine ?? "失败"
-        case .stale: return "已过期"
+        case .stale: return "导读与当前内容不一致，暂不支持跳听"
         }
     }
 

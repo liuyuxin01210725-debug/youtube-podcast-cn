@@ -113,7 +113,9 @@ class ArticleListenPipelineTests(unittest.TestCase):
             self.assertEqual(receipt['content_type'], 'article_listen')
             self.assertEqual(receipt['baocut'], 'not_applicable_for_zh_article_listen')
             self.assertEqual(receipt['authorization'], 't1959u+t1961u-fixture')
-            self.assertGreaterEqual(receipt['point_listen_count'], 2)
+            self.assertEqual(receipt['claim_count'], 2)
+            self.assertEqual(receipt['method_count'], 2)
+            self.assertEqual(receipt['point_listen_count'], 2)
 
             expected_audio_sha = _sha256(job_dir / 'audio' / 'output.mp3')
             self.assertEqual(receipt['audio_sha256'], expected_audio_sha)
@@ -147,7 +149,26 @@ class ArticleListenPipelineTests(unittest.TestCase):
                 extract_packets=[ex_summary['packet']],
                 transcript_summary=tr_summary,
             )
-            self.assertGreaterEqual(pl_summary['qualified_count'], 2)
+            self.assertEqual(pl_summary['qualified_count'], 2)
+            rows = pl_summary['index']['viewpoints']
+            self.assertEqual([(r['source_kind'], r['t_start']) for r in rows], [('claim', 1), ('claim', 2)])
+
+            # An old index can contain a heading and takeaway at the same start.
+            duplicate = dict(rows[0], id='method-m-chapter-1', source_kind='method',
+                             source_point_id='m-chapter-1', viewpoint_text='Orca 是什么：Orca 是什么')
+
+            def validate(candidates: list[dict]) -> int:
+                index = dict(pl_summary['index'], viewpoints=candidates)
+                return sidecars.validate_point_listen(
+                    json.dumps(index).encode(), episode_id=work_id, audio_sha256=expected_audio_sha,
+                    duration_sec=duration, extract_packets=[ex_summary['packet']], transcript_summary=tr_summary,
+                )['qualified_count']
+
+            self.assertEqual(validate([*rows, duplicate]), 2)
+            with self.assertRaisesRegex(sidecars.SidecarError, '1 个不同落点'):
+                validate([rows[0], duplicate])
+            with self.assertRaisesRegex(sidecars.SidecarError, '未绑定'):
+                validate([*rows, dict(duplicate, span='不存在于正文的文本')])
 
             pl_data = json.loads(pl_bytes.decode('utf-8'))
             self.assertEqual(pl_data['audio_sha256'], expected_audio_sha)

@@ -117,7 +117,7 @@ enum ContinueListening {
         !clipSuppressListenMark
     }
 
-    /// Models the unfinished point-listen rule (within 15s of the end).
+    /// A point-listen checkpoint alone is never a natural end.
     /// When `clipSuppressListenMark` is true the map is returned unchanged.
     static func record(
         marks: [String: Mark],
@@ -125,13 +125,15 @@ enum ContinueListening {
         seconds: Double,
         duration: Double,
         touchedAt: TimeInterval,
-        clipSuppressListenMark: Bool
+        clipSuppressListenMark: Bool,
+        ended: Bool = false
     ) -> [String: Mark] {
         guard acceptsProgressSample(clipSuppressListenMark: clipSuppressListenMark) else { return marks }
         guard seconds.isFinite, seconds >= 0, !id.isEmpty else { return marks }
-        let finished = duration > 1 && seconds >= max(0, duration - 15)
+        let replay = marks[id]?.finished == true
         var next = marks
-        next[id] = Mark(seconds: seconds, finished: finished, touchedAt: touchedAt)
+        next[id] = Mark(seconds: seconds, finished: replay || ended, touchedAt: touchedAt,
+                        replaySeconds: replay && !ended && seconds > 0 ? seconds : nil)
         return next
     }
 
@@ -173,7 +175,8 @@ enum ContinueListening {
         touchedAt: TimeInterval,
         clipSuppressListenMark: Bool,
         playerID: String? = nil,
-        controlsUsable: Bool = true
+        controlsUsable: Bool = true,
+        ended: Bool = false
     ) -> LibrarySnapshot {
         let dismissedNext = acknowledging(dismissed, id: episodeID)
         let marksNext = record(
@@ -182,7 +185,8 @@ enum ContinueListening {
             seconds: seconds,
             duration: duration,
             touchedAt: touchedAt,
-            clipSuppressListenMark: clipSuppressListenMark
+            clipSuppressListenMark: clipSuppressListenMark,
+            ended: ended
         )
         let ranked = items(marks: marksNext, durations: durations, dismissed: dismissedNext)
         let cardID: String?

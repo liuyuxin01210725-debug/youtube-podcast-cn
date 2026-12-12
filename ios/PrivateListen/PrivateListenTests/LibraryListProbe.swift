@@ -139,12 +139,12 @@ struct LibraryListProbe {
         )
         let tailID = "point-listen-tail"
         let tailCatalog = [episode(tailID, duration: 600)]
-        let justFinished = replayed.remember(id: tailID, seconds: 590, duration: 600)
-        check("点段维持原来最后十五秒的完成规则，并报告本次新完成",
+        let continued = replayed.remember(id: tailID, seconds: 590, duration: 600)
+        check("点段后进入最后十五秒只写进度",
+              !continued && !replayed.isFinished(tailID) && replayed.resumeSeconds(for: tailID) == 590)
+        let justFinished = replayed.remember(id: tailID, seconds: 600, duration: 600, finished: true)
+        check("自然到尾才报告本次新完成",
               justFinished && replayed.isFinished(tailID) && replayed.continueEntries(in: tailCatalog).isEmpty)
-        let finishedAgain = replayed.remember(id: tailID, seconds: 594, duration: 600, finished: justFinished)
-        check("本轮点段已经记为已听，后续同轮写回不会被当成复听",
-              !finishedAgain && replayed.resumeSeconds(for: tailID) == 0 && replayed.continueEntries(in: tailCatalog).isEmpty)
         replayed.remember(id: tailID, seconds: 595, duration: 600)
         check("重新点末段复听可以进入 Continue，仍是已听",
               replayed.isFinished(tailID) && replayed.continueEntries(in: tailCatalog).first?.seconds == 595)
@@ -337,8 +337,8 @@ struct LibraryListProbe {
             shows: ["DOAC", "Latent Space"]
         )
         check(
-            "常驻是未听完、星、已听",
-            offered.resident.map(\.label) == ["未听完", "星", "已听"]
+            "常驻是未听完、星标、已听",
+            offered.resident.map(\.label) == ["未听完", "星标", "已听"]
         )
         check(
             "在听、未听、主题、按节目在更多里",
@@ -352,7 +352,7 @@ struct LibraryListProbe {
         let noThemes = LibraryShelf.rail(lenses: [], shows: ["Only"])
         check(
             "没有主题、节目不到两个时，更多仍留在听和未听",
-            noThemes.more.map(\.label) == ["在听", "未听"] && noThemes.resident.map(\.label) == ["未听完", "星", "已听"]
+            noThemes.more.map(\.label) == ["在听", "未听"] && noThemes.resident.map(\.label) == ["未听完", "星标", "已听"]
         )
 
         check("未听完和在听显示继续播放", LibraryShelf.showsContinue(chip: .all, query: "") && LibraryShelf.showsContinue(chip: .inProgress, query: ""))
@@ -362,26 +362,26 @@ struct LibraryListProbe {
         let finishedEmpty = LibraryShelf.emptyState(chip: .all, query: "", hasFinished: true)
         check(
             "未听完被听完清空时短接已听",
-            finishedEmpty.message == "都听完了。" && finishedEmpty.action == .showArchive && finishedEmpty.actionLabel == "已听"
+            finishedEmpty.message == "当前没有未听完的节目" && finishedEmpty.action == .showArchive && finishedEmpty.actionLabel == "去看看已听"
         )
         let stillOpen = LibraryShelf.emptyState(chip: .all, query: "", hasFinished: false)
         check(
             "还有未听完时不用这条提示",
-            stillOpen.message == "这个筛选下暂时没有节目。" && stillOpen.action == nil
+            stillOpen.message == "当前没有未听完的节目" && stillOpen.action == nil
         )
         let archiveEmpty = LibraryShelf.emptyState(chip: .finished, query: "", hasFinished: false)
         check(
             "已听是空的可以回未听完",
-            archiveEmpty.message == "还没有已听完的节目。" && archiveEmpty.action == .showUnfinished && archiveEmpty.actionLabel == "未听完"
+            archiveEmpty.message == "还没有听完的内容" && archiveEmpty.action == .showUnfinished && archiveEmpty.actionLabel == "返回未听完"
         )
         let otherEmpty = LibraryShelf.emptyState(chip: .starred, query: "", hasFinished: true)
         check(
             "其它筛选空回到未听完",
-            otherEmpty.message == "这个筛选下暂时没有节目。" && otherEmpty.action == .showUnfinished
+            otherEmpty.message == "暂无星标内容" && otherEmpty.action == .showUnfinished
         )
         check(
             "搜索落空仍是搜索文案",
-            LibraryShelf.emptyState(chip: .all, query: "没有", hasFinished: true).message == "没有匹配的节目。"
+            LibraryShelf.emptyState(chip: .all, query: "没有", hasFinished: true).message == "没有找到与「没有」相关的节目"
                 && LibraryShelf.emptyState(chip: .all, query: "没有", hasFinished: true).action == nil
         )
         check(

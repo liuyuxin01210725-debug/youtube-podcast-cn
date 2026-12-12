@@ -8,7 +8,7 @@ Swift 行为检查见 `make test-guide-index-banner`（GuideIndexBannerChecks，
   - 点段已读出、之后成片/译稿核实失败 → 保留原「跳转已停用」句；
   - 三组夹具齐全。
   - 第四十九关：导读页每条目前的小标签 `PointListening.refusal` 在 index == nil（无可读点段）时
-    返回 `PointListening.noReadablePointsLabel`（「尚无可用点段索引」），顶部提示由它拼出，二者同口径；
+    返回 `PointListening.noReadablePointsLabel`（「暂不支持跳听」），顶部提示由它拼出，二者同口径；
     App 源码不再有「尚无成片绑定索引」。
 """
 
@@ -25,10 +25,10 @@ DETAIL = APP / "ExtractDetailSection.swift"
 BANNER = APP / "GuideIndexBanner.swift"
 FIXTURES = REPO_ROOT / "fixtures/guide-index-banner"
 
-UNIFIED = "尚无可用点段索引，以下仅供阅读。"
+UNIFIED = "暂不支持跳听，以下仅供阅读。"
 OLD_ABSENT = "尚无成片绑定索引，以下仅供阅读。"
 OLD_LABEL = "尚无成片绑定索引"
-LABEL = "尚无可用点段索引"
+LABEL = "暂不支持跳听"
 POINT_LISTENING = APP / "PointListening.swift"
 # 第五十四关起的人话；旧句「本集索引或成片尚无法核实，跳转已停用。」
 LATER_FAIL = "本集暂时无法确认，暂不支持跳听"
@@ -93,12 +93,13 @@ class GuideIndexBannerWiring(unittest.TestCase):
         self.assertEqual(hits, [], f"旧小标签仍在: {hits}")
 
     def test_guide_item_label_uses_refusal(self) -> None:
-        # 导读页条目小标签：timelineItem 在 refusal 非空时显示 reason。
+        # 整页已有失效提示时不逐行重复，单条失败仍需说明且禁用跳转。
         src = DETAIL.read_text(encoding="utf-8")
         start = src.index("private func timelineItem(")
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("let reason = refusal(row)", body)
-        self.assertIn("} else if let reason {", body)
+        self.assertIn("} else if let reason, packet.status != .stale, verificationError == nil {", body)
+        self.assertIn(".disabled(reason != nil || playbackJumpBlocked)", body)
         self.assertIn("Text(reason)", body)
 
     def test_fixtures(self) -> None:
@@ -143,7 +144,7 @@ class GuideRowLabelPlainWordsFiftieth(unittest.TestCase):
     def test_refusal_returns_only_plain_labels(self) -> None:
         body = refusal_body(POINT_LISTENING.read_text(encoding="utf-8"))
         returned = re.findall(r"return ([A-Za-z]+|\"[^\"]*\")", body)
-        # 只允许 nil、四十九的「尚无可用点段索引」、第五十的整集 / 单条两句。
+        # 只允许 nil、四十九的「暂不支持跳听」、第五十的整集 / 单条两句。
         allowed = {"nil", "noReadablePointsLabel", "episodeNotJumpableLabel", "rowNotJumpableLabel"}
         self.assertTrue(returned, "refusal 没有 return？")
         self.assertEqual(set(returned) - allowed, set(), f"refusal 仍返回其它字符串: {returned}")
@@ -196,7 +197,7 @@ class GuideBannerEpisodeUnavailableFiftyFirst(unittest.TestCase):
 
 PLAYER = APP / "PlayerView.swift"
 UI_TESTS = REPO_ROOT / "ios/PrivateListen/PrivateListenUITests"
-CHANGED_AUDIO_NEW = "成片已变化，暂时无法跳到这里"
+CHANGED_AUDIO_NEW = "内容已变化，暂时无法跳到这里"
 CHANGED_AUDIO_OLD = [
     "成片已变化或无法定位，请重新打开本集核对。",
     "成片已变化，无法跳到该精选",
@@ -259,7 +260,8 @@ class UnavailableReasonPlainWordsFiftyThird(unittest.TestCase):
     def test_display_sites_still_use_unavailable_label(self) -> None:
         # 三处显示位置不变：均通过 UnavailableReason.label(isTextReading:) / episode.unavailableReasonLabel 分流。
         lib = (APP / "LibraryView.swift").read_text(encoding="utf-8")
-        self.assertIn("segments: [unavailable.label(isTextReading: episode.isTextReading)]", lib)
+        self.assertIn("unavailableLabel: episode.unavailableReason?.label(isTextReading: episode.isTextReading)", lib)
+        self.assertIn("segments: [unavailableLabel]", (APP / "LibraryShelf.swift").read_text(encoding="utf-8"))
         chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
         self.assertIn("episode.unavailableReasonLabel ?? currentPlayerError", chrome)
         detail = DETAIL.read_text(encoding="utf-8")
@@ -391,7 +393,9 @@ class ContentStatusPlainWordsFiftyFifth(unittest.TestCase):
         player = (APP / "PlayerView.swift").read_text(encoding="utf-8")
         self.assertIn('Text("\\(episode.dateLabel) · \\(status.primaryLabel) · \\(status.detailLabel)")', player)
         lib = (APP / "LibraryView.swift").read_text(encoding="utf-8")
-        self.assertIn("segments.append(statusLabel)", lib)
+        self.assertIn("EpisodeContentStatus.resolve(episode: episode).listBadgeLabel", lib)
+        self.assertIn("pendingStatusLabel: pendingStatusLabel", lib)
+        self.assertIn("segments.append(pendingStatusLabel)", (APP / "LibraryShelf.swift").read_text(encoding="utf-8"))
 
     def test_old_content_status_wording_gone(self) -> None:
         hits = []
@@ -990,7 +994,8 @@ class LibraryLocalCopyFooterGateSeventyFirst(unittest.TestCase):
     def test_downloading_row_label_is_icloud_only(self) -> None:
         # 矛盾前提：行「正在从 iCloud 下载」只在读 iCloud 文件夹（!localCopy）时出现，此时页脚被闸隐藏。
         view = self.LIBRARY_VIEW.read_text(encoding="utf-8")
-        self.assertIn('segments: ["正在从 iCloud 下载"]', view)
+        self.assertIn("downloading: episode.downloading", view)
+        self.assertIn('segments: ["正在从 iCloud 下载"]', (APP / "LibraryShelf.swift").read_text(encoding="utf-8"))
         src = self.STORE.read_text(encoding="utf-8")
         self.assertIn("downloading: !localCopy,", src)
         self.assertIn("localCopy: folderURL == nil,", src)
@@ -1472,6 +1477,45 @@ class SentencePlayFromHereDisabledEightyFirst(unittest.TestCase):
         self.assertIn('Label("对这句留一句", systemImage: "square.and.pencil")', note)
 
 
+class GuideSeekFeedback(unittest.TestCase):
+    def test_timestamp_and_paragraph_share_one_button_with_a_separate_star(self):
+        source = DETAIL.read_text(encoding="utf-8")
+        start = source.index("private func timelineItem(")
+        row = source[start:source.index("\n    }\n", start)]
+        self.assertEqual(row.count("Button {"), 2)
+        seek, star = row.split("Button {")[1:]
+        self.assertIn("jump(row)", seek)
+        self.assertIn("Text(listenClock(start))", seek)
+        self.assertIn("Text(displayTitle)", seek)
+        self.assertIn(".contentShape(Rectangle())", seek)
+        self.assertNotIn("▶", seek)
+        self.assertNotIn('"play.', seek)
+        self.assertIn("pointStars.toggle(", star)
+        self.assertNotIn("jump(row)", star)
+
+    def test_guide_and_captions_share_the_return_control(self):
+        source = PLAYER.read_text(encoding="utf-8")
+        guide = source.index(".accessibilityHidden(selectedTab != .guide)")
+        inset = source.index(".safeAreaInset(edge: .bottom", guide)
+        shared = source[inset:source.index(".task(id: seekNotice?.id)", inset)]
+        self.assertIn("EpisodeSeekFeedbackBar(", shared)
+        self.assertIn("onReturnBack: jumpReturnBack", shared)
+        self.assertNotIn("selectedTab", shared)
+
+    def test_feedback_uses_only_a_confirmed_current_landing(self):
+        src = (APP / "PlayerModel.swift").read_text(encoding="utf-8")
+        seek = src[src.index("func seek(to seconds:"):src.index("private func clearClipPlayback(")]
+        self.assertLess(seek.index("self.resumeSeekID == seekID"), seek.index("PlayerPlaybackPolicy.didLandSeek("))
+        self.assertLess(seek.index("self.current = landed"), seek.index("onLanding?(landed)"))
+        self.assertIn("onLanding?(nil)", seek)
+        player = PLAYER.read_text(encoding="utf-8")
+        body = player[player.index("private func performPolicySeek("):player.index("private func jumpToPick(")]
+        self.assertIn("autoplay: decision.shouldAutoplay", body)
+        self.assertIn("waitForPlaybackAdvance: true", body)
+        self.assertLess(body.index("guard let landed else"), body.index("updateReturnAnchor(decision.returnAnchor)"))
+        self.assertIn(r'"已定位到 \(listenClock(landed))"', body)
+
+
 class ReturnBackDisabledWhenUnplayableEightyThird(unittest.TestCase):
     """第八十三关（交互 · 第七十六关同款）：字幕页「回到刚才」浮条在不可播时置灰禁用。
     旧：浮条按钮照常可点；`jumpReturnBack` → `performPolicySeek` 在不可用 / 音频未落地 /
@@ -1483,7 +1527,7 @@ class ReturnBackDisabledWhenUnplayableEightyThird(unittest.TestCase):
 
     def _return_back_button(self) -> str:
         src = self.PLAYER.read_text(encoding="utf-8")
-        start = src.index("private func floatingReturnBar(scroll: ScrollViewProxy) -> some View {")
+        start = src.index("private struct EpisodeSeekFeedbackBar: View {")
         body = src[start:src.index("\n    }\n", start)]
         b = body.index("Button(action: onReturnBack)")
         return body[b:body.index('.accessibilityIdentifier("player.seek.returnBack")', b) + len('.accessibilityIdentifier("player.seek.returnBack")')]
@@ -1505,11 +1549,12 @@ class ReturnBackDisabledWhenUnplayableEightyThird(unittest.TestCase):
 
     def test_dismiss_and_back_to_current_unchanged(self) -> None:
         src = self.PLAYER.read_text(encoding="utf-8")
-        start = src.index("private func floatingReturnBar(scroll: ScrollViewProxy) -> some View {")
+        start = src.index("private struct EpisodeSeekFeedbackBar: View {")
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn('Button(action: onDismissReturnBack)', body)
         self.assertIn('.accessibilityIdentifier("player.seek.returnBack.dismiss")', body)
-        self.assertIn('Label("回到当前", systemImage: "arrow.up")', body)
+        self.assertIn('Label("回到当前", systemImage: "arrow.up")', src)
+        self.assertNotIn('Label("回到当前", systemImage: "arrow.up")', body)
         # 关闭钮本身无 .disabled
         dismiss = body[body.index("Button(action: onDismissReturnBack)"): body.index('.accessibilityIdentifier("player.seek.returnBack.dismiss")')]
         self.assertNotIn(".disabled(", dismiss)
@@ -1947,7 +1992,8 @@ class StarDeepExtractBannerNinetySixth(unittest.TestCase):
         src = self.STORE.read_text(encoding="utf-8")
         # 第九十九关起：banner 记住所属集（ExtractStarBanner）。
         self.assertIn("@Published var banner: ExtractStarBanner?", src)
-        self.assertGreaterEqual(src.count("banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine ?? ExtractStarBanner.starredButDeepUnavailable)"), 2)
+        self.assertEqual(src.count("if hasShowablePoints(for: episode) {"), 2)
+        self.assertEqual(src.count("banner = ExtractStarBanner("), 2)
         self.assertIn('"无译稿，无法深抽。请先完成听译。"', src)
 
     def test_player_a11y_no_longer_promises_deep(self) -> None:
@@ -2053,7 +2099,10 @@ class StarBannerBoundToEpisodeNinetyNinth(unittest.TestCase):
     def test_both_failure_writes_carry_episode(self) -> None:
         src = self.STORE.read_text(encoding="utf-8")
         self.assertEqual(
-            src.count("banner = ExtractStarBanner(episodeID: episode.id, text: failed.summaryLine ?? ExtractStarBanner.starredButDeepUnavailable)"), 2
+            len(re.findall(
+                r"banner = ExtractStarBanner\(\s*episodeID: episode\.id,\s*"
+                r"text: (?:failed\.summaryLine \?\? )?ExtractStarBanner\.starredButPointsUnavailable\s*\)", src
+            )), 2
         )
 
     def test_player_filters_by_current_episode(self) -> None:
@@ -2069,51 +2118,33 @@ class StarBannerBoundToEpisodeNinetyNinth(unittest.TestCase):
         self.assertNotIn("extracts.banner = nil", player)
 
 class LibraryStarBannerHundredth(unittest.TestCase):
-    """第一百关（失败无反馈）：资料库星标失败也要能看到同一句提示。
-    旧：资料库行滑动星标 / 长按「星标」调用 `extracts.toggleStar`，失败写 `extracts.banner`，
-    但 banner 只在播放页显示；资料库里星标失败没有任何反馈（t140u 复核）。
-    新：资料库列表上方（library.message 之后）显示同一句，前缀所属集标题「标题」：；
-    找不到该集时只显示原句。播放页显示逻辑（按当前集过滤）不变。"""
+    """资料库星标失败时，浮动提示显示所属集的失败信息，旧计时器不得清掉新提示。"""
 
     LIBRARY = APP / "LibraryView.swift"
     PLAYER = APP / "PlayerView.swift"
 
     def test_library_shows_star_banner(self) -> None:
         src = self.LIBRARY.read_text(encoding="utf-8")
-        self.assertIn("if let starBanner = extracts.banner {", src)
-        self.assertIn("Text(starBannerText(starBanner))", src)
+        self.assertIn("if let feedback = activeStarFeedbackText {", src)
+        self.assertIn("starFeedbackToast(feedback)", src)
         self.assertIn('accessibilityIdentifier("library.extract.banner")', src)
 
-    def test_library_prefix_uses_episode_title(self) -> None:
+    def test_library_failure_is_bound_to_episode_and_banner(self) -> None:
         src = self.LIBRARY.read_text(encoding="utf-8")
-        start = src.index("    private func starBannerText(_ banner: ExtractStarBanner) -> String {")
-        body = src[start:src.index("\n    }\n", start)]
-        self.assertIn("library.episodes.first(where: { $0.id == banner.episodeID })", body)
-        # 第一百零一关起：显示 displayText（标题前缀不变）。
-        self.assertIn('return "「\\(title)」：\\(banner.displayText)"', body)
-        self.assertIn("return banner.displayText", body)
+        self.assertIn("if let banner = extracts.banner, banner.episodeID == episode.id {", src)
+        self.assertIn("scheduleStarFeedbackClear(after: 3.6, expectedBanner: banner)", src)
+        self.assertIn("if let expectedBanner, extracts.banner == expectedBanner {", src)
 
-    def test_banner_row_after_library_message(self) -> None:
+    def test_feedback_appears_above_mini_player(self) -> None:
         src = self.LIBRARY.read_text(encoding="utf-8")
-        msg = src.index("if let message = library.message, !message.isEmpty {")
-        star = src.index("if let starBanner = extracts.banner {")
-        inbox = src.index("if !library.inbox.isEmpty && filter == LibraryShelf.defaultChip && searchText.isEmpty {")
-        self.assertLess(msg, star)
-        self.assertLess(star, inbox)
+        self.assertLess(src.index("starFeedbackToast(feedback)"), src.index("if shouldShowFloatingMiniBar, let episode"))
 
     def test_player_binding_from_ninety_ninth_kept(self) -> None:
         src = self.PLAYER.read_text(encoding="utf-8")
         self.assertIn("if let banner = extracts.banner?.text(for: episode.id) {", src)
 
 class StarBannerPlainCopyHundredFirst(unittest.TestCase):
-    """第一百零一关（假指路 / 内部术语）：星标深抽失败提示屏幕上改为「已星标。这集暂时不能深抽。」
-    旧显示句：
-    - 「无译稿，无法深抽。请先完成听译。」：App 内没有听译入口（假指路）；
-    - 「未配置抽取密钥，无法深抽。已有要点会保留。」：密钥来自环境变量 SHENGJIAN_EXTRACT_API_KEY，手机无设置入口；
-    - 「真模型抽取尚未接线」：LiveExtractor.deepExtract 总是抛 notWired，内部术语。
-    新：ExtractStarBanner.displayText 把这三句映射为「已星标。这集暂时不能深抽。」（星标在失败之前已写入）；
-    播放页 text(for:) 与资料库 starBannerText 都用 displayText；extract 文件 summaryLine 与 studio 不改；
-    取消该集星标时清掉提示，避免与空心星矛盾。"""
+    """播放页和资料库使用读者能理解的星标结果，原始失败原因仍保留在制作侧。"""
 
     STORE = APP / "ExtractStore.swift"
     LIBRARY = APP / "LibraryView.swift"
@@ -2126,18 +2157,18 @@ class StarBannerPlainCopyHundredFirst(unittest.TestCase):
 
     def test_display_maps_three_misleading_sentences(self) -> None:
         b = self._banner_struct()
-        self.assertIn('static let starredButDeepUnavailable = "已星标。这集暂时不能深抽。"', b)
+        self.assertIn('static let starredButPointsUnavailable = "已星标，暂时无法生成要点"', b)
         self.assertIn('"无译稿，无法深抽。请先完成听译。",', b)
         self.assertIn("ExtractDisplay.missingLiveKeySummary,", b)
         self.assertIn('"真模型抽取尚未接线",', b)
-        self.assertIn("misleading.contains(text) ? Self.starredButDeepUnavailable : text", b)
+        self.assertIn('if misleading.contains(text) || text.contains("深抽") {', b)
+        self.assertIn("return Self.starredButPointsUnavailable", b)
 
     def test_player_and_library_use_display_text(self) -> None:
         b = self._banner_struct()
         self.assertIn("self.episodeID == episodeID ? displayText : nil", b)
         lib = self.LIBRARY.read_text(encoding="utf-8")
-        self.assertIn("return banner.displayText", lib)
-        self.assertIn('return "「\\(title)」：\\(banner.displayText)"', lib)
+        self.assertIn("extracts.banner?.displayText ?? starNotice?.text", lib)
         player = self.PLAYER.read_text(encoding="utf-8")
         self.assertIn("extracts.banner?.text(for: episode.id)", player)
 
@@ -2173,8 +2204,8 @@ class PointStarA11yStateHundredThird(unittest.TestCase):
 
     def _point_star_button(self) -> str:
         src = self.GUIDE.read_text(encoding="utf-8")
-        start = src.index("                    Button {\n                        pointStars.toggle(")
-        end = src.index("\n                }\n", start)
+        start = src.index("pointStars.toggle(")
+        end = src.index('.accessibilityIdentifier("point-star-', start)
         return src[start:end]
 
     def test_point_star_a11y_follows_starred_state(self) -> None:
@@ -2186,7 +2217,7 @@ class PointStarA11yStateHundredThird(unittest.TestCase):
     def test_old_fixed_label_is_caught(self) -> None:
         """证明能抓旧行为：旧固定 `.accessibilityLabel("收藏要点")` 单独一行不再存在。"""
         body = self._point_star_button()
-        self.assertNotIn('\n                    .accessibilityLabel("收藏要点")', body)
+        self.assertNotIn('.accessibilityLabel("收藏要点")', body)
 
     def test_toggle_behavior_unchanged(self) -> None:
         body = self._point_star_button()

@@ -79,11 +79,13 @@ struct LibraryView: View {
                     Task { @MainActor in books.remember(ref, seconds: seconds, duration: duration, playedDelta: delta, ended: ended) }
                 }
                 books.reload()
-                player.onProgress = { [weak player] id, seconds, duration, finished in
+                player.onProgress = { [weak player = player, library, extracts] id, seconds, duration, finished in
                     guard let episode = player?.currentEpisode, episode.id == id else { return false }
                     let newlyFinished = library.remember(episode: episode, seconds: seconds, duration: duration, finished: finished)
-                    Task { @MainActor in
-                        extracts.maybeLightOnFinished(episode: episode, seconds: seconds, duration: duration)
+                    if finished {
+                        Task { @MainActor in
+                            extracts.maybeLightOnFinished(episode: episode, seconds: seconds, duration: duration)
+                        }
                     }
                     return newlyFinished
                 }
@@ -954,10 +956,10 @@ private struct LibraryEpisodeList: View {
     let onPlay: (Episode) -> Void
     let onToggleStar: (Episode) -> Void
 
+    @State private var badges: [String: (source: ExtractStore.BadgeSource, text: String)] = [:]
+
     var body: some View {
-        // 预计算 badge，避免嵌套 ForEach 捕获可变 density。
-        let badgesByMediaKey = Self.precomputedBadges(groups: groups, extracts: extracts)
-        return ForEach(Array(groups.enumerated()), id: \.element.id) { groupIndex, group in
+        ForEach(Array(groups.enumerated()), id: \.element.id) { groupIndex, group in
             if let header = group.header {
                 Text(header)
                     .font(WarmPaperFont.sourceSectionHeader())
@@ -982,9 +984,11 @@ private struct LibraryEpisodeList: View {
                 )
                 let isPlaying = activePlayingMediaKey == episode.mediaKey
                 let isStarred = extracts.isStarred(episode.id)
+                let source = extracts.badgeSource(for: episode)
+                let cached = badges[episode.mediaKey]
                 let meta = Self.rowMetaParts(
                     episode,
-                    badge: badgesByMediaKey[episode.mediaKey],
+                    badge: cached?.source == source ? cached?.text : nil,
                     isPlaying: isPlaying,
                     filter: filter,
                     searchText: searchText,
@@ -1004,6 +1008,12 @@ private struct LibraryEpisodeList: View {
                     onToggleStar: { onToggleStar(episode) }
                 )
                 .equatable()
+                .task(id: source, priority: .utility) {
+                    guard let source else { return }
+                    let text = await PlayerReading.listBadge(for: episode, packet: source.packet)
+                    guard !Task.isCancelled, source == extracts.badgeSource(for: episode) else { return }
+                    badges[episode.mediaKey] = text.map { (source, $0) }
+                }
                 .padding(.top, (group.header == nil && groupIndex > 0 && itemIndex == 0) ? 10 : 0)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(WarmPaperColor.bgPaper)
@@ -1023,21 +1033,6 @@ private struct LibraryEpisodeList: View {
                 }
             }
         }
-    }
-
-    private static func precomputedBadges(
-        groups: [LibraryShelf.SourceGroup<Episode>],
-        extracts: ExtractStore
-    ) -> [String: String] {
-        var density = 0
-        var map: [String: String] = [:]
-        for episode in groups.flatMap(\.items) {
-            if episode.pendingTranscript == nil,
-               let badge = extracts.badge(for: episode.mediaKey, densityUsed: &density) {
-                map[episode.mediaKey] = badge
-            }
-        }
-        return map
     }
 
     private static func rowMetaParts(

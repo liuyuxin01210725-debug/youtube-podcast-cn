@@ -2,20 +2,114 @@ import Foundation
 
 @main
 struct PointListenChecks {
+    @MainActor
+    static func checkArticle(_ sample: URL) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.copyItem(at: sample, to: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let packetURL = root.appendingPathComponent("extract.json")
+        let original = try Data(contentsOf: packetURL)
+        let packet = ExtractPacketDecoding.decode(original)!
+        let indexURL = root.appendingPathComponent("point-listen.json")
+        var index = try JSONDecoder().decode(PointListenIndex.self, from: Data(contentsOf: indexURL))
+        precondition(index.viewpoints.count == 2)
+        // Existing device libraries can still have both a claim and a heading for each chapter.
+        for method in packet.methods {
+            index.viewpoints.append(ListenViewpoint(
+                id: "method-\(method.id)", viewpointText: "\(method.title)：\(method.title)", span: method.span,
+                tStart: method.tStart, tEnd: method.tEnd, indexInclude: true,
+                sourceKind: "method", sourcePointId: method.id
+            ))
+        }
+        precondition(index.viewpoints.count == 4)
+        try JSONEncoder().encode(index).write(to: indexURL)
+        var episode = Episode(id: packet.workId, title: "样例", guests: [], lensIds: [], createdAt: Date(),
+                              durationSec: 3, audioURL: root.appendingPathComponent("output.mp3"), downloading: false)
+        for prefix in ["播客", "星图", "长文", "书"] {
+            episode.title = "\(prefix) · 样例"
+            let badge = await PlayerReading.listBadge(for: episode, packet: packet)
+            precondition(badge == (prefix == "播客" ? "2 要点" : "2 小节"), "\(prefix): \(badge ?? "nil")")
+            let reading = await PlayerReading.load(episode)
+            precondition(reading.picks.map(\.tStart) == [1, 2])
+            precondition(reading.picks.allSatisfy { $0.node.sourceKind == "claim" })
+            if episode.isTextReading {
+                precondition(reading.nodes.compactMap(\.tStart) == [1, 2] && reading.lines.count == 3)
+            }
+        }
+        var single = index
+        single.viewpoints = index.viewpoints.filter { $0.tStart == 1 }
+        precondition(single.viewpoints.count == 2)
+        try JSONEncoder().encode(single).write(to: indexURL)
+        let singleBadge = await PlayerReading.listBadge(for: episode, packet: packet)
+        let singleReading = await PlayerReading.load(episode)
+        precondition(singleBadge == "1 小节" && singleReading.picks.isEmpty)
+        var partial = index
+        partial.viewpoints[0].span = "这句话与当前正文不匹配"
+        try JSONEncoder().encode(partial).write(to: indexURL)
+        let partialBadge = await PlayerReading.listBadge(for: episode, packet: packet)
+        precondition(partialBadge == "2 小节", "a verified heading must survive its invalid sibling")
+
+        try JSONEncoder().encode(index).write(to: indexURL)
+        let store = ExtractStore(supportRoot: root.appendingPathComponent("support"))
+        store.load(episode: episode)
+        precondition(store.badgeSource(for: episode) != nil)
+        let url = root.appendingPathComponent("transcript_zh.json")
+        var body = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        var segments = body["segments"] as! [[String: Any]]
+        segments[0]["zh"] = "只改开场，即使原来两句仍在，旧导读也不能跳听。"
+        body["segments"] = segments
+        try JSONSerialization.data(withJSONObject: body).write(to: url, options: .atomic)
+        store.load(episode: episode)
+        precondition(store.packet(for: episode.mediaKey)?.status == .stale && store.badgeSource(for: episode) == nil)
+        let staleBadge = await PlayerReading.listBadge(for: episode, packet: packet)
+        let stale = await PlayerReading.load(episode)
+        precondition(staleBadge == nil && stale.nodes.isEmpty && stale.picks.isEmpty)
+        precondition(PointListening.currentRefusal(row: index.viewpoints[0], index: index, packet: packet,
+            episode: episode, audio: singleReading.audio!, knownTranscriptHash: packet.transcriptHash) != nil)
+        let unchanged = try Data(contentsOf: packetURL)
+        precondition(original == unchanged)
+        print("ok  kin-mini: 4 rows → 2 destinations, duplicate-only picks hidden, changed body refuses old jumps")
+    }
+
     static func main() async throws {
-        // Boundary first: seek-only never reaches the original near-end reducer.
-        for target in [584.9, 585.0, 590.0] {
+        if CommandLine.arguments.count > 2 {
+            try await checkArticle(URL(fileURLWithPath: CommandLine.arguments[2]))
+        }
+        let now = Date()
+        var context = EpisodeSeekContext(isCurrentEpisode: true, isPlayerPlaying: false,
+            isScrollDeceleratingOrDragging: false, isInteractionBlocked: false,
+            currentSeconds: 25, targetSeconds: 40, intent: .tapJump)
+        let decision = EpisodeSeekPolicy.decide(context)
+        precondition(decision.action == .seekOnly(target: 40) && decision.returnAnchor?.previousSeconds == 25)
+        precondition(EpisodeSeekPolicy.activeReturnAnchor(decision.returnAnchor, offeredAt: now, at: now) != nil)
+        precondition(EpisodeSeekPolicy.activeReturnAnchor(decision.returnAnchor, offeredAt: now,
+            at: now.addingTimeInterval(15)) == nil)
+        context.isPlayerPlaying = true
+        precondition(EpisodeSeekPolicy.decide(context).action == .seekAndPlay(target: 40))
+        context.isPlayerPlaying = false
+        context.intent = .returnBack
+        context.currentSeconds = 40
+        context.targetSeconds = 25
+        precondition(EpisodeSeekPolicy.decide(context) == EpisodeSeekDecision(action: .seekOnly(target: 25), returnAnchor: nil))
+        print("ok  paused jump and return, running jump, 15s return threshold and timeout")
+
+        // Mirror seek landing, a short advance, natural EOF and replay in the real reducer.
+        for (duration, target) in [(8.0, 0.4), (90, 76), (120, 110), (600, 584.9), (600, 585), (600, 590)] {
             var gate = PodcastProgressGate()
-            precondition(!gate.allowsCheckpoint)
-            precondition(!gate.observe(seconds: target + 0.5))
+            gate.noteTrustedOrigin(target)
+            precondition(gate.persistPlayhead(observed: target, liveClock: target, wasPlaying: false) == nil)
             gate.beginPlayback(at: target)
             precondition(!gate.observe(seconds: target))
-            precondition(gate.observe(seconds: target + 0.05))
-            let marks = ContinueListening.record(marks: [:], id: "fixture", seconds: target + 0.05,
-                duration: 600, touchedAt: 1, clipSuppressListenMark: false)
-            precondition(marks["fixture"]?.finished == (target >= 585))
+            let head = gate.persistPlayhead(observed: target, liveClock: target + 0.05, wasPlaying: true)!
+            let marks = LibraryStore.reducing([:], id: "fixture", seconds: head, duration: duration)!
+            precondition(marks["fixture"]?.finished == false && marks["fixture"]?.finishedSource == nil)
+            precondition(LibraryStore.resumeSeconds(in: marks, id: "fixture") == head)
+            let ended = LibraryStore.reducing(marks, id: "fixture", seconds: duration, duration: duration, finished: true)!
+            precondition(ended["fixture"]?.finished == true && ended["fixture"]?.finishedSource == .playback)
+            let replay = LibraryStore.reducing(ended, id: "fixture", seconds: head, duration: duration, finished: false)!
+            precondition(replay["fixture"]?.finished == true && replay["fixture"]?.replaySeconds == head)
         }
-        print("ok  seek-only vs actual playback: 15-second finished boundary unchanged")
+        print("ok  paused seek, near-end checkpoint, natural EOF and replay (8/90/120/600s)")
 
         let sample = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "fixtures/point-listen/episodes/point-listen-isolated")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

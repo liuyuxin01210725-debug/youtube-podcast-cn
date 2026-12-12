@@ -77,6 +77,10 @@ test-continue-ux:
 			ios/PrivateListen/PrivateListen/DiscoverCatalog.swift \
 			ios/PrivateListen/Shared/InboxDrop.swift \
 			ios/PrivateListen/PrivateListen/ContinueListening.swift \
+			ios/PrivateListen/PrivateListen/OSSConfig.swift \
+			ios/PrivateListen/PrivateListen/OSSLibraryClient.swift \
+			ios/PrivateListen/PrivateListen/OSSEpisodePuller.swift \
+			ios/PrivateListen/PrivateListen/ArtworkImageValidator.swift \
 			ios/PrivateListen/PrivateListen/LibraryShelf.swift \
 			ios/PrivateListen/PrivateListenTests/LibraryListProbe.swift && \
 		/tmp/library-list-probe; \
@@ -102,6 +106,7 @@ test-player-listen-note-ui:
 		"$$SWIFTC" -parse-as-library -o /tmp/listen-note-editor-policy-probe \
 			ios/PrivateListen/PrivateListen/ListenNoteEditorPolicy.swift \
 			ios/PrivateListen/PrivateListen/ListenNoteStore.swift \
+			ios/PrivateListen/PrivateListen/ListenAlongNoteStore.swift \
 			ios/PrivateListen/PrivateListen/ListenNoteDownstream.swift \
 			ios/PrivateListen/PrivateListen/ListenNoteCompat.swift \
 			ios/PrivateListen/PrivateListen/Episode.swift \
@@ -124,7 +129,7 @@ test-library-snapshot:
 	printf '{"id":"ep-adapter"}' > "$$tmp/adapter-payloads/episode.json" && \
 	python3.12 scripts/push_staging_adapter.py --documents "$$tmp/adapter-docs" --tx adapter-tx-1 --id ep-adapter --title "Adapter Episode" --payloads "$$tmp/adapter-payloads" && \
 	python3.12 -m unittest tests.test_push_staging_adapter && \
-	swiftc -parse-as-library -o "$$tmp/library-snapshot" \
+	swiftc $(SNAPSHOT_SWIFTFLAGS) -parse-as-library -o "$$tmp/library-snapshot" \
 		ios/PrivateListen/PrivateListen/LibraryStore.swift \
 		ios/PrivateListen/PrivateListen/LibrarySnapshot.swift \
 		ios/PrivateListen/PrivateListen/Episode.swift \
@@ -132,12 +137,16 @@ test-library-snapshot:
 		ios/PrivateListen/PrivateListen/PendingTranscript.swift \
 		ios/PrivateListen/Shared/InboxDrop.swift \
 		ios/PrivateListen/PrivateListen/ContinueListening.swift \
+		ios/PrivateListen/PrivateListen/OSSConfig.swift \
+		ios/PrivateListen/PrivateListen/OSSLibraryClient.swift \
+		ios/PrivateListen/PrivateListen/OSSEpisodePuller.swift \
+		ios/PrivateListen/PrivateListen/ArtworkImageValidator.swift \
 		ios/PrivateListen/PrivateListen/NortonDeviceFourProbe.swift \
 		ios/PrivateListen/PrivateListenUnitTests/LibrarySnapshotChecks.swift \
 		ios/PrivateListen/PrivateListenTests/LibrarySnapshotProbe.swift && \
 	"$$tmp/library-snapshot" --adapter-documents "$$tmp/adapter-docs" $(if $(MIGRATION_FIXTURE),--migration-fixture "$(MIGRATION_FIXTURE)") $(if $(SNAPSHOT_FIXTURE_DOCUMENTS),"$(SNAPSHOT_FIXTURE_DOCUMENTS)")
 
-# 第四十八关：导读页顶部提示——无点段 / 点段读不出时同一句「尚无可用点段索引，以下仅供阅读。」；正常可读点段无提示。
+# 第四十八关：导读页顶部提示——无点段 / 点段读不出时同一句「暂不支持跳听，以下仅供阅读。」；正常可读点段无提示。
 # macOS 用 App 原依赖全集编译；Linux 没有 AVFoundation / CryptoKit，用 scripts/guide_index_banner_linux_stubs.swift 同模块替身。
 test-guide-index-banner:
 	@SWIFTC=$$(command -v swiftc || true); \
@@ -192,7 +201,10 @@ test-point-listen:
 		fi; \
 		echo "skip point-listen audio checks (requires macOS + swiftc)"; \
 	else \
-		swiftc -parse-as-library -o /tmp/point-listen-checks \
+		tmp=$$(mktemp -d) || exit 1; trap 'rm -rf "$$tmp"' EXIT; \
+		$(PYTHON) -B scripts/article_listen_pipeline.py package --job fixtures/article-listen/kin-mini --out "$$tmp/kin" > /dev/null && \
+		cp fixtures/article-listen/kin-mini/audio/output.mp3 "$$tmp/kin/output.mp3" && \
+		swiftc -parse-as-library -o "$$tmp/checks" \
 		ios/PrivateListen/PrivateListen/ExtractionModels.swift \
 		ios/PrivateListen/PrivateListen/ExtractSchemaMap.swift \
 		ios/PrivateListen/PrivateListen/MockExtractor.swift \
@@ -214,7 +226,7 @@ test-point-listen:
 		ios/PrivateListen/PrivateListen/ArtworkImageValidator.swift \
 		ios/PrivateListen/Shared/InboxDrop.swift \
 		ios/PrivateListen/PrivateListenTests/PointListenChecks.swift && \
-		/tmp/point-listen-checks; \
+		"$$tmp/checks" fixtures/point-listen/episodes/point-listen-isolated "$$tmp/kin"; \
 	fi
 
 # 声间装机 / 宣称可听前必须跑。没有平台/编译器则失败，不能跳过；真机 UI 四连另验。

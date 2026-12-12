@@ -64,7 +64,7 @@ struct GuideIndexBannerChecks {
             print("fixture \(name): state=\(o.state) banner=\(o.banner ?? "-") rows=\(o.rows)")
         }
 
-        let unified = "尚无可用点段索引，以下仅供阅读。"
+        let unified = "暂不支持跳听，以下仅供阅读。"
         // 第五十四关：点段已读出、后续核实失败的导读顶部句。
         let laterFailPlain = "本集暂时无法确认，暂不支持跳听"
 
@@ -101,21 +101,21 @@ struct GuideIndexBannerChecks {
               !unified.contains("成片绑定") && !unified.contains("无法核实"))
 
         // 第四十九关：条目小标签在「无可读点段」时与顶部提示同口径。
-        let label = "尚无可用点段索引"
+        let label = "暂不支持跳听"
         let absentLabels = rowLabels(root.appendingPathComponent("absent"))
         let unreadableLabels = rowLabels(root.appendingPathComponent("unreadable"))
         let readableLabels = rowLabels(root.appendingPathComponent("readable"))
         for (name, labels) in [("absent", absentLabels), ("unreadable", unreadableLabels), ("readable", readableLabels)] {
             print("row labels \(name): \(labels.map { $0 ?? "-" })")
         }
-        check("absent: 每条目前小标签 = 「尚无可用点段索引」",
+        check("absent: 每条目前小标签 = 「暂不支持跳听」",
               !absentLabels.isEmpty && absentLabels.allSatisfy { $0 == label })
-        check("unreadable: 每条目前小标签 = 「尚无可用点段索引」",
+        check("unreadable: 每条目前小标签 = 「暂不支持跳听」",
               !unreadableLabels.isEmpty && unreadableLabels.allSatisfy { $0 == label })
         check("absent 与 unreadable 小标签一致", absentLabels == unreadableLabels)
         check("小标签是顶部提示的前半句（同口径）",
               GuideIndexBanner.noReadablePoints == label + "，以下仅供阅读。")
-        check("readable: 小标签不出现「尚无可用点段索引」（点段已读出）",
+        check("readable: 小标签不出现「暂不支持跳听」（点段已读出）",
               !readableLabels.isEmpty && !readableLabels.contains(label))
         check("index == nil 时 refusal 不再返回旧「尚无成片绑定索引」",
               PointListening.noReadablePointsLabel == label
@@ -159,14 +159,14 @@ struct GuideIndexBannerChecks {
             let ep = PointListening.episodeNotJumpableLabel
             let one = PointListening.rowNotJumpableLabel
             let r0 = rows0[0]
-            check("第五十关 对照：readable + 对齐句轴 + 成片哈希 → 首条可跳（小标签为 ▶ 时间）", label(r0) == nil)
+            check("第五十关 对照：readable + 对齐句轴 + 成片哈希 → 首条可跳（小标签为时间）", label(r0) == nil)
             check("第五十关 对照：readable 所有条目可跳", rows0.allSatisfy { label($0) == nil })
 
             // 整集类
             var stale = packet0; stale.status = .stale
             check("第五十关 1 提炼包 stale → 整集「\(ep)」", label(r0, packet: stale) == ep)
-            check("第五十关 2 index == nil → 仍「尚无可用点段索引」（四十九，不变）",
-                  label(r0, useNilIndex: true) == "尚无可用点段索引")
+            check("第五十关 2 index == nil → 仍「暂不支持跳听」（四十九，不变）",
+                  label(r0, useNilIndex: true) == "暂不支持跳听")
             var otherPacket = index0u; otherPacket.packetId = "some-other-packet"
             check("第五十关 3 点段不属于当前提炼包 → 整集「\(ep)」", label(r0, index: otherPacket) == ep)
             var oldHash = index0u; oldHash.transcriptHash = "0000000000000000"
@@ -223,7 +223,7 @@ struct GuideIndexBannerChecks {
                   ep == "本集暂不支持跳听" && one == "本条暂不支持跳听" && !oldWords.contains(ep))
         }
 
-        // 第五十一关：本集不可用（episode.unavailableReason != nil）时，导读页顶部不再说「尚无可用点段索引」。
+        // 第五十一关：本集不可用（episode.unavailableReason != nil）时，导读页顶部不再说「暂不支持跳听」。
         // 镜像 ExtractDetailSection：indexURL = unavailable ? nil : publishedAsset(...)；
         // verify() 在 loaded == nil 时 verificationError = GuideIndexBanner.message(index:state, episodeUnavailable:)。
         do {
@@ -240,12 +240,12 @@ struct GuideIndexBannerChecks {
                     print("第五十一关 fixture=\(fixture) episodeUnavailable=\(epUnavailable) 顶部=\(top ?? "-")")
                     if epUnavailable {
                         check("第五十一关 \(fixture) + 本集不可用 → 顶部「\(unavailableTop)」", top == unavailableTop)
-                        check("第五十一关 \(fixture) + 本集不可用 → 顶部不再说「尚无可用点段索引」",
-                              !(top ?? "").contains("尚无可用点段索引"))
+                        check("第五十一关 \(fixture) + 本集不可用 → 顶部不再说「暂不支持跳听」",
+                              !(top ?? "").contains("暂不支持跳听"))
                     }
                 }
             }
-            check("第五十一关 本集可用 + 无点段 → 顶部仍「尚无可用点段索引，以下仅供阅读。」（四十八不变）",
+            check("第五十一关 本集可用 + 无点段 → 顶部仍「暂不支持跳听，以下仅供阅读。」（四十八不变）",
                   GuideIndexBanner.message(index: .absent, episodeUnavailable: false) == unified
                     && GuideIndexBanner.message(index: .presentUnreadable) == unified)
             check("第五十一关 本集可用 + 点段已读出后续核实失败 → 顶部跳听失败句（第五十四关人话）",
@@ -259,7 +259,7 @@ struct GuideIndexBannerChecks {
         do {
             let shared = PointListening.changedFinalAudioCannotJumpHere
             print("第五十二关 共用「成片已变化」句=\(shared)")
-            check("第五十二关 共用句 = 「成片已变化，暂时无法跳到这里」", shared == "成片已变化，暂时无法跳到这里")
+            check("第五十二关 共用句 = 「内容已变化，暂时无法跳到这里」", shared == "内容已变化，暂时无法跳到这里")
             check("第五十二关 共用句不再说「或无法定位」/「请重新打开本集核对」/「该精选」",
                   !shared.contains("或无法定位") && !shared.contains("请重新打开本集核对") && !shared.contains("精选"))
             check("第五十二关 与五十一顶部「本集暂时无法播放」不同句（跳听被拒 ≠ 本集不可播）",

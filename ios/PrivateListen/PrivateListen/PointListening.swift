@@ -96,7 +96,26 @@ enum PointListening {
     /// 第四十九关：无可读点段（index == nil：库里无 point-listen.json，或文件在但 App 严格解码读不出，
     /// 导读页 verify() 都不会装入 index）时，导读页每条目前的小标签。
     /// 与顶部提示 `GuideIndexBanner.noReadablePoints` 同口径，只取前半句，避免小标签过长。
-    static let noReadablePointsLabel = "尚无可用点段索引"
+    static let noReadablePointsLabel = "暂不支持跳听"
+
+    /// The transport rounds to microseconds. A different id or end time does not move the playhead.
+    static func landingTick(_ start: Double) -> Double {
+        (start * 1_000_000).rounded()
+    }
+
+    struct Landings {
+        private var starts = Set<Double>()
+        private var chapters = Set<String>()
+
+        mutating func accept(start: Double, chapter: String? = nil) -> Bool {
+            guard start.isFinite, start >= 0 else { return false }
+            let tick = landingTick(start)
+            guard !starts.contains(tick) else { return false }
+            if let chapter, !chapters.insert(chapter).inserted { return false }
+            starts.insert(tick)
+            return true
+        }
+    }
 
     /// Re-read the body and sentence axis at the transport boundary.
     static func currentRefusal(
@@ -124,7 +143,8 @@ enum PointListening {
     static func guideRows(
         packet: ExtractionPacket,
         index: PointListenIndex?,
-        isTextReading: Bool
+        isTextReading: Bool,
+        refusal: (ListenViewpoint) -> String? = { _ in nil }
     ) -> [GuideRow] {
         guard isTextReading else {
             return rows(packet: packet, index: index).map {
@@ -144,7 +164,7 @@ enum PointListening {
         if let index {
             let baseRows = rows(packet: packet, index: index)
             var sectionRows: [GuideRow] = []
-            var seenKeys = Set<String>()
+            var positions: [String: Int] = [:]
 
             for row in baseRows {
                 guard let resolved = textSectionMeta(
@@ -154,8 +174,15 @@ enum PointListening {
                 ) else {
                     continue
                 }
-                if seenKeys.insert(resolved.key).inserted {
-                    sectionRows.append(GuideRow(row: row, displayTitle: resolved.title))
+                let item = GuideRow(row: row, displayTitle: resolved.title)
+                if let position = positions[resolved.key] {
+                    // Keep the original row and star identity unless only its sibling is bound.
+                    if refusal(sectionRows[position].row) != nil, refusal(row) == nil {
+                        sectionRows[position] = item
+                    }
+                } else {
+                    positions[resolved.key] = sectionRows.count
+                    sectionRows.append(item)
                 }
             }
 
@@ -261,7 +288,12 @@ enum PointListening {
     static func jumpableCount(
         rows: [ListenViewpoint], refusal: (ListenViewpoint) -> String?
     ) -> Int {
-        rows.filter { refusal($0) == nil }.count
+        var landings = Landings()
+        return rows.reduce(into: 0) { count, row in
+            if refusal(row) == nil, let start = row.tStart, landings.accept(start: start) {
+                count += 1
+            }
+        }
     }
 
     /// 第五十关：导读页每条目前的小标签，其余 refusal 分支按「整集 / 单条」两套口径归并为人话
@@ -295,7 +327,7 @@ enum PointListening {
     /// 导读页顶部（ExtractDetailSection，jumpRefused）与播放页精选区（PlayerView.jumpToPick）共用这一句，
     /// 旧两句：「成片已变化或无法定位，请重新打开本集核对。」/「成片已变化，无法跳到该精选」。
     /// `currentRefusal` 在译稿快照读不出时的返回值也用它（各调用方只判 nil / 非 nil，不展示）。
-    static let changedFinalAudioCannotJumpHere = "成片已变化，暂时无法跳到这里"
+    static let changedFinalAudioCannotJumpHere = "内容已变化，暂时无法跳到这里"
 
     static func refusal(
         row: ListenViewpoint, index: PointListenIndex?, packet: ExtractionPacket,

@@ -307,7 +307,7 @@ enum LibraryShelf {
         if let extra {
             let trimmed = extra.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                let emphasized = trimmed.contains("要点") || trimmed == "已提炼"
+                let emphasized = trimmed.contains("要点") || trimmed.contains("小节")
                 marks.append(.text(trimmed, emphasized: emphasized))
             }
         }
@@ -643,7 +643,7 @@ enum LibraryShelf {
         sectionBucket: SourceBucket?,
         selectedFilter: Chip = .all
     ) -> Bool {
-        let subLabel = ArtworkImage.placeholderLabels(from: title, explicitShow: explicitShow).subLabel
+        let subLabel = (EpisodeTitleParser.clean(title: title, explicitShow: explicitShow).show ?? "声间")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !subLabel.isEmpty else { return false }
         if case .show(let selectedShow) = selectedFilter {

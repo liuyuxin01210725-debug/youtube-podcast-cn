@@ -253,6 +253,7 @@ def apply_incremental_backfill(
                 stage = Path(tmp)
                 _copy_old_object_files(old_dir, stage, old_files)
                 kept_published_extracts: set[str] = set()
+                recheck_stale_requests: set[str] = set()
                 pending_point_listen_raw: bytes | None = None
                 for fname, raw_bytes in sidecar_map.items():
                     if fname not in SIDECAR_FILES:
@@ -275,6 +276,12 @@ def apply_incremental_backfill(
                             existing_info['packet'], incoming_info['packet'],
                         ):
                             kept_published_extracts.add(fname)
+                            # Keep the published body. If this exact packet was flagged stale,
+                            # recheck it against the staged transcript even when only the
+                            # extract was supplied. A matching ready packet stays ready.
+                            if (incoming_info['packet'].get('status') == 'stale'
+                                    and incoming_info['packet_id'] == existing_info['packet_id']):
+                                recheck_stale_requests.add(fname)
                             continue
                     if target_path.exists() or target_path.is_symlink():
                         target_path.unlink()
@@ -478,9 +485,8 @@ def apply_incremental_backfill(
                         episode_id=ep_id,
                     )
                     if staged_transcript_hash is not None:
-                        if wrote_transcript and (
-                            ext_name not in sidecar_map or ext_name in kept_published_extracts
-                        ):
+                        inherited = ext_name not in sidecar_map or ext_name in kept_published_extracts
+                        if ext_name in recheck_stale_requests or (wrote_transcript and inherited):
                             preserve_extract_on_republish(
                                 stage,
                                 new_transcript_hash=staged_transcript_hash,

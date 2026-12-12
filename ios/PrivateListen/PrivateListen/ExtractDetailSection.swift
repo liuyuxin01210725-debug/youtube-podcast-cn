@@ -66,7 +66,8 @@ private struct PointListenTimeline: View {
         let allGuideRows = PointListening.guideRows(
             packet: packet,
             index: index,
-            isTextReading: episode.isTextReading
+            isTextReading: episode.isTextReading,
+            refusal: refusal
         )
         let allRows = allGuideRows.map(\.row)
         let jumpableCount = PointListening.jumpableCount(rows: allRows, refusal: refusal)
@@ -85,13 +86,9 @@ private struct PointListenTimeline: View {
                         .font(WarmPaperFont.guideSectionTitle())
                         .foregroundStyle(WarmPaperColor.inkPrimary)
 
-                    Text("\(jumpableCount)")
-                        .font(.system(size: 13).monospacedDigit())
-                        .foregroundStyle(WarmPaperColor.inkTertiary)
-
-                    if packet.status == .stale {
-                        Text(ExtractDisplay.detailStatusLabel(packet))
-                            .font(.system(size: 12))
+                    if jumpableCount > 0 {
+                        Text("\(jumpableCount)")
+                            .font(.system(size: 13).monospacedDigit())
                             .foregroundStyle(WarmPaperColor.inkTertiary)
                     }
 
@@ -110,7 +107,11 @@ private struct PointListenTimeline: View {
                     .accessibilityLabel(filterStarredOnly ? "显示全部要点" : "仅看星标要点")
                 }
 
-                if let error = verificationError ?? (jumpRefused ? PointListening.changedFinalAudioCannotJumpHere : nil) {
+                if packet.status == .stale, episode.unavailableReason == nil {
+                    Text(ExtractDisplay.detailStatusLabel(packet))
+                        .font(WarmPaperFont.meta())
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
+                } else if let error = verificationError ?? (jumpRefused ? PointListening.changedFinalAudioCannotJumpHere : nil) {
                     Text(error)
                         .font(.system(size: 12.5))
                         .foregroundStyle(WarmPaperColor.inkSecondary)
@@ -149,6 +150,7 @@ private struct PointListenTimeline: View {
                          indexVersion: PlayerReading.assetVersion(PointListening.indexFileName, for: episode),
                          transcriptVersion: PlayerReading.transcriptVersion(for: episode),
                          transcriptHash: transcriptHash)) { await verify() }
+        .onChange(of: episode.mediaKey) { _, _ in jumpRefused = false }
     }
 
     private func timelineItem(_ row: ListenViewpoint, displayTitle: String) -> some View {
@@ -163,66 +165,54 @@ private struct PointListenTimeline: View {
                 .frame(width: 8, height: 8)
                 .padding(.top, 6)
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .center, spacing: 8) {
-                    if let start = row.tStart, reason == nil {
-                        Text("▶ \(listenClock(start))")
-                            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(WarmPaperColor.accentPrimary)
-                    } else if let reason {
-                        Text(reason)
-                            .font(.system(size: 12))
-                            .foregroundStyle(WarmPaperColor.inkTertiary)
-                    }
-
-                    Spacer(minLength: 0)
-
-                    Button {
-                        pointStars.toggle(
-                            workId: episode.id,
-                            pointId: pointID,
-                            kind: row.sourceKind ?? "viewpoint"
-                        )
-                    } label: {
-                        Image(systemName: isStarred ? "star.fill" : "star")
-                            .font(.system(size: 14))
-                            .foregroundStyle(isStarred ? WarmPaperColor.accentPrimary : WarmPaperColor.starInactive)
-                            .frame(width: 28, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    // 第一百零三关：读屏与屏幕不一致。旧读屏不论要点是否已收藏都念「收藏要点」，
-                    // 已收藏（实心星）时读屏用户听不出状态，再点其实是取消收藏。
-                    // 新：已收藏时念「取消收藏要点」并标「已选中」，与播放页整集星标「取消星标」同口径。
-                    .accessibilityLabel(isStarred ? "取消收藏要点" : "收藏要点")
-                    .accessibilityAddTraits(isStarred ? .isSelected : [])
-                }
-
+            HStack(alignment: .top, spacing: 8) {
                 Button {
                     jumpRefused = !jump(row)
                     if jumpRefused { onRefusedJump() }
                 } label: {
-                    Text(displayTitle)
-                        .font(.system(size: 15.5, weight: .regular))
-                        .foregroundStyle(WarmPaperColor.inkPrimary)
-                        .lineSpacing(6)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let start = row.tStart, reason == nil {
+                            Text(listenClock(start))
+                                .font(WarmPaperFont.timecode())
+                                .foregroundStyle(WarmPaperColor.accentPrimary)
+                        } else if let reason, packet.status != .stale, verificationError == nil {
+                            Text(reason)
+                                .font(WarmPaperFont.meta())
+                                .foregroundStyle(WarmPaperColor.inkSecondary)
+                        }
+                        Text(displayTitle)
+                            .font(.system(size: 15.5))
+                            .foregroundStyle(WarmPaperColor.inkPrimary)
+                            .lineSpacing(6)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(reason != nil || playbackJumpBlocked)
+                .opacity(playbackJumpBlocked ? 0.35 : 1)
+                .accessibilityIdentifier("point-listen-\(row.id)")
+                .accessibilityHint(reason ?? playbackBlockedReason ?? (playbackJumpBlocked ? "" : "跳到这一句对应处，暂停时仅定位不出声"))
+
+                Button {
+                    pointStars.toggle(
+                        workId: episode.id,
+                        pointId: pointID,
+                        kind: row.sourceKind ?? "viewpoint"
+                    )
+                } label: {
+                    Image(systemName: isStarred ? "star.fill" : "star")
+                        .font(.system(size: 15))
+                        .foregroundStyle(isStarred ? WarmPaperColor.accentPrimary : WarmPaperColor.starInactive)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                // 第一百零四关（点了没反应）：旧只在 reason（本集不可用 / 点段不可跳）时禁用；
-                // 播放器 errorText（这段音频打不开 / 音频还在从 iCloud 下载 / 未能恢复上次播放位置）时，
-                // 点击经 onJumpViewpoint → performPolicySeek 不看 errorText，落到 player.seek 早退，
-                // 且 jump 返回 true 不出拒绝提示。导读 Tab 播放器默认折叠，错误区也不显示。
-                // 新：与听中笔记跳播（第八十四关）同口径，播放器有错误时置灰禁用；读屏改读该错误句。
-                .disabled(reason != nil || playbackJumpBlocked)
-                // 挡住时 0.35，能跳时 1。
-                .opacity(playbackJumpBlocked ? 0.35 : 1)
-                .accessibilityIdentifier("point-listen-\(row.id)")
-                // 第一百一十二关：禁用且没有原因句时不念「跳到…」；hint 为空时读屏只念屏幕上的要点正文。
-                .accessibilityHint(reason ?? playbackBlockedReason ?? (playbackJumpBlocked ? "" : "跳到这一句对应处，暂停时仅定位不出声"))
+                .accessibilityLabel(isStarred ? "取消收藏要点" : "收藏要点")
+                .accessibilityAddTraits(isStarred ? .isSelected : [])
+                .accessibilityIdentifier("point-star-\(row.id)")
             }
         }
     }
@@ -314,8 +304,8 @@ private struct PointListenTimeline: View {
         verificationError = nil
         let (indexState, loadedIndex) = GuideIndexBanner.readIndex(at: indexURL)
         guard let loaded = loadedIndex else {
-            // 无点段 / 点段读不出：同一句「无可读点段，回退导读」提示（第四十八关）。
-            // 第五十一关：本集不可用时先说本集无法播放，不再说「尚无可用点段索引」。
+            // 索引缺失或无法解析时，只展示阅读提示。
+            // 第五十一关：本集不可用时先说本集无法播放，不再说「暂不支持跳听」。
             verificationError = GuideIndexBanner.message(
                 index: indexState,
                 episodeUnavailable: episode.unavailableReason != nil,

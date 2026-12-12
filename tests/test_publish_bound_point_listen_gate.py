@@ -239,8 +239,10 @@ def test_repeated_text_requires_both_endpoints_from_the_same_occurrence(tmp_path
     job = tmp_path / 'jobs' / 'ep-repeated'
     library = tmp_path / 'library'
     _, index = _prepare_job(job, [
-        _line('s1', _FIRST, 0, 1), _line('s2', _FIRST, 1, 2), _line('s3', _SECOND, 1, 2),
+        _line('s1', _FIRST, 0, 1), _line('s2', _FIRST, 1, 2), _line('s3', _SECOND, 0, 1),
     ])
+    # Keep the second pick distinct from the accepted second occurrence of _FIRST.
+    index['viewpoints'][1].update(t_start=0.0, t_end=1.0)
     index['viewpoints'][0]['t_start'], index['viewpoints'][0]['t_end'] = hand_window
     source = job / _PL
     _write_json(source, index)
@@ -249,6 +251,16 @@ def test_repeated_text_requires_both_endpoints_from_the_same_occurrence(tmp_path
         generator.assert_not_called()
     else:
         _assert_rejected(job, library, generator, source=source)
+
+
+def test_different_sentences_with_same_start_do_not_make_two_picks(tmp_path, generator):
+    job = tmp_path / 'jobs' / 'ep-one-landing'
+    _, index = _prepare_job(job, [_line('s1', _FIRST, 0, 1), _line('s2', _SECOND, 0, 2)])
+    index['viewpoints'][1].update(t_start=0.0)
+    source = job / _PL
+    _write_json(source, index)
+    _assert_rejected(job, tmp_path / 'library', generator, source=source,
+                     message='精选合格候选不足 2 条（当前 1 个不同落点）')
 
 
 def test_unique_short_line_cannot_be_stretched_to_make_a_pick(tmp_path, generator):

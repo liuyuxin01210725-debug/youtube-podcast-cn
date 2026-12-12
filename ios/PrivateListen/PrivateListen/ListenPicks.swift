@@ -22,10 +22,28 @@ enum ListenPicks {
         case method(ExtractMethod)
         case quote(ExtractQuote)
         case openQuestion(ExtractOpenQuestion)
+
+        var chapterID: String? {
+            switch self {
+            case .claim(let claim):
+                return TranscriptFingerprint.stripped(claim.attrs?["chapter_id"])
+            case .method(let method) where method.pointType == "article_chapter":
+                return TranscriptFingerprint.stripped(method.params?["chapter_id"])
+            default:
+                return nil
+            }
+        }
+
+        var isChapterHeading: Bool {
+            if case .method(let method) = self { return method.pointType == "article_chapter" }
+            return false
+        }
     }
 
     private struct Candidate {
         let pick: ListenPick
+        let chapter: String?
+        let isChapterHeading: Bool
         let isConfirmed: Bool
         let isHighDistinction: Bool
         let hasValidSpan: Bool
@@ -44,6 +62,17 @@ enum ListenPicks {
             return "依据片段约 \(minutes) 分"
         }
         return "依据片段约 \(minutes) 分 \(secs) 秒"
+    }
+
+    /// Old article indexes can repeat a verified section as a takeaway and a chapter heading.
+    /// Keep one highlight per landing. Do not discard any transcript lines or change star IDs.
+    static func distinctTextNodes(_ verified: [ListenViewpoint], packet: ExtractionPacket) -> [ListenViewpoint] {
+        var landings = PointListening.Landings()
+        return verified.filter { node in
+            guard let start = node.tStart else { return false }
+            let match = uniqueSlotMatch(for: node, in: packet)
+            return landings.accept(start: start, chapter: match.chapterID)
+        }
     }
 
     static func select(
@@ -118,6 +147,8 @@ enum ListenPicks {
             candidates.append(
                 Candidate(
                     pick: pick,
+                    chapter: match.chapterID,
+                    isChapterHeading: match.isChapterHeading,
                     isConfirmed: isConfirmedMatch(match),
                     isHighDistinction: isHighDistinctionMatch(match),
                     hasValidSpan: hasValidSpan,
@@ -126,14 +157,17 @@ enum ListenPicks {
             )
         }
 
-        guard candidates.count >= minCount else { return [] }
-        if candidates.count <= maxCount {
-            return candidates.map(\.pick).sorted {
-                $0.tStart == $1.tStart ? $0.id < $1.id : $0.tStart < $1.tStart
-            }
+        // Deduplicate only after validating each candidate. Even the small-list fast path
+        // and the final gap fallback must have at least two distinct destinations.
+        var landings = PointListening.Landings()
+        let prioritized = candidates.sorted(by: higherPriority).filter {
+            landings.accept(start: $0.pick.tStart, chapter: $0.chapter)
+        }
+        guard prioritized.count >= minCount else { return [] }
+        if prioritized.count <= maxCount {
+            return prioritized.map(\.pick).sorted { $0.tStart < $1.tStart }
         }
 
-        let prioritized = candidates.sorted(by: higherPriority)
         let minGap = max(15.0, min(90.0, duration * 0.12))
         var chosen: [Candidate] = []
 
@@ -303,6 +337,7 @@ enum ListenPicks {
     }
 
     private static func higherPriority(_ lhs: Candidate, _ rhs: Candidate) -> Bool {
+        if lhs.isChapterHeading != rhs.isChapterHeading { return !lhs.isChapterHeading }
         if lhs.isConfirmed != rhs.isConfirmed { return lhs.isConfirmed }
         if lhs.isHighDistinction != rhs.isHighDistinction { return lhs.isHighDistinction }
         if lhs.hasValidSpan != rhs.hasValidSpan { return lhs.hasValidSpan }

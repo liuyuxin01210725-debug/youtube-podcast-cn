@@ -159,6 +159,8 @@ class PlayerModelWiringTests(unittest.TestCase):
         self.assertIn("podcastProgress.persistPlayhead(", ended_fn)
         self.assertIn("wasPlaying: true", ended_fn)
         self.assertNotIn("podcastProgress.observe(", ended_fn)
+        self.assertIn("onProgress(currentID, current, duration, false)", checkpoint_fn)
+        self.assertIn("onProgress?(currentID, current, duration, true)", ended_fn)
 
         time_update_fn = self._slice_function(source, "private func handleTimeUpdate()")
         self.assertIn("observeTimeUpdate(seconds: seconds, isPlaying: isPlaying || player.rate > 0)", time_update_fn)

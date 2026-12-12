@@ -20,8 +20,8 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         app.buttons["guide.fixture.moveA"].tap()
         XCTAssertTrue(a.isEnabled, "A must still be actionable from the old guide snapshot")
         a.tap()
-        XCTAssertTrue(app.staticTexts["成片已变化，暂时无法跳到这里"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["本条暂不支持跳听"].exists)
+        XCTAssertTrue(app.staticTexts["内容已变化，暂时无法跳到这里"].waitForExistence(timeout: 5))
+        XCTAssertTrue(a.label.contains("本条暂不支持跳听"))
         XCTAssertEqual(count.label, "0")
         XCTAssertFalse(a.isEnabled)
         XCTAssertTrue(b.isEnabled)
@@ -34,6 +34,56 @@ final class ListenPicksAndFollowUITests: XCTestCase {
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
+    }
+
+    func testGuideTimestampAndTextSeekWhilePausedAndStarStaysIndependent() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-OpenSyntheticListenPicksFixture", "-ResetDismissedListenPicks"]
+        app.launch()
+        let guide = app.buttons["player.tabs.guide"]
+        let clock = app.staticTexts["player.elapsed"]
+        let transport = app.buttons["player.transport"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 15))
+        XCTAssertEqual(try seconds(clock), 0)
+        guide.tap()
+        let row = app.buttons["point-listen-B"]
+        let star = app.buttons["point-star-B"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: row)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
+        XCTAssertTrue(row.label.contains("0:18") && row.label.contains("合成观点 B"))
+        XCTAssertFalse(row.label.contains("▶"))
+        XCTAssertNotEqual(transport.label, "暂停")
+        let starLabel = star.label
+        star.tap()
+        XCTAssertNotEqual(star.label, starLabel)
+        star.tap()
+        XCTAssertEqual(star.label, starLabel)
+        let back = app.buttons["player.seek.returnBack"]
+        let notice = app.staticTexts["player.seek.notice"]
+        XCTAssertFalse(back.exists || notice.exists)
+
+        // The guide collapses the transport clock. Verify both taps using its shared notice.
+        func waitForNotice(_ text: String) {
+            let expected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", text), object: notice)
+            XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 5), .completed)
+        }
+        for dy in [0.12, 0.75] {
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: dy)).tap()
+            waitForNotice("已定位到 0:18")
+            XCTAssertNotEqual(transport.label, "暂停")
+            XCTAssertTrue(back.isHittable && back.label.contains("0:00"))
+            XCTAssertEqual(star.label, starLabel)
+            if dy > 0.5 {
+                app.buttons["player.tabs.captions"].tap()
+                XCTAssertTrue(back.isHittable)
+                XCTAssertEqual(try seconds(clock), 18)
+            }
+            back.tap()
+            waitForNotice("已定位到 0:00")
+            XCTAssertFalse(back.exists)
+            XCTAssertNotEqual(transport.label, "暂停")
+        }
+        XCTAssertEqual(try seconds(clock), 0)
     }
 
     func testValidMultiPickSelectsACEAndJumpsAccuratelyWithoutFinishing() throws {

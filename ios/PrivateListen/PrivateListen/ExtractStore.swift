@@ -27,7 +27,8 @@ final class ExtractStore: ObservableObject {
         var transcriptHash: String?
     }
     private let supportRoot: URL?
-    private let listBadgeDensityCap = 3
+    // Reloading can change the index or sentence times without changing the packet id.
+    private(set) var listRevision = 0
 
     init(supportRoot: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first) {
         self.supportRoot = supportRoot
@@ -60,25 +61,17 @@ final class ExtractStore: ObservableObject {
         }
     }
 
-    func badge(for id: String, densityUsed: inout Int) -> String? {
-        guard let packet = packet(for: id) else { return nil }
-        switch packet.status {
-        case .stale: return "需重抽"
-        case .queued: return "提炼排队"
-        case .running: return "提炼中"
-        case .failed:
-            if packet.failureReason == "cancelled_unstar" { return nil }
-            if packet.failureReason == "no_transcript" { return "缺译稿" }
-            return "提炼失败"
-        case .ready:
-            if ExtractDisplay.isPlaceholderDeep(packet) { return "提炼失败" }
-            if packet.mode == .light { return nil }
-            let n = packet.visiblePointCount
-            if n <= 0 { return "已提炼" }
-            if densityUsed >= listBadgeDensityCap { return "已提炼" }
-            densityUsed += 1
-            return "\(n)要点"
-        }
+    struct BadgeSource: Equatable {
+        let episode: Episode
+        let packet: ExtractionPacket
+        let revision: Int
+    }
+
+    func badgeSource(for episode: Episode) -> BadgeSource? {
+        guard episode.pendingTranscript == nil, !episode.downloading, episode.unavailableReason == nil,
+              let packet = packet(for: episode.mediaKey), packet.status == .ready,
+              packet.mode != .light, ExtractDisplay.isShowable(packet) else { return nil }
+        return BadgeSource(episode: episode, packet: packet, revision: listRevision)
     }
 
     func load(episode: Episode) {
@@ -92,6 +85,7 @@ final class ExtractStore: ObservableObject {
             currentTranscriptHash: lastObservedTranscriptHash(for: episode)
         ) else { return }
         rememberIfShowable(episode.mediaKey, merged)
+        listRevision &+= 1
         packets[episode.mediaKey] = merged
     }
 
@@ -108,6 +102,7 @@ final class ExtractStore: ObservableObject {
         for (id, packet) in merged {
             rememberIfShowable(id, packet)
         }
+        listRevision &+= 1
         packets = merged
     }
 
@@ -189,7 +184,7 @@ final class ExtractStore: ObservableObject {
         }
     }
 
-    /// 听完近结尾（沿用 duration-15s）→ light；轻摘一览，点星可深抽。
+    /// 自然播放结束后补轻摘。
     /// 已有 deep 要点时不写轻摘，避免盖掉 `extract.json`。
     func maybeLightOnFinished(episode: Episode, seconds: Double, duration: Double) {
         guard episode.pendingTranscript == nil, !episode.isTextReading else { return }

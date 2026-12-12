@@ -610,17 +610,14 @@ final class LibraryStore: ObservableObject {
         return entry.seconds < 5 && !entry.finished
     }
 
-    /// Ordinary transport reports natural EOF. Point listening keeps the near-end rule
-    /// for unfinished episodes. A finished mark is never auto-demoted; mid-replay is
-    /// stored as a cursor. Migration keeps existing seconds/finished and leaves source unknown.
+    /// A checkpoint alone never finishes an episode, even in its last seconds.
+    /// Only natural EOF or an explicit archive completes it. Keep existing replay cursors.
     nonisolated static func reducing(_ progress: [String: ListenMark], id: String, seconds: Double, duration: Double, finished: Bool? = nil) -> [String: ListenMark]? {
         guard seconds.isFinite, seconds >= 0, !id.isEmpty else { return nil }
         let previous = progress[id]
-        let nearEnd = duration > 1 && seconds >= max(0, duration - 15)
         let mark: ListenMark
         if previous?.finished == true {
-            // Do not reuse the 15-second unfinished rule; an 8s replay at 0.45s
-            // is mid-cursor, not a second completion.
+            // Keep even a very short replay cursor until the end of this replay.
             let reachedEndAgain = finished == true
                 || (duration > 0 && seconds >= duration - (1.0 / 600))
             mark = ListenMark(
@@ -631,15 +628,8 @@ final class LibraryStore: ObservableObject {
             )
         } else if finished == true {
             mark = ListenMark(seconds: seconds, finished: true, finishedSource: .playback, replaySeconds: nil)
-        } else if let finished {
-            mark = ListenMark(seconds: seconds, finished: finished, finishedSource: nil, replaySeconds: nil)
         } else {
-            mark = ListenMark(
-                seconds: seconds,
-                finished: nearEnd,
-                finishedSource: nearEnd ? .playback : nil,
-                replaySeconds: nil
-            )
+            mark = ListenMark(seconds: seconds, finished: false, finishedSource: nil, replaySeconds: nil)
         }
         if previous == mark { return nil }
         var next = progress

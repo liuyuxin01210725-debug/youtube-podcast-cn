@@ -538,6 +538,29 @@ def _collect_qualified_point_listen_rows(index: dict, matched_packet: dict, dur:
     return qualified_rows
 
 
+def _distinct_pick_rows(rows: list[dict], packet: dict) -> list[dict]:
+    """Mirror the player's microsecond seek target and chapter identity, after validation."""
+    starts: set[int] = set()
+    chapters: set[str] = set()
+    distinct = []
+    for row in rows:
+        # All qualified starts are nonnegative. Swift rounds half a tick upward.
+        start = math.floor(float(row['t_start']) * 1_000_000 + 0.5)
+        _, item = _unique_slot_match(row, packet)
+        chapter = None
+        if item:
+            metadata = item.get('params') if item.get('point_type') == 'article_chapter' else item.get('attrs')
+            if isinstance(metadata, dict) and isinstance(metadata.get('chapter_id'), str):
+                chapter = metadata['chapter_id'].strip()
+        if start in starts or (chapter and chapter in chapters):
+            continue
+        starts.add(start)
+        if chapter:
+            chapters.add(chapter)
+        distinct.append(row)
+    return distinct
+
+
 def validate_point_listen(
     raw_bytes: bytes,
     *,
@@ -573,10 +596,8 @@ def validate_point_listen(
     if index.get('audio_sha256') != audio_sha256:
         raise SidecarError('精选索引 audio_sha256 与当前成片不匹配')
 
-    qualified_count = len(_collect_qualified_point_listen_rows(index, matched_packet, dur))
-    if qualified_count < _MIN_PICK_COUNT:
-        raise SidecarError(f'精选合格候选不足 {_MIN_PICK_COUNT} 条（当前 {qualified_count} 条）')
-
+    # Keep every row for sentence binding below, including duplicates with a bad span.
+    qualified_rows = _collect_qualified_point_listen_rows(index, matched_packet, dur)
     if transcript_summary is not None:
         try:
             require_first_publish_seekable_transcript(
@@ -598,6 +619,10 @@ def validate_point_listen(
             raise SidecarError(
                 '点段未绑定成片译稿句子', reason=POINT_LISTEN_UNBOUND_REASON,
             ) from SidecarError('\n'.join(unbound))
+
+    qualified_count = len(_distinct_pick_rows(qualified_rows, matched_packet))
+    if qualified_count < _MIN_PICK_COUNT:
+        raise SidecarError(f'精选合格候选不足 {_MIN_PICK_COUNT} 条（当前 {qualified_count} 个不同落点）')
 
     return {
         'index': index,
@@ -1191,7 +1216,7 @@ def build_point_listen_from_bound_segments(
                 title = (item.get('title') or '').strip() if isinstance(item.get('title'), str) else ''
                 steps = item.get('steps') if isinstance(item.get('steps'), list) else []
                 first_step = next((s.strip() for s in steps if isinstance(s, str) and s.strip()), '')
-                if title and first_step:
+                if title and first_step and title != first_step:
                     vp_text = f'{title}：{first_step}'
                 elif _trimmed_len(title) >= 8:
                     vp_text = title
@@ -1224,6 +1249,9 @@ def build_point_listen_from_bound_segments(
                 vp['span'] = span.strip()
             viewpoints.append(vp)
 
+    if packet.get('content_type') == 'article_listen':
+        # Claims precede chapter headings, so preserve the actual takeaway when both match.
+        viewpoints = _distinct_pick_rows(viewpoints, packet)
     if len(viewpoints) < _MIN_PICK_COUNT:
         return None
     candidate = {
@@ -1407,7 +1435,7 @@ def count_qualified_point_listen_viewpoints(
     extract_packets: list[dict],
     duration_sec: float | None,
 ) -> int | None:
-    """Count qualified point-listen rows against ready deep extract packets.
+    """Count distinct qualified destinations against ready deep extract packets.
 
     Returns None when the index cannot be matched or counted (invalid shape /
     missing ready deep packet / bad duration). Callers that only need a thinness
@@ -1419,7 +1447,10 @@ def count_qualified_point_listen_viewpoints(
         extract_packets=extract_packets,
         duration_sec=duration_sec,
     )
-    return None if rows is None else len(rows)
+    if rows is None:
+        return None
+    packet = _match_point_listen_packet(index['packet_id'], episode_id, extract_packets)
+    return len(_distinct_pick_rows(rows, packet))
 
 
 def point_listen_thins_published(

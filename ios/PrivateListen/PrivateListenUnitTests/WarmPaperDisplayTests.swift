@@ -574,7 +574,7 @@ final class WarmPaperDisplayTests: XCTestCase {
         )
         XCTAssertEqual(
             PointListening.localizedRefusalLabel(PointListening.noReadablePointsLabel, isTextReading: true),
-            "尚无可用点段索引"
+            "暂不支持跳听"
         )
 
         XCTAssertEqual(

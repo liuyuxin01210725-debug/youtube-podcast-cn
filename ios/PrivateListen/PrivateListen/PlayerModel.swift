@@ -23,9 +23,8 @@ final class PlayerModel: ObservableObject {
     /// Full-screen PlayerView is up; the library mini bar steps aside.
     @Published var fullPlayerOpen = false
 
-    // nil applies the point-listen near-end rule. The writer returns whether it
-    // just marked the episode finished.
-    var onProgress: ((String, Double, Double, Bool?) -> Bool)?
+    // Only a natural end reports completion. A seek followed by a tick is still progress.
+    var onProgress: ((String, Double, Double, Bool) -> Bool)?
 
     private let player = AVPlayer()
     private var timeObserver: Any?
@@ -43,10 +42,10 @@ final class PlayerModel: ObservableObject {
         let clearClip: Bool
         let waitForPlaybackAdvance: Bool
         let keepTransportRunning: Bool
+        let onLanding: ((Double?) -> Void)?
     }
     private var pendingSeek: PendingSeek?
     private var playWhenReady = false
-    private var podcastCheckpointCompletion: Bool? = false
     private var reachedEnd = false
     private var openGeneration = 0
     private var resumeSeekID = 0
@@ -130,7 +129,6 @@ final class PlayerModel: ObservableObject {
         pendingResume = nil
         pendingSeek = nil
         playWhenReady = false
-        podcastCheckpointCompletion = false
         reachedEnd = false
         positionTrusted = false
         resumeSeekInFlight = false
@@ -180,6 +178,7 @@ final class PlayerModel: ObservableObject {
                 guard let self, self.openGeneration == generation else { return }
                 if status == .failed {
                     self.pendingResume = nil
+                    self.pendingSeek?.onLanding?(nil)
                     self.pendingSeek = nil
                     self.playWhenReady = false
                     self.errorText = "这段音频打不开。"
@@ -243,7 +242,8 @@ final class PlayerModel: ObservableObject {
             autoplay: pending.autoplay,
             clearClip: pending.clearClip,
             waitForPlaybackAdvance: pending.waitForPlaybackAdvance,
-            keepTransportRunning: pending.keepTransportRunning
+            keepTransportRunning: pending.keepTransportRunning,
+            onLanding: pending.onLanding
         )
     }
 
@@ -354,7 +354,6 @@ final class PlayerModel: ObservableObject {
     func resetPodcastProgress(for episode: Episode) {
         guard isCurrent(episode) else { return }
         podcastProgress.reset()
-        podcastCheckpointCompletion = false
         playWhenReady = false
         lastSaved = -1
     }
@@ -457,14 +456,19 @@ final class PlayerModel: ObservableObject {
         return true
     }
 
-    func seek(to seconds: Double, autoplay: Bool? = nil, clearClip: Bool = true, waitForPlaybackAdvance: Bool = false, keepTransportRunning: Bool = false) {
-        guard seconds.isFinite, let item = player.currentItem, item.status != .failed else { return }
+    /// Only the latest seek on the current item may report a landing. Never echo the requested time.
+    func seek(to seconds: Double, autoplay: Bool? = nil, clearClip: Bool = true,
+              waitForPlaybackAdvance: Bool = false, keepTransportRunning: Bool = false,
+              onLanding: ((Double?) -> Void)? = nil) {
+        guard seconds.isFinite, let item = player.currentItem, item.status != .failed else {
+            onLanding?(nil)
+            return
+        }
         pausedAt = nil
         if clearClip {
             clearClipPlayback(restoreListenMarkWrites: true)
         }
         if waitForPlaybackAdvance || !podcastProgress.allowsCheckpoint { podcastProgress.reset() }
-        podcastCheckpointCompletion = waitForPlaybackAdvance ? nil : false
         bookObservedClock = nil
         let upper = duration > 0 ? duration : max(seconds, 0)
         let targetSeconds = min(max(0, seconds), upper)
@@ -485,7 +489,8 @@ final class PlayerModel: ObservableObject {
                 autoplay: shouldPlay,
                 clearClip: clearClip,
                 waitForPlaybackAdvance: waitForPlaybackAdvance,
-                keepTransportRunning: keepTransportRunning
+                keepTransportRunning: keepTransportRunning,
+                onLanding: onLanding
             )
             return
         }
@@ -510,6 +515,7 @@ final class PlayerModel: ObservableObject {
                     self.player.pause()
                     self.isPlaying = false
                     self.errorText = "未能定位到这一段，请点「重新读取」。"
+                    onLanding?(nil)
                     self.updateNowPlaying()
                     return
                 }
@@ -544,6 +550,7 @@ final class PlayerModel: ObservableObject {
                     self.startPlayback(anchor: landed)
                 }
                 self.updateNowPlaying()
+                onLanding?(landed)
             }
         }
     }
@@ -586,12 +593,7 @@ final class PlayerModel: ObservableObject {
         // listener reached, including a short play that has not crossed 5s.
         current = playhead
         lastSaved = current
-        if onProgress(currentID, current, duration, podcastCheckpointCompletion),
-           podcastCheckpointCompletion == nil {
-            // The current point listen just finished by the near-end rule.
-            // Later checkpoints in this same playback should not start a replay.
-            podcastCheckpointCompletion = true
-        }
+        _ = onProgress(currentID, current, duration, false)
         return true
     }
 
@@ -723,7 +725,7 @@ final class PlayerModel: ObservableObject {
         guard seconds.isFinite, seconds > 0 else {
             return CMTime(value: 0, timescale: timescale)
         }
-        let scaled = (seconds * Double(timescale)).rounded()
+        let scaled = PointListening.landingTick(seconds)
         guard scaled.isFinite, scaled >= 0 else {
             return CMTime(value: 0, timescale: timescale)
         }

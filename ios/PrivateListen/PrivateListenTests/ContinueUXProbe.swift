@@ -101,13 +101,14 @@ struct ContinueUXProbe {
         let finished = ContinueListening.record(
             marks: [:],
             id: "f",
-            seconds: 100,
+            seconds: 110,
             duration: 110,
             touchedAt: 4,
-            clipSuppressListenMark: false
+            clipSuppressListenMark: false,
+            ended: true
         )
         check(
-            "快结束记为听完，不进继续播放",
+            "自然结束记为听完，不进继续播放",
             finished["f"]?.finished == true
                 && ContinueListening.items(marks: finished, durations: ["f": 110], dismissed: []).isEmpty
         )
@@ -259,7 +260,7 @@ struct ContinueUXProbe {
             untouched.cardID == "b" && untouched.marks["a"]?.seconds == 0
         )
 
-        let finishedLeave = ContinueListening.afterLeavingPlayer(
+        let tailLeave = ContinueListening.afterLeavingPlayer(
             marks: older,
             dismissed: [],
             durations: journeyDurations,
@@ -272,8 +273,8 @@ struct ContinueUXProbe {
             controlsUsable: true
         )
         check(
-            "听到接近结尾再回库，不把听完的放进继续播放",
-            finishedLeave.cardID == "b" && finishedLeave.marks["a"]?.finished == true
+            "点段后接近结尾再回库，仍保留未听完的续听点",
+            tailLeave.cardID == "a" && tailLeave.marks["a"]?.finished == false
         )
 
         check(

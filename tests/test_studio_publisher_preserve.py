@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import sys
@@ -8,6 +9,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import studio_publish_icloud as publisher
+from studio_sidecars import compute_transcript_hash
+from tests.test_studio_publish_sidecars import _deep_packet
 
 
 @pytest.fixture(autouse=True)
@@ -27,9 +30,18 @@ def fixture_job(tmp_path, ident, title, timestamp, youtube_id):
     job.mkdir()
     write_json(job / 'state.json', {'title': title, 'status': 'complete', 'action': 'render'})
     write_json(job / 'metadata.json', {'video_id': youtube_id})
-    write_json(job / 'transcript_zh.json', {'segments': [{'id': 'seg-1', 'zh': f'{title}测试译稿'}]})
     audio = job / 'output.mp3'
     audio.write_bytes(b'fixture audio')
+    # Match the current first-publish rules so this test reaches the catalog assertions.
+    first, second = '第一段中文译稿内容足够长', '第二段中文译稿内容足够长'
+    write_json(job / 'transcript_zh.json', {
+        'timeline': 'output.mp3.seconds', 'audio_sha256': hashlib.sha256(audio.read_bytes()).hexdigest(),
+        'segments': [
+            {'id': 'seg-1', 'zh': first, 't_start': 0, 't_end': 1},
+            {'id': 'seg-2', 'zh': second, 't_start': 1, 't_end': 2},
+        ],
+    })
+    write_json(job / 'extract.json', _deep_packet(ident, compute_transcript_hash(f'{first}\n{second}')))
     os.utime(audio, (timestamp, timestamp))
     return job
 

@@ -35,10 +35,11 @@ final class TranscriptBodyFingerprintTests: XCTestCase {
 
         let packet = try XCTUnwrap(store.packet(for: episode.mediaKey))
         XCTAssertEqual(packet.status, .stale)
-        XCTAssertEqual(ExtractDisplay.detailStatusLabel(packet), "已过期")
+        XCTAssertEqual(ExtractDisplay.detailStatusLabel(packet), "导读与当前内容不一致，暂不支持跳听")
         XCTAssertEqual(packet.claims.count, 5)
-        var density = 0
-        XCTAssertEqual(store.badge(for: episode.mediaKey, densityUsed: &density), "需重抽")
+        XCTAssertNil(store.badgeSource(for: episode))
+        let badge = await PlayerReading.listBadge(for: episode, packet: packet)
+        XCTAssertNil(badge)
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(episode.publishedAsset("extract.json"))), originalPacket)
 
         let reading = await PlayerReading.load(episode)

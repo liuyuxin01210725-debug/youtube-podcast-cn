@@ -92,7 +92,9 @@ enum PointListenProbe {
             check("tail_click_does_not_finish", tailAccepted && writes == beforeTail && !library.isFinished(episode.id))
             await wait(2)
             player.checkpoint()
-            check("tail_real_play_keeps_original_finished_rule", library.isFinished(episode.id))
+            check("tail_play_saves_progress_without_finishing", writes > beforeTail
+                && library.resumeSeconds(for: episode.id) > rows[4].tStart!
+                && !library.isFinished(episode.id))
 
             var wrongIndex = index
             wrongIndex.audioSHA256 = String(repeating: "0", count: 64)
@@ -145,6 +147,7 @@ struct PointListenPreview: View {
 
 /// Exercises the actual guide buttons while recording their callback, with all files in temp storage.
 private struct PointListenGuideCallbackFixture: View {
+    @EnvironmentObject private var player: PlayerModel
     @EnvironmentObject private var extracts: ExtractStore
     @State private var episode: Episode?
     @State private var callbackCount = 0
@@ -183,6 +186,8 @@ private struct PointListenGuideCallbackFixture: View {
                 try JSONEncoder().encode(index).write(to: indexURL, options: .atomic)
                 // A valid B may differ by 0.03 from its sentence. The callback must still receive 18.
                 try setStart(18.03, end: 30, segment: 3, episode: sample)
+                // Match the real guide's current-episode guard without starting playback.
+                player.open(sample, resumeAt: 0, autoplay: false)
                 extracts.load(episode: sample)
                 episode = sample
             } catch {
