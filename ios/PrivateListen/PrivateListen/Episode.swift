@@ -84,6 +84,9 @@ struct Episode: Identifiable, Hashable {
         return listenClock(durationSec)
     }
 
+    /// Keep the original catalog title and identity intact for production and sync.
+    var listenerTitle: String { EpisodeTitleParser.separateProductionCode(title).title }
+
     /// Prefer explicit `show`, else convention prefix / leading show before ` · ` / ` | `, else 「未分类」.
     var showName: String {
         EpisodeTitleParser.clean(title: title, explicitShow: show).show ?? "未分类"
@@ -130,8 +133,30 @@ enum EpisodeTitleParser {
 
     private static let separators = [" · ", " | ", "｜", " - "]
 
+    // Only a standalone batch tag at a title boundary, never a bare model number in prose.
+    private static let productionCode = #"B-[0-9]{4}-[0-9]{2,3}"#
+    private static let productionTag: NSRegularExpression = {
+        let code = productionCode
+        let wrapped = #"(?:（\s*\#(code)\s*）|\(\s*\#(code)\s*\)|【\s*\#(code)\s*】|\[\s*\#(code)\s*\])"#
+        let separator = #"\s+[·|｜-]\s+"#
+        return try! NSRegularExpression(pattern:
+            #"^(?:\#(wrapped)(?:\#(separator)|\s*)|\#(code)(?:\#(separator)|$))|(?:(?:\#(separator)|\s*)\#(wrapped)|\#(separator)\#(code))$"#
+        )
+    }()
+
+    static func separateProductionCode(_ title: String) -> (title: String, code: String?) {
+        let raw = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.contains("B-"),
+              let match = productionTag.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+              let tag = Range(match.range, in: raw),
+              let code = raw[tag].range(of: productionCode, options: .regularExpression)
+        else { return (raw, nil) }
+        let clean = raw.replacingCharacters(in: tag, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (clean.isEmpty ? "未命名内容" : clean, String(raw[code]))
+    }
+
     static func sourceKindHint(for title: String) -> SourceKindHint? {
-        parseConventionPrefix(title)?.kind
+        parseConventionPrefix(separateProductionCode(title).title)?.kind
     }
 
     static func isTextReading(title: String, explicitShow: String?) -> Bool {
@@ -158,7 +183,7 @@ enum EpisodeTitleParser {
     }
 
     static func clean(title: String, explicitShow: String?) -> DisplayParts {
-        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTitle = separateProductionCode(title).title
         let cleanedExplicitShow = explicitShow?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .nilIfEmptyOrUncategorized

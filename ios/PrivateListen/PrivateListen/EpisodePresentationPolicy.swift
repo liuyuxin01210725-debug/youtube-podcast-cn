@@ -411,7 +411,8 @@ enum EpisodeTranscriptSearch {
         nodes: [ListenViewpoint],
         lines: [PlayerReading.Line],
         canSeekNodes: Bool,
-        canSeekLines: Bool
+        canSeekLines: Bool,
+        paragraphByNodeID: [String: Int] = [:]
     ) -> [EpisodeSearchHit] {
         let terms = tokens(from: rawQuery)
         guard !terms.isEmpty else { return [] }
@@ -424,6 +425,13 @@ enum EpisodeTranscriptSearch {
             let mainMatches = matchesAll(terms, in: mainText)
             let combinedMatches = mainMatches || matchesAll(terms, in: mainText + " " + spanText)
             guard combinedMatches else { continue }
+            // A match in the quoted span already has a paragraph result. Keep
+            // distinct summaries and never merge by timestamp alone.
+            if let index = paragraphByNodeID[node.id], lines.indices.contains(index),
+               matchesAll(terms, in: lines[index].displayText),
+               !mainMatches || mainText == lines[index].displayText {
+                continue
+            }
 
             let validStart = node.tStart.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
             let secondary = (!mainMatches && !spanText.isEmpty) ? spanText : nil

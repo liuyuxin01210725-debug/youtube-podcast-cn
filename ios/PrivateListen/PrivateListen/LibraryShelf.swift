@@ -90,6 +90,8 @@ enum LibraryShelf {
     enum EmptyAction: Equatable {
         case showArchive
         case showUnfinished
+        case searchAll
+        case retry
     }
 
     struct EmptyState: Equatable {
@@ -101,6 +103,8 @@ enum LibraryShelf {
             switch action {
             case .showArchive: return "去看看已听"
             case .showUnfinished: return "返回未听完"
+            case .searchAll: return "搜索全部内容"
+            case .retry: return "重试"
             case nil: return nil
             }
         }
@@ -129,15 +133,19 @@ enum LibraryShelf {
     /// Keeps library order. Does not drop or rewrite episodes.
     /// Play and pause do not reorder; a finished episode leaves the default shelf.
     static func visible(_ rows: [Row], chip: Chip, query: String) -> [Row] {
-        rows.filter { include($0, chip: chip, query: query) }
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        return rows.filter { include($0, chip: chip, terms: terms) }
     }
 
     static func include(_ row: Row, chip: Chip, query: String) -> Bool {
-        let q = trimmed(query)
+        include(row, chip: chip, terms: query.split(whereSeparator: \.isWhitespace).map(String.init))
+    }
+
+    private static func include(_ row: Row, chip: Chip, terms: [String]) -> Bool {
         switch chip {
         case .all:
             // Resting「未听完」hides finished. A typed search still finds them.
-            if row.finished && q.isEmpty { return false }
+            if row.finished && terms.isEmpty { return false }
         case .inProgress:
             if !row.inProgress { return false }
         case .unplayed:
@@ -151,7 +159,11 @@ enum LibraryShelf {
         case .show(let name):
             if row.showName != name { return false }
         }
-        return matches(row, query: q)
+        return terms.allSatisfy { term in
+            row.title.localizedStandardContains(term) ||
+                row.showName.localizedStandardContains(term) ||
+                row.guests.contains { $0.localizedStandardContains(term) }
+        }
     }
 
     /// The continue rail sits on the shelf you are still working through.
@@ -196,30 +208,36 @@ enum LibraryShelf {
     ) -> EmptyState {
         if catalogLoadFailed {
             return EmptyState(
-                message: "资料库暂时连不上",
-                detail: "下拉可以重试，或查看「本机库说明」",
-                action: nil
+                message: "暂时无法读取资料库",
+                detail: nil,
+                action: .retry
             )
         }
         let q = trimmed(query)
         if !q.isEmpty {
+            if chip != .all {
+                return EmptyState(
+                    message: "「\(chip.label)」里没有找到「\(q)」",
+                    action: .searchAll
+                )
+            }
             return EmptyState(
-                message: "没有找到与「\(q)」相关的节目",
-                detail: "可以换个节目名、嘉宾名或更短的词试试",
+                message: "没有找到与「\(q)」相关的内容",
+                detail: "可以换个标题、来源或嘉宾名试试",
                 action: nil
             )
         }
         switch chip {
         case .all where hasFinished:
             return EmptyState(
-                message: "当前没有未听完的节目",
-                detail: "已听完的节目都收在「已听」里",
+                message: "暂时没有未听完的内容",
+                detail: "听完的内容都收在「已听」里",
                 action: .showArchive
             )
         case .all:
             return EmptyState(
-                message: "当前没有未听完的节目",
-                detail: "下次同步或导入节目后，会出现在这里",
+                message: "资料库里还没有内容",
+                detail: "同步或导入后，内容会出现在这里",
                 action: nil
             )
         case .finished:
@@ -236,7 +254,7 @@ enum LibraryShelf {
             )
         default:
             return EmptyState(
-                message: "这个筛选下暂时没有节目",
+                message: "这个筛选下暂时没有内容",
                 detail: nil,
                 action: .showUnfinished
             )
@@ -459,21 +477,14 @@ enum LibraryShelf {
         }
     }
 
-    /// 从完整资料库确定稳定的基础来源顺序（仅统计有标题来源，按首次出现去重）。
+    /// 新内容按时间倒序入库，不能让最新条目决定分区先后。只返回库中已有的来源。
     static func baseSourceOrder<Item>(
         for items: [Item],
         title: (Item) -> String,
         explicitShow: (Item) -> String?
     ) -> [SourceBucket] {
-        var order: [SourceBucket] = []
-        var seen: Set<SourceBucket> = []
-        for item in items {
-            let bucket = sourceBucket(title: title(item), explicitShow: explicitShow(item))
-            if bucket.isTitled, seen.insert(bucket).inserted {
-                order.append(bucket)
-            }
-        }
-        return order
+        let present = Set(items.map { sourceBucket(title: title($0), explicitShow: explicitShow($0)) })
+        return [.podcast, .book, .xingtu, .article].filter(present.contains)
     }
 
     static func baseSourceOrder(for episodes: [Episode]) -> [SourceBucket] {
@@ -656,13 +667,6 @@ enum LibraryShelf {
         if subLabel == sectionHeader { return true }
         if sectionBucket == .xingtu, subLabel == "星图" { return true }
         return false
-    }
-
-    private static func matches(_ row: Row, query: String) -> Bool {
-        if query.isEmpty { return true }
-        if row.title.localizedCaseInsensitiveContains(query) { return true }
-        if row.showName.localizedCaseInsensitiveContains(query) { return true }
-        return row.guests.contains { $0.localizedCaseInsensitiveContains(query) }
     }
 
     private static func trimmed(_ query: String) -> String {

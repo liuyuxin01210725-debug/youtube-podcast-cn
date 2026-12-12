@@ -34,19 +34,19 @@ final class WarmPaperDisplayTests: XCTestCase {
         XCTAssertEqual(LibraryShelf.starLabel, "星标")
 
         let noUnfinishedWithArchive = LibraryShelf.emptyState(chip: .all, query: "", hasFinished: true)
-        XCTAssertEqual(noUnfinishedWithArchive.message, "当前没有未听完的节目")
-        XCTAssertEqual(noUnfinishedWithArchive.detail, "已听完的节目都收在「已听」里")
+        XCTAssertEqual(noUnfinishedWithArchive.message, "暂时没有未听完的内容")
+        XCTAssertEqual(noUnfinishedWithArchive.detail, "听完的内容都收在「已听」里")
         XCTAssertEqual(noUnfinishedWithArchive.action, .showArchive)
         XCTAssertEqual(noUnfinishedWithArchive.actionLabel, "去看看已听")
 
         let noUnfinishedEmptyLibrary = LibraryShelf.emptyState(chip: .all, query: "", hasFinished: false)
-        XCTAssertEqual(noUnfinishedEmptyLibrary.message, "当前没有未听完的节目")
-        XCTAssertEqual(noUnfinishedEmptyLibrary.detail, "下次同步或导入节目后，会出现在这里")
+        XCTAssertEqual(noUnfinishedEmptyLibrary.message, "资料库里还没有内容")
+        XCTAssertEqual(noUnfinishedEmptyLibrary.detail, "同步或导入后，内容会出现在这里")
         XCTAssertNil(noUnfinishedEmptyLibrary.action)
 
         let noSearch = LibraryShelf.emptyState(chip: .all, query: "Claude", hasFinished: true)
-        XCTAssertEqual(noSearch.message, "没有找到与「Claude」相关的节目")
-        XCTAssertEqual(noSearch.detail, "可以换个节目名、嘉宾名或更短的词试试")
+        XCTAssertEqual(noSearch.message, "没有找到与「Claude」相关的内容")
+        XCTAssertEqual(noSearch.detail, "可以换个标题、来源或嘉宾名试试")
         XCTAssertNil(noSearch.action)
 
         let emptyFinished = LibraryShelf.emptyState(chip: .finished, query: "", hasFinished: false)
@@ -344,16 +344,16 @@ final class WarmPaperDisplayTests: XCTestCase {
     }
 
     func testLibraryCatalogLoadFailureStatesAndListenNoteDefaults() {
-        // Cold start failure: must not show "当前没有未听完的节目".
+        // Cold start failure: must not show "暂时没有未听完的内容".
         let coldFailure = LibraryShelf.emptyState(
             chip: .all,
             query: "",
             hasFinished: false,
             catalogLoadFailed: true
         )
-        XCTAssertEqual(coldFailure.message, "资料库暂时连不上")
-        XCTAssertEqual(coldFailure.detail, "下拉可以重试，或查看「本机库说明」")
-        XCTAssertNil(coldFailure.action)
+        XCTAssertEqual(coldFailure.message, "暂时无法读取资料库")
+        XCTAssertEqual(coldFailure.actionLabel, "重试")
+        XCTAssertEqual(coldFailure.action, .retry)
 
         // Snapshot fallback notice when episodes exist.
         XCTAssertEqual(
@@ -370,7 +370,7 @@ final class WarmPaperDisplayTests: XCTestCase {
             hasFinished: false,
             catalogLoadFailed: false
         )
-        XCTAssertEqual(normalEmpty.message, "当前没有未听完的节目")
+        XCTAssertEqual(normalEmpty.message, "资料库里还没有内容")
 
         // Text-reading ListenNote defaults.
         XCTAssertTrue(ListenNoteSection.defaultHideDownstream(isTextReading: true))
@@ -819,14 +819,16 @@ final class WarmPaperDisplayTests: XCTestCase {
             makeShelfEpisode(id: "p2", title: "The Every Podcast · 第二期", show: "The Every Podcast"),
         ]
         let baseOrder = LibraryShelf.baseSourceOrder(for: fullLibrary)
-        XCTAssertEqual(baseOrder, [.xingtu, .podcast])
+        XCTAssertEqual(baseOrder, [.podcast, .xingtu])
+        let newestArticle = makeShelfEpisode(id: "a", title: "长文·来信")
+        XCTAssertEqual(LibraryShelf.baseSourceOrder(for: [newestArticle] + fullLibrary), [.podcast, .xingtu, .article])
 
-        // 听完 x1 后，可见列表首条变成播客 p1，但「人生星图」仍保持在「播客」之前
+        // 新增星图、听完首条星图，播客都保持在前，两条播客不互换。
         let afterFinishFirst = [fullLibrary[1], fullLibrary[2], fullLibrary[3]]
         let groups = LibraryShelf.sourceGroups(for: afterFinishFirst, baseOrder: baseOrder)
-        XCTAssertEqual(groups.map(\.header), ["人生星图", "播客"])
-        XCTAssertEqual(groups[0].items.map(\.id), ["x2"])
-        XCTAssertEqual(groups[1].items.map(\.id), ["p1", "p2"])
+        XCTAssertEqual(groups.map(\.header), ["播客", "人生星图"])
+        XCTAssertEqual(groups[1].items.map(\.id), ["x2"])
+        XCTAssertEqual(groups[0].items.map(\.id), ["p1", "p2"])
 
         // 再听完 x2 后，人生星图为空，空分区消失、退回平铺
         let podcastOnly = [fullLibrary[1], fullLibrary[3]]

@@ -14,7 +14,7 @@ final class LibrarySearchUITests: XCTestCase {
     func testSearchFieldAndToolbarFocusWithLargeLibrary() {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.descendants(matching: .any)[needleID].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["library.search"].waitForExistence(timeout: 5))
         captureAcceptanceScreenshot("library-before-search")
         let field = searchField(in: app)
         assertDisjoint(field, fromEpisodeRowsIn: app)
@@ -56,14 +56,17 @@ final class LibrarySearchUITests: XCTestCase {
         let miniTransport = app.buttons["library.miniPlayer.transport"]
         XCTAssertTrue(miniOpen.waitForExistence(timeout: 5))
         XCTAssertTrue(miniTransport.isHittable)
-        let field = searchField(in: app)
         let toolbar = app.buttons["library.search"]
-        for control in [field, toolbar] {
-            assertDisjoint(control, fromEpisodeRowsIn: app)
-            XCTAssertFalse(control.frame.intersects(miniOpen.frame))
-            XCTAssertFalse(control.frame.intersects(miniTransport.frame))
-        }
+        assertDisjoint(toolbar, fromEpisodeRowsIn: app)
+        XCTAssertGreaterThanOrEqual(miniTransport.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(miniTransport.frame.height, 44)
+        XCTAssertFalse(miniOpen.frame.intersects(miniTransport.frame))
+        XCTAssertFalse(toolbar.frame.intersects(miniOpen.frame))
+        XCTAssertFalse(toolbar.frame.intersects(miniTransport.frame))
 
+        let field = searchField(in: app)
+        assertDisjoint(field, fromEpisodeRowsIn: app)
+        XCTAssertFalse(miniOpen.exists || miniTransport.exists)
         field.tap()
         assertCanTypeAndFilter(in: app)
         XCTAssertFalse(miniOpen.exists)

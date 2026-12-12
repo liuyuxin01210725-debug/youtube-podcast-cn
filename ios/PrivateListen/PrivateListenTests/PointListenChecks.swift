@@ -32,6 +32,8 @@ struct PointListenChecks {
             let reading = await PlayerReading.load(episode)
             precondition(reading.picks.map(\.tStart) == [1, 2])
             precondition(reading.picks.allSatisfy { $0.node.sourceKind == "claim" })
+            precondition(reading.standaloneNodes.isEmpty && reading.lines.count == 3)
+            precondition(reading.picks.map { reading.captionAnchor(for: $0.id) } == ["paragraph-1", "paragraph-2"])
             if episode.isTextReading {
                 precondition(reading.nodes.compactMap(\.tStart) == [1, 2] && reading.lines.count == 3)
             }
@@ -63,7 +65,7 @@ struct PointListenChecks {
         precondition(store.packet(for: episode.mediaKey)?.status == .stale && store.badgeSource(for: episode) == nil)
         let staleBadge = await PlayerReading.listBadge(for: episode, packet: packet)
         let stale = await PlayerReading.load(episode)
-        precondition(staleBadge == nil && stale.nodes.isEmpty && stale.picks.isEmpty)
+        precondition(staleBadge == nil && stale.nodes.isEmpty && stale.picks.isEmpty && stale.paragraphByNodeID.isEmpty)
         precondition(PointListening.currentRefusal(row: index.viewpoints[0], index: index, packet: packet,
             episode: episode, audio: singleReading.audio!, knownTranscriptHash: packet.transcriptHash) != nil)
         let unchanged = try Data(contentsOf: packetURL)
@@ -135,6 +137,27 @@ struct PointListenChecks {
                 seekableLines: lines, currentTranscriptHash: transcript?.bodyHash) != nil
         }
         precondition(rows.allSatisfy { !refused($0) })
+        let reading = await PlayerReading.load(episode)
+        precondition(reading.nodes.count == 5 && reading.standaloneNodes.isEmpty && reading.lines.count == 5)
+        precondition(reading.captionAnchor(for: "v2") == "paragraph-1")
+        precondition(reading.activeCaptionAnchor(for: "v2", at: 18.5) == "paragraph-1")
+        precondition(reading.activeCaptionAnchor(for: "v2", at: 19) == nil)
+        precondition(reading.activeCaptionAnchor(for: "v2", at: 37.25) == "paragraph-2")
+        precondition(reading.captionAnchor(for: "unbound") == "unbound")
+        func hits(_ query: String, _ nodes: [ListenViewpoint], seek: Bool = true) -> [EpisodeSearchHit] {
+            EpisodeTranscriptSearch.search(query: query, nodes: nodes, lines: reading.lines,
+                canSeekNodes: seek, canSeekLines: seek, paragraphByNodeID: reading.paragraphByNodeID)
+        }
+        let sameText = hits("续听卡", reading.nodes)
+        precondition(sameText.count == 1 && sameText[0].timeSeconds == 18.5 && sameText[0].canSeek)
+        var summary = rows[1]
+        summary.viewpointText = "独立的导读摘要"
+        let spanOnly = hits("续听卡", [summary], seek: false)
+        precondition(spanOnly.count == 1 && !spanOnly[0].canSeek && spanOnly[0].timeSeconds == nil)
+        let summaryOnly = hits("独立的导读", [summary])
+        precondition(summaryOnly.count == 1 && summaryOnly[0].id == "node-v2" && summaryOnly[0].timeSeconds == 18.5)
+        precondition(hits("  ", [summary]).isEmpty && hits("不存在的句子", reading.nodes).isEmpty)
+        print("ok  verified caption anchors, gap, deduplicated search, distinct guide hit and read-only result")
         precondition(audio.sha256 == index.audioSHA256 && audio.isCurrent && abs(audio.duration - 90) < 1)
         print("ok  bound isolated output.mp3 decoded; semantic order and question text; span stays String?")
         precondition(rows[0].tEnd! - rows[0].tStart! == 0.5)

@@ -10,6 +10,7 @@ struct LibraryView: View {
     @EnvironmentObject private var extracts: ExtractStore
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var path = NavigationPath()
     @State private var continueToReveal: String?
     private static let shelfTop = "library.shelf.top"
@@ -51,25 +52,9 @@ struct LibraryView: View {
                     contentBody
                 }
 
-                VStack(spacing: 8) {
-                    if let feedback = activeStarFeedbackText {
-                        starFeedbackToast(feedback)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-
-                    if shouldShowFloatingMiniBar, let episode = miniEpisode {
-                        MiniPlayerBar(
-                            episode: episode,
-                            isPlaying: player.isCurrent(episode) && player.isPlaying,
-                            transportUsable: miniTransportUsable,
-                            transportBlockedReason: player.errorText,
-                            onToggle: { toggleMini(episode) }
-                        )
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
-                .padding(.horizontal, WarmPaperLayout.pageMargin)
-                .padding(.bottom, 10)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomControls
             }
             .toolbar(.hidden, for: .navigationBar)
             .onAppear {
@@ -208,10 +193,37 @@ struct LibraryView: View {
 
     // MARK: - 顶栏与搜索
 
+    @ViewBuilder
+    private var bottomControls: some View {
+        if activeStarFeedbackText != nil || shouldShowFloatingMiniBar {
+            VStack(spacing: 8) {
+                if let feedback = activeStarFeedbackText {
+                    starFeedbackToast(feedback)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if shouldShowFloatingMiniBar, let episode = miniEpisode {
+                    MiniPlayerBar(
+                        episode: episode,
+                        isPlaying: player.isCurrent(episode) && player.isPlaying,
+                        transportUsable: miniTransportUsable,
+                        transportBlockedReason: player.errorText,
+                        onToggle: { toggleMini(episode) }
+                    )
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .padding(.horizontal, WarmPaperLayout.pageMargin)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(WarmPaperColor.bgPaper)
+        }
+    }
+
     private var topHeader: some View {
         HStack(alignment: .center, spacing: 12) {
             Text("资料库")
                 .font(WarmPaperFont.libraryTitle())
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .foregroundStyle(WarmPaperColor.inkPrimary)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("library.title")
@@ -227,8 +239,7 @@ struct LibraryView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 18, weight: .regular))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
+                    .warmPaperControlTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel("搜索")
@@ -241,8 +252,7 @@ struct LibraryView: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
+                    .warmPaperControlTarget()
             }
             .accessibilityLabel("更多")
         }
@@ -257,28 +267,33 @@ struct LibraryView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 15))
                     .foregroundStyle(WarmPaperColor.inkSecondary)
-                TextField("标题、节目、嘉宾", text: $searchText)
-                    .font(.system(size: 15))
+                TextField("标题、来源、嘉宾", text: $searchText)
+                    .font(.subheadline)
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
                     .submitLabel(.search)
                     .focused($searchFieldFocused)
+                    .onAppear { searchFieldFocused = true }
+                    .onSubmit { searchFieldFocused = false }
                     .accessibilityIdentifier("library.search.field")
                 if !searchText.isEmpty {
                     Button {
                         searchText = ""
+                        searchFieldFocused = true
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 15))
-                            .foregroundStyle(WarmPaperColor.inkTertiary)
+                            .foregroundStyle(WarmPaperColor.inkSecondary)
+                            .warmPaperControlTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("清除搜索")
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+            .padding(.leading, 12)
+            .padding(.trailing, searchText.isEmpty ? 12 : 0)
+            .frame(minHeight: 44)
             .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             Button("取消") {
@@ -288,7 +303,9 @@ struct LibraryView: View {
                     searchPresented = false
                 }
             }
-            .font(.system(size: 15))
+            .font(.subheadline)
+            .fixedSize()
+            .warmPaperControlTarget()
             .foregroundStyle(WarmPaperColor.inkSecondary)
             .buttonStyle(.plain)
         }
@@ -309,6 +326,12 @@ struct LibraryView: View {
         } else {
             ScrollViewReader { scroll in
                 scrollContent
+                    .onChange(of: searchText) { _, _ in
+                        scroll.scrollTo(Self.shelfTop, anchor: .top)
+                    }
+                    .onChange(of: filter) { _, _ in
+                        scroll.scrollTo(Self.shelfTop, anchor: .top)
+                    }
                     .task(id: continueToReveal) {
                         guard let id = continueToReveal else { return }
                         continueToReveal = nil
@@ -323,8 +346,8 @@ struct LibraryView: View {
     private var loadingPlaceholder: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("正在整理本机库…")
-                    .font(.system(size: 14))
+                Text("正在读取资料库…")
+                    .font(.subheadline)
                     .foregroundStyle(WarmPaperColor.inkSecondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 28)
@@ -398,7 +421,8 @@ struct LibraryView: View {
                     .accessibilityIdentifier("library.catalog.snapshotFallback")
             }
 
-            if !library.inbox.isEmpty && filter == LibraryShelf.defaultChip && searchText.isEmpty {
+            if !library.inbox.isEmpty && filter == LibraryShelf.defaultChip
+                && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 inboxSection
                     .padding(.top, 22)
                     .modifier(WarmPaperListRow())
@@ -416,7 +440,8 @@ struct LibraryView: View {
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .padding(.horizontal, WarmPaperLayout.pageMargin)
                     .padding(.top, 26)
-                    .padding(.bottom, hasSourceHeaders ? 8 : 10)
+                    .padding(.bottom, hasSourceHeaders ? 0 : 8)
+                    .accessibilityAddTraits(.isHeader)
                     .modifier(WarmPaperListRow())
 
                 LibraryEpisodeList(
@@ -433,25 +458,24 @@ struct LibraryView: View {
 
             // 第七十一关：只在真的只读本机副本时才说「当前浏览本机副本」，避免连着 iCloud 资料库时
             // 与节目行「正在从 iCloud 下载」同屏矛盾。页脚文字不变。
-            if library.readingLocalCopyOnly {
+            if library.readingLocalCopyOnly && !library.catalogLoadFailed {
                 localCopyFooter
-                    .padding(.bottom, shouldShowFloatingMiniBar ? 84 : 28)
-                    .modifier(WarmPaperListRow())
-            } else if shouldShowFloatingMiniBar {
-                Color.clear
-                    .frame(height: 84)
+                    .padding(.bottom, 16)
                     .modifier(WarmPaperListRow())
             }
         }
         .listStyle(.plain)
+        .scrollDismissesKeyboard(.interactively)
         .scrollContentBackground(.hidden)
         .background(WarmPaperColor.bgPaper)
         .environment(\.defaultMinListRowHeight, 0)
-        .refreshable {
-            library.reload()
-            extracts.reloadAll(episodes: library.episodes)
-            sanitizeFilter()
-        }
+        .refreshable { refreshLibrary() }
+    }
+
+    private func refreshLibrary() {
+        library.reload()
+        extracts.reloadAll(episodes: library.episodes)
+        sanitizeFilter()
     }
 
     // MARK: - 筛选条（字 + 下划线）
@@ -474,8 +498,8 @@ struct LibraryView: View {
             return false
         }
 
-        return VStack(spacing: 0) {
-            HStack(spacing: 24) {
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 20) {
                 ForEach(rail.resident) { chip in
                     let isSelected = filter == chip
                     Button {
@@ -483,7 +507,7 @@ struct LibraryView: View {
                     } label: {
                         VStack(spacing: 8) {
                             Text(chip.label)
-                                .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
                                 .foregroundStyle(isSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -491,6 +515,7 @@ struct LibraryView: View {
                                 .fill(isSelected ? WarmPaperColor.inkPrimary : Color.clear)
                                 .frame(width: 20, height: 2)
                         }
+                        .frame(minWidth: 44, minHeight: 44, alignment: .bottom)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -526,7 +551,7 @@ struct LibraryView: View {
                     VStack(spacing: 8) {
                         HStack(spacing: 3) {
                             Text(isMoreSelected ? filter.label : LibraryShelf.filterLabel)
-                                .font(.system(size: 15, weight: isMoreSelected ? .semibold : .regular))
+                                .font(.subheadline.weight(isMoreSelected ? .semibold : .regular))
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                             Text("▾")
@@ -538,20 +563,17 @@ struct LibraryView: View {
                             .fill(isMoreSelected ? WarmPaperColor.inkPrimary : Color.clear)
                             .frame(width: 20, height: 2)
                     }
+                    .frame(minWidth: 44, minHeight: 44, alignment: .bottom)
                     .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("library.filter.more")
                 .accessibilityLabel(isMoreSelected ? "筛选，当前 \(filter.label)" : LibraryShelf.filterLabel)
                 .accessibilityAddTraits(isMoreSelected ? .isSelected : [])
 
-                Spacer(minLength: 0)
             }
             .padding(.horizontal, WarmPaperLayout.pageMargin)
-
-            Rectangle()
-                .fill(WarmPaperColor.lineHairline)
-                .frame(height: 0.5)
         }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
     }
 
     @ViewBuilder
@@ -604,50 +626,39 @@ struct LibraryView: View {
 
     private var emptyFilterView: some View {
         let state = emptyFilterState
-        let isCatalogFailure = library.catalogLoadFailed && library.episodes.isEmpty
-        let isSearching = !isCatalogFailure && !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(spacing: 8) {
             Text(state.message)
-                .font(.system(size: 15.5, weight: .medium))
+                .font(WarmPaperFont.listTitle())
                 .foregroundStyle(WarmPaperColor.inkPrimary)
                 .multilineTextAlignment(.center)
 
             if let detail = state.detail {
                 Text(detail)
-                    .font(.system(size: 13))
+                    .font(WarmPaperFont.meta())
                     .foregroundStyle(WarmPaperColor.inkSecondary)
                     .multilineTextAlignment(.center)
             }
 
-            if isCatalogFailure {
-                Button("本机库说明") {
-                    showLocalLibraryInfo = true
-                }
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(WarmPaperColor.accentPrimary)
-                .buttonStyle(.plain)
-                .padding(.top, 6)
-            } else if isSearching {
-                Button("清除搜索") {
-                    searchText = ""
-                }
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(WarmPaperColor.accentPrimary)
-                .buttonStyle(.plain)
-                .padding(.top, 6)
-            } else if let action = state.action, let label = state.actionLabel {
+            if let action = state.action, let label = state.actionLabel {
                 Button(label) {
                     applyEmptyAction(action)
                 }
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(WarmPaperColor.accentPrimary)
-                .buttonStyle(.plain)
-                .padding(.top, 6)
+                .warmPaperControlTarget()
+            } else if isSearching {
+                Button("清除搜索") {
+                    searchText = ""
+                    searchFieldFocused = true
+                }
+                .warmPaperControlTarget()
             }
         }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(WarmPaperColor.accentPrimary)
+        .buttonStyle(.plain)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, WarmPaperLayout.pageMargin)
-        .padding(.top, isSearching ? 56 : 72)
+        .padding(.top, isSearching || typeSize.isAccessibilitySize ? 20 : 64)
         .padding(.bottom, 24)
     }
 
@@ -683,7 +694,7 @@ struct LibraryView: View {
         return library.episodes.map { episode in
             LibraryShelf.Row(
                 id: episode.id,
-                title: episode.title,
+                title: episode.listenerTitle,
                 showName: episode.showName,
                 guests: episode.guests,
                 finished: library.isFinished(episode.id),
@@ -713,8 +724,10 @@ struct LibraryView: View {
         switch action {
         case .showArchive:
             filter = .finished
-        case .showUnfinished:
+        case .showUnfinished, .searchAll:
             filter = LibraryShelf.defaultChip
+        case .retry:
+            refreshLibrary()
         }
     }
 
@@ -947,6 +960,7 @@ private struct WarmPaperListRow: ViewModifier {
 private typealias LibraryRowMeta = LibraryShelf.RowMetaDisplay
 
 private struct LibraryEpisodeList: View {
+    @ScaledMetric(relativeTo: .subheadline) private var sourceHeaderSize: CGFloat = 14
     let groups: [LibraryShelf.SourceGroup<Episode>]
     let filter: LibraryShelf.Chip
     let searchText: String
@@ -962,12 +976,12 @@ private struct LibraryEpisodeList: View {
         ForEach(Array(groups.enumerated()), id: \.element.id) { groupIndex, group in
             if let header = group.header {
                 Text(header)
-                    .font(WarmPaperFont.sourceSectionHeader())
+                    .font(WarmPaperFont.sourceSectionHeader(size: sourceHeaderSize))
                     .tracking(0.3)
                     .foregroundStyle(WarmPaperColor.inkSubhead)
                     .padding(.horizontal, WarmPaperLayout.pageMargin)
-                    .padding(.top, groupIndex == 0 ? 8 : 16)
-                    .padding(.bottom, 0)
+                    // The preceding row already supplies 14pt. Leave 22pt before each heading.
+                    .padding(.top, groupIndex == 0 ? 22 : 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("library.sourceSection.\(group.id)")
@@ -1003,6 +1017,7 @@ private struct LibraryEpisodeList: View {
                     meta: meta,
                     isPlaying: isPlaying,
                     isStarred: isStarred,
+                    followsHeader: group.header != nil && itemIndex == 0,
                     showsDivider: !isLastInGroup,
                     onPlay: { onPlay(episode) },
                     onToggleStar: { onToggleStar(episode) }
@@ -1079,6 +1094,7 @@ private struct LibraryEpisodeList: View {
 }
 
 private struct LibraryEpisodeRow: View, Equatable {
+    @Environment(\.dynamicTypeSize) private var typeSize
     private static let artworkSize: CGFloat = 56
     private static let artworkTextSpacing: CGFloat = 14
 
@@ -1088,6 +1104,7 @@ private struct LibraryEpisodeRow: View, Equatable {
     let meta: LibraryRowMeta
     let isPlaying: Bool
     let isStarred: Bool
+    let followsHeader: Bool
     let showsDivider: Bool
     let onPlay: () -> Void
     let onToggleStar: () -> Void
@@ -1104,33 +1121,31 @@ private struct LibraryEpisodeRow: View, Equatable {
         lhs.meta == rhs.meta &&
         lhs.isPlaying == rhs.isPlaying &&
         lhs.isStarred == rhs.isStarred &&
+        lhs.followsHeader == rhs.followsHeader &&
         lhs.showsDivider == rhs.showsDivider
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: 7) {
             NavigationLink(value: episode) {
                 HStack(alignment: .top, spacing: Self.artworkTextSpacing) {
-                    WarmPaperArtwork(
-                        episode: episode,
-                        size: Self.artworkSize,
-                        cornerRadius: 10,
-                        hidesPlaceholderSubLabel: true
-                    )
+                    if !typeSize.isAccessibilitySize {
+                        WarmPaperArtwork(episode: episode, size: Self.artworkSize, cornerRadius: 10)
+                    }
 
                     VStack(alignment: .leading, spacing: 4) {
                         if let show {
                             Text(show)
                                 .font(WarmPaperFont.listMeta())
                                 .foregroundStyle(WarmPaperColor.inkSecondary)
-                                .lineLimit(1)
+                                .lineLimit(typeSize >= .xxLarge ? 2 : 1)
                         }
 
                         Text(title)
                             .font(WarmPaperFont.listTitle())
                             .foregroundStyle(WarmPaperColor.inkPrimary)
                             .lineSpacing(3)
-                            .lineLimit(LibraryShelf.titleLineLimit)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : (typeSize >= .xxLarge ? 3 : LibraryShelf.titleLineLimit))
                             .multilineTextAlignment(.leading)
 
                         if !meta.segments.isEmpty {
@@ -1155,12 +1170,10 @@ private struct LibraryEpisodeRow: View, Equatable {
                         Circle()
                             .stroke(isPlaying ? WarmPaperColor.accentPrimary.opacity(0.45) : WarmPaperColor.lineHairline, lineWidth: 1)
                     )
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .warmPaperControlTarget()
             }
             .buttonStyle(.plain)
-            .padding(.trailing, -7)
-            .padding(.vertical, -7)
+            .accessibilityIdentifier("library.episodePlay.\(episode.id)")
             // 第七十六关：不可用集上 playFromLibrary 直接 return，圆钮点了无反应 → 置灰并禁用；播放逻辑不变。
             .disabled(episode.unavailableReason != nil)
             .opacity(episode.unavailableReason != nil ? 0.35 : 1)
@@ -1169,13 +1182,14 @@ private struct LibraryEpisodeRow: View, Equatable {
             )
         }
         .padding(.horizontal, WarmPaperLayout.pageMargin)
-        .padding(.vertical, 14)
+        .padding(.top, followsHeader ? 10 : 14)
+        .padding(.bottom, 14)
         .overlay(alignment: .bottom) {
             if showsDivider {
                 Rectangle()
-                    .fill(WarmPaperColor.lineHairline)
+                    .fill(WarmPaperColor.lineHairline.opacity(0.65))
                     .frame(height: 0.5)
-                    .padding(.leading, WarmPaperLayout.pageMargin + Self.artworkSize + Self.artworkTextSpacing)
+                    .padding(.leading, WarmPaperLayout.pageMargin + (typeSize.isAccessibilitySize ? 0 : Self.artworkSize + Self.artworkTextSpacing))
                     .padding(.trailing, WarmPaperLayout.pageMargin)
             }
         }
@@ -1212,7 +1226,7 @@ private struct LibraryEpisodeRow: View, Equatable {
             }
         }
         .font(WarmPaperFont.listMeta().monospacedDigit())
-        .lineLimit(1)
+        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
         .truncationMode(.tail)
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 /// 资料库「继续播放」：书签式暖纸轻卡片（#FDFCF9 + 细描边 + 微影）。
 /// 最多展示一条最近未听完节目；不堆倍速、快进退、要点标签或「标为已听完」。
 struct ContinueListeningSection: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     struct Row: Identifiable {
         let episode: Episode
         let item: ContinueListening.Item
@@ -29,7 +30,7 @@ struct ContinueListeningSection: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(WarmPaperColor.accentPrimary)
                     Text("继续播放")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(WarmPaperColor.accentPrimary)
                     Spacer(minLength: 0)
                 }
@@ -40,11 +41,13 @@ struct ContinueListeningSection: View {
                             .font(WarmPaperFont.continueTitle())
                             .foregroundStyle(WarmPaperColor.inkPrimary)
                             .lineSpacing(5)
-                            .lineLimit(2)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                        WarmPaperArtwork(episode: row.episode, size: 60, cornerRadius: 11)
+                        if !typeSize.isAccessibilitySize {
+                            WarmPaperArtwork(episode: row.episode, size: 60, cornerRadius: 11)
+                        }
                     }
                     .contentShape(Rectangle())
                 }
@@ -62,30 +65,31 @@ struct ContinueListeningSection: View {
                             .foregroundStyle(WarmPaperColor.bgSurface)
                             .frame(width: 44, height: 44)
                             .background(WarmPaperColor.inkPrimary, in: Circle())
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("library.continue.transport.\(row.id)")
                     .accessibilityLabel(row.playing ? "暂停" : "继续播放")
 
                     VStack(alignment: .leading, spacing: 6) {
-                        GeometryReader { geo in
-                            let fraction = min(1, max(0, row.item.fraction ?? 0))
-                            ZStack(alignment: .leading) {
-                                Capsule()
-                                    .fill(WarmPaperColor.trackInactive)
-                                    .frame(height: 3)
-                                Capsule()
-                                    .fill(WarmPaperColor.accentPrimary)
-                                    .frame(width: max(fraction > 0 ? 4 : 0, geo.size.width * fraction), height: 3)
+                        if let fraction = row.item.fraction {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(WarmPaperColor.trackInactive)
+                                    Capsule()
+                                        .fill(WarmPaperColor.accentPrimary)
+                                        .frame(width: min(geo.size.width, max(fraction > 0 ? 4 : 0, geo.size.width * fraction)))
+                                }
                             }
+                            .frame(height: 3)
                         }
-                        .frame(height: 3)
 
                         Text(remaining)
                             .font(WarmPaperFont.listMeta().monospacedDigit())
                             .foregroundStyle(WarmPaperColor.inkSecondary)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .padding(.horizontal, 18)

@@ -64,6 +64,53 @@ struct PlayerReading {
 
     var paragraphs: [String] { lines.map(\.displayText) }
 
+    // The guide owns the full outline. Use the very same bound sentences for
+    // caption scrolling and search, without changing a point's seek target.
+    private(set) var paragraphByNodeID: [String: Int] = [:]
+
+    var standaloneNodes: [ListenViewpoint] {
+        nodes.filter { paragraphByNodeID[$0.id] == nil }
+    }
+
+    func captionAnchor(for nodeID: String) -> String {
+        paragraphByNodeID[nodeID].map { "paragraph-\($0)" } ?? nodeID
+    }
+
+    /// A viewpoint can stay selected between points. Don't keep highlighting
+    /// its first sentence once the playhead has moved to another paragraph.
+    func activeCaptionAnchor(for nodeID: String, at seconds: Double) -> String? {
+        guard let bound = paragraphByNodeID[nodeID] else { return nodeID }
+        guard seconds.isFinite, seconds >= 0 else { return nil }
+        if let start = lines[bound].seekSeconds, let end = lines[bound].end, start <= seconds, seconds < end {
+            return captionAnchor(for: nodeID)
+        }
+        var current: Int?
+        var latest = -Double.infinity
+        for (index, line) in lines.enumerated() {
+            if let start = line.seekSeconds, let end = line.end,
+               start <= seconds, seconds < end, start > latest {
+                current = index
+                latest = start
+            }
+        }
+        return current.map { "paragraph-\($0)" }
+    }
+
+    private mutating func bindCaptionParagraphs() {
+        guard hasSeekableTranscript else { return }
+        for node in nodes {
+            guard let start = node.tStart, let end = node.tEnd, let span = node.span,
+                  let window = Self.pointListenWindow(start: start, end: end) else { continue }
+            let needle = Data(TranscriptFingerprint.removingPythonWhitespace(span).utf8)
+            guard !needle.isEmpty else { continue }
+            paragraphByNodeID[node.id] = lines.firstIndex { line in
+                // Skip distant lines before doing the exact decimal and UTF-8 checks.
+                guard let seconds = line.seekSeconds, abs(seconds - start) < 1 else { return false }
+                return line.matchesPointListen(needle: needle, start: window.start, end: window.end)
+            }
+        }
+    }
+
     func originalText(for node: ListenViewpoint) -> String? {
         guard let nodeStart = node.tStart, nodeStart.isFinite else { return nil }
         let nodeEnd: Double
@@ -284,6 +331,7 @@ struct PlayerReading {
             if episode.isTextReading {
                 result.nodes = ListenPicks.distinctTextNodes(result.nodes, packet: packet)
             }
+            result.bindCaptionParagraphs()
         }
 
         if result.index != nil || result.hasSeekableTranscript {

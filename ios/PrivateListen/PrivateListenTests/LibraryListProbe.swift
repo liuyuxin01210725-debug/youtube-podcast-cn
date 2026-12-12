@@ -74,6 +74,37 @@ struct LibraryListProbe {
             LibraryShelf.visible(rows, chip: .finished, query: "星").map(\.id) == ["starred-done"]
         )
 
+        let editorial = "Sholto/Trenton · RL缩放与 Claude 可解释性"
+        for title in [editorial + "（B-1103-03）", editorial + " (B-1103-03)", "[B-1103-03] " + editorial,
+                      editorial + " · B-1103-03", editorial + " · （B-1103-03）", "[B-1103-03] · " + editorial] {
+            check("标题隐藏制作编号 \(title)", EpisodeTitleParser.clean(title: title, explicitShow: "Dwarkesh").title == editorial)
+        }
+        let tagged = EpisodeTitleParser.separateProductionCode("星图·谈话（B-1103-03）")
+        check("制作编号可在信息中查到，来源不变", tagged.title == "星图·谈话" && tagged.code == "B-1103-03"
+              && EpisodeTitleParser.sourceKindHint(for: "[B-1103-03] 星图·谈话") == .xingtu)
+        check("只有制作编号时不显示内部标题", EpisodeTitleParser.separateProductionCode("B-1103-03").title == "未命名内容")
+        for title in ["#166 Rika · 身体与算法", "058 期（上）", "Claude 4.5（2026-11-03）",
+                      "型号 B-1103-03 的演变", "B-1103-03A 与 B-52", "标题（B-1103-03 复盘）"] {
+            check("保留真实标题 \(title)", EpisodeTitleParser.clean(title: title, explicitShow: "节目").title == title)
+        }
+        let newest = [
+            row("x", title: "星图·新文章", show: "人生星图"),
+            row("a", title: "长文·来信", show: "长文"),
+            rows[1], rows[0]
+        ]
+        for library in [newest, Array(newest.reversed())] {
+            let order = LibraryShelf.baseSourceOrder(for: library, title: \.title, explicitShow: \.showName)
+            check("新入库顺序不挤走播客，不生成空分区", order == [.podcast, .xingtu, .article])
+            let groups = LibraryShelf.groupBySource(library, baseOrder: order, id: \.id, title: \.title, explicitShow: \.showName)
+            check("各来源内部保留原相对顺序", groups.first?.items.map(\.id) == library.filter { $0.showName == "Latent Space" }.map(\.id))
+        }
+        check("组合搜索能跨节目、嘉宾与标题找到已听内容",
+              LibraryShelf.visible(rows, chip: .all, query: " latent  谭木声 已经 ").map(\.id) == ["done"])
+        let scoped = LibraryShelf.emptyState(chip: .starred, query: "未命中", hasFinished: true)
+        check("筛选搜索落空说明范围，不声称全库没有", scoped.message.contains("星标") && scoped.actionLabel == "搜索全部内容")
+        let failed = LibraryShelf.emptyState(chip: .starred, query: "搜索中", hasFinished: false, catalogLoadFailed: true)
+        check("读取失败优先于空搜索", failed.message == "暂时无法读取资料库" && failed.actionLabel == "重试")
+
         // Exercise the actual store write, persisted ListenMark and existing rail policy.
         let suite = "LibraryListProbe.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -362,12 +393,12 @@ struct LibraryListProbe {
         let finishedEmpty = LibraryShelf.emptyState(chip: .all, query: "", hasFinished: true)
         check(
             "未听完被听完清空时短接已听",
-            finishedEmpty.message == "当前没有未听完的节目" && finishedEmpty.action == .showArchive && finishedEmpty.actionLabel == "去看看已听"
+            finishedEmpty.message == "暂时没有未听完的内容" && finishedEmpty.action == .showArchive && finishedEmpty.actionLabel == "去看看已听"
         )
         let stillOpen = LibraryShelf.emptyState(chip: .all, query: "", hasFinished: false)
         check(
-            "还有未听完时不用这条提示",
-            stillOpen.message == "当前没有未听完的节目" && stillOpen.action == nil
+            "库中没有任何内容时不引导去已听",
+            stillOpen.message == "资料库里还没有内容" && stillOpen.action == nil
         )
         let archiveEmpty = LibraryShelf.emptyState(chip: .finished, query: "", hasFinished: false)
         check(
@@ -381,7 +412,7 @@ struct LibraryListProbe {
         )
         check(
             "搜索落空仍是搜索文案",
-            LibraryShelf.emptyState(chip: .all, query: "没有", hasFinished: true).message == "没有找到与「没有」相关的节目"
+            LibraryShelf.emptyState(chip: .all, query: "没有", hasFinished: true).message == "没有找到与「没有」相关的内容"
                 && LibraryShelf.emptyState(chip: .all, query: "没有", hasFinished: true).action == nil
         )
         check(

@@ -8,8 +8,6 @@ struct ExtractDetailSection: View {
     var onJumpViewpoint: ((ListenViewpoint) -> Void)? = nil
 
     @EnvironmentObject private var pointStars: PointStarStore
-    /// 第七十八关：导读页空态「或直接听音频」与第七十二关同款窄显示闸，需要播放器错误状态。
-    @EnvironmentObject private var player: PlayerModel
     @State private var filterStarredOnly = false
 
     var body: some View {
@@ -23,25 +21,14 @@ struct ExtractDetailSection: View {
                 onJumpViewpoint: onJumpViewpoint
             )
         } else if !hasSummaryLine {
-            let tabName = episode.isTextReading ? "正文" : "字幕"
-            VStack(spacing: 8) {
-                Text(episode.isTextReading ? "这篇暂未整理导读与点段" : "这期暂未整理导读与点段")
-                    .font(.system(size: 15.5, weight: .medium))
-                    .foregroundStyle(WarmPaperColor.inkPrimary)
-                    .multilineTextAlignment(.center)
-                Text(
-                    episode.unavailableReason == nil && player.errorText == nil
-                        ? "可以先切回「\(tabName)」或直接听音频"
-                        : "可以先切回「\(tabName)」。"
-                )
-                    .font(.system(size: 13))
-                    .foregroundStyle(WarmPaperColor.inkTertiary)
-                    .multilineTextAlignment(.center)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 44)
-            .padding(.bottom, 24)
-            .accessibilityIdentifier("player.guide.empty")
+            Text(episode.isTextReading ? "这篇暂未提供导读" : "这期暂未提供导读")
+                .font(WarmPaperFont.listTitle())
+                .foregroundStyle(WarmPaperColor.inkSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 44)
+                .padding(.bottom, 24)
+                .accessibilityIdentifier("player.guide.empty")
         }
     }
 }
@@ -82,11 +69,11 @@ private struct PointListenTimeline: View {
                         .fill(WarmPaperColor.accentPrimary)
                         .frame(width: 6, height: 6)
 
-                    Text("点段跳听")
+                    Text(jumpableCount > 0 && !playbackJumpBlocked ? "点段跳听" : (episode.isTextReading ? "小节" : "要点"))
                         .font(WarmPaperFont.guideSectionTitle())
                         .foregroundStyle(WarmPaperColor.inkPrimary)
 
-                    if jumpableCount > 0 {
+                    if jumpableCount > 0 && !playbackJumpBlocked {
                         Text("\(jumpableCount)")
                             .font(.system(size: 13).monospacedDigit())
                             .foregroundStyle(WarmPaperColor.inkTertiary)
@@ -100,8 +87,7 @@ private struct PointListenTimeline: View {
                         Image(systemName: filterStarredOnly ? "star.fill" : "star")
                             .font(.system(size: 15))
                             .foregroundStyle(filterStarredOnly ? WarmPaperColor.accentPrimary : WarmPaperColor.starInactive)
-                            .frame(width: 34, height: 34)
-                            .contentShape(Rectangle())
+                            .warmPaperControlTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(filterStarredOnly ? "显示全部要点" : "仅看星标要点")
@@ -139,8 +125,8 @@ private struct PointListenTimeline: View {
                     }
                 }
             } else {
-                Text(episode.isTextReading ? "这篇暂未整理导读与点段" : "这期暂未整理导读与点段")
-                    .font(.system(size: 15.5, weight: .medium))
+                Text(episode.isTextReading ? "暂时没有小节" : "暂时没有分段要点")
+                    .font(WarmPaperFont.listTitle())
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 36)
@@ -181,7 +167,7 @@ private struct PointListenTimeline: View {
                                 .foregroundStyle(WarmPaperColor.inkSecondary)
                         }
                         Text(displayTitle)
-                            .font(.system(size: 15.5))
+                            .font(WarmPaperFont.readingBody())
                             .foregroundStyle(WarmPaperColor.inkPrimary)
                             .lineSpacing(6)
                             .fixedSize(horizontal: false, vertical: true)

@@ -96,7 +96,8 @@ final class PlayerModel: ObservableObject {
     }
 
     func open(_ episode: Episode, resumeAt: Double, force: Bool = false, autoplay: Bool = true) {
-        openMedia(episode: episode, book: nil, mediaTitle: episode.title, mediaArtist: Self.showName(in: episode.title), url: episode.audioURL, artwork: ArtworkImage.nowPlayingItem(for: episode), mediaDuration: episode.durationSec ?? 0, resumeAt: resumeAt, force: force, autoplay: autoplay)
+        let title = episode.listenerTitle
+        openMedia(episode: episode, book: nil, mediaTitle: title, mediaArtist: Self.showName(in: title), url: episode.audioURL, artwork: ArtworkImage.nowPlayingItem(for: episode), mediaDuration: episode.durationSec ?? 0, resumeAt: resumeAt, force: force, autoplay: autoplay)
     }
 
     func openBook(reference: BookPlaybackReference, title: String, bookTitle: String, url: URL, duration: Double, resumeAt: Double) {

@@ -33,52 +33,87 @@ enum WarmPaperLayout {
     static let pageMargin: CGFloat = 20
 }
 
+extension View {
+    /// Keep the visible circles small while giving adjacent actions independent targets.
+    func warmPaperControlTarget() -> some View {
+        frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }
+}
+
 /// Strict typography split:
 /// Serif (宋体) ONLY for the 4 authorized editorial headings; Sans-serif (苹方/SF) everywhere else.
 enum WarmPaperFont {
     static func libraryTitle() -> Font {
-        .system(size: 28, weight: .bold, design: .serif)
+        .system(.title, design: .serif, weight: .bold)
     }
 
     static func continueTitle() -> Font {
-        .system(size: 19, weight: .semibold, design: .serif)
+        .system(.title3, design: .serif, weight: .semibold)
     }
 
     static func playerExpandedTitle() -> Font {
-        .system(size: 19, weight: .semibold, design: .serif)
+        .system(.title3, design: .serif, weight: .semibold)
     }
 
     static func guideSectionTitle() -> Font {
-        .system(size: 16, weight: .semibold, design: .serif)
+        .system(.callout, design: .serif, weight: .semibold)
     }
 
     static func listTitle() -> Font {
-        .system(size: 16, weight: .medium, design: .default)
+        .callout.weight(.medium)
     }
 
     static func sectionHeader() -> Font {
-        .system(size: 16, weight: .semibold, design: .default)
+        .callout.weight(.semibold)
     }
 
     /// 资料库同列表来源小节：次于「未听完 · N」计数标题，不对标分段控件。
-    static func sourceSectionHeader() -> Font {
-        .system(size: 14, weight: .semibold, design: .default)
+    static func sourceSectionHeader(size: CGFloat) -> Font {
+        .system(size: size, weight: .semibold)
     }
 
     static func readingBody() -> Font {
-        .system(size: 16, weight: .regular, design: .default)
+        .callout
     }
 
     static func meta() -> Font {
-        .system(size: 13, weight: .regular, design: .default)
+        .footnote
     }
 
     static func listMeta() -> Font {
-        .system(size: 12.5, weight: .regular, design: .default)
+        .footnote
     }
 
     static func timecode() -> Font {
-        .system(size: 12, weight: .medium, design: .default).monospacedDigit()
+        .caption.weight(.medium).monospacedDigit()
+    }
+}
+
+/// A shared clock column for picks, segments and the transcript. At accessibility
+/// sizes stack the clock above the text so it never takes half a narrow screen.
+struct WarmPaperTimedRow<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption) private var clockWidth: CGFloat = 56
+    let seconds: Double
+    var emphasized = false
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+        layout {
+            Text(listenClock(seconds))
+                .font(WarmPaperFont.timecode())
+                .foregroundStyle(emphasized ? WarmPaperColor.accentPrimary : WarmPaperColor.inkSecondary)
+                .fixedSize()
+                .frame(minWidth: stacked ? nil : clockWidth, alignment: .leading)
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 
@@ -89,7 +124,6 @@ struct WarmPaperArtwork: View {
     var size: CGFloat
     var cornerRadius: CGFloat = 10
     var showsInnerBorder: Bool = true
-    var hidesPlaceholderSubLabel: Bool = false
 
     @State private var loaded: (key: ArtworkImage.ThumbnailKey, image: UIImage)?
     @State private var failedKey: ArtworkImage.ThumbnailKey?
@@ -109,14 +143,14 @@ struct WarmPaperArtwork: View {
                 WarmPaperPlaceholderArtwork(
                     title: episode.title,
                     explicitShow: episode.show,
-                    size: size,
-                    hidesSubLabel: hidesPlaceholderSubLabel
+                    size: size
                 )
             } else {
                 WarmPaperColor.bgPlaceholder
             }
         }
         .frame(width: size, height: size)
+        .accessibilityHidden(true)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay {
             if showsInnerBorder {
@@ -147,14 +181,12 @@ private struct WarmPaperPlaceholderArtwork: View {
     let title: String
     var explicitShow: String? = nil
     let size: CGFloat
-    var hidesSubLabel: Bool = false
 
     var body: some View {
         let labels = ArtworkImage.placeholderLabels(from: title, explicitShow: explicitShow)
         let inset = size * (28.0 / 600.0)
         let innerRadius = max(2, size * (24.0 / 600.0))
         let initialSize = max(12, size * (176.0 / 600.0))
-        let subSize = max(5.5, size * (30.0 / 600.0))
 
         ZStack {
             WarmPaperColor.bgSubtle
@@ -163,22 +195,10 @@ private struct WarmPaperPlaceholderArtwork: View {
                 .stroke(WarmPaperColor.lineHairline, lineWidth: max(0.5, size * (2.0 / 600.0)))
                 .padding(inset)
 
-            VStack(spacing: size * 0.05) {
-                Spacer(minLength: 0)
-                Text(labels.initial)
-                    .font(.system(size: initialSize, weight: .semibold, design: .serif))
-                    .foregroundStyle(WarmPaperColor.inkPrimary.opacity(0.78))
-                    .lineLimit(1)
-                if !hidesSubLabel {
-                    Text(labels.subLabel)
-                        .font(.system(size: subSize, weight: .medium))
-                        .foregroundStyle(WarmPaperColor.inkSecondary.opacity(0.85))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.horizontal, inset * 2)
-                }
-                Spacer(minLength: 0)
-            }
+            Text(labels.initial)
+                .font(.system(size: initialSize, weight: .semibold, design: .serif))
+                .foregroundStyle(WarmPaperColor.inkPrimary.opacity(0.78))
+                .lineLimit(1)
         }
     }
 }

@@ -977,12 +977,12 @@ class LibraryLocalCopyFooterGateSeventyFirst(unittest.TestCase):
     def test_footer_gated_by_reading_local_copy_only(self) -> None:
         body = self._scroll_content()
         gated = re.search(
-            r"if library\.readingLocalCopyOnly \{\s*localCopyFooter\s*"
-            r"\.padding\(\.bottom, shouldShowFloatingMiniBar \? 84 : 28\)\s*"
+            r"if library\.readingLocalCopyOnly && !library\.catalogLoadFailed \{\s*localCopyFooter\s*"
+            r"\.padding\(\.bottom, 16\)\s*"
             r"\.modifier\(WarmPaperListRow\(\)\)\s*\}",
             body,
         )
-        self.assertIsNotNone(gated, "页脚应只在 library.readingLocalCopyOnly 时渲染")
+        self.assertIsNotNone(gated, "只在本机副本读取成功时显示页脚，失败时不应声称正在浏览")
         # 列表里不再有闸外的无条件 localCopyFooter
         self.assertEqual(body.count("localCopyFooter"), 1)
 
@@ -1002,18 +1002,14 @@ class LibraryLocalCopyFooterGateSeventyFirst(unittest.TestCase):
 
 
 class CaptionsEmptyPlayableClaimGateSeventySecond(unittest.TestCase):
-    """第七十二关：字幕页空态副标题「音频可以正常收听，随时点右上角记一句听后感」只在上方播放器错误区
-    不显示时渲染（post71 Neon 裁定升项 1）。
-    不可用集：PlayerReading.load 无条件返回空 → 字幕页走空态；同一屏上方展开态播放器错误区写
-    「本集音频暂不可用」/「本集版本暂时无法确认」，且播控 disabled。iCloud 下载中 / 音频打不开同理。
-    窄显示闸：句子本身、第一行「这期暂未提供字幕」、分支顺序与行为不变。"""
+    """字幕或正文缺失时只说明实际情况，不以暂无报错推断音频可听。"""
 
     PLAYER_VIEW = APP / "PlayerView.swift"
     CHROME = APP / "EpisodePlayerChromeView.swift"
     PLAYER_MODEL = APP / "PlayerModel.swift"
     READING = APP / "PlayerReading.swift"
-    SUBTITLE = 'Text("音频可以正常收听，随时点工具栏「听后感」记一句")'
-    GATE = "if episode.unavailableReason == nil && player.errorText == nil {"
+    SUBTITLE = 'Text("可以点「听后感」记下想法")'
+    GATE = "if episode.pendingTranscript == nil {"
 
     def _empty_block(self) -> str:
         src = self.PLAYER_VIEW.read_text(encoding="utf-8")
@@ -1021,24 +1017,25 @@ class CaptionsEmptyPlayableClaimGateSeventySecond(unittest.TestCase):
         end = src.index('.accessibilityIdentifier("player.reading.empty")', start)
         return src[start:end]
 
-    def test_subtitle_text_unchanged(self) -> None:
+    def test_empty_text_does_not_claim_playability(self) -> None:
         src = self.PLAYER_VIEW.read_text(encoding="utf-8")
+        self.assertNotIn("音频可以正常收听", src)
         self.assertEqual(src.count(self.SUBTITLE), 1)
         self.assertEqual(
             src.count('Text(episode.isTextReading ? "这篇暂未提供同步正文" : "这期暂未提供字幕")'),
             1,
         )
 
-    def test_subtitle_gated_by_no_player_error(self) -> None:
+    def test_note_tip_only_when_toolbar_exists(self) -> None:
         block = self._empty_block()
         gated = re.search(
             re.escape(self.GATE) + r"\s*" + re.escape(self.SUBTITLE),
             block,
         )
-        self.assertIsNotNone(gated, "空态副标题应只在无 unavailableReason 且无 errorText 时渲染")
+        self.assertIsNotNone(gated, "试听稿不显示听后感工具栏，不应指向隐藏入口")
         # 空态块里不再有闸外的无条件副标题
         self.assertEqual(block.count(self.SUBTITLE), 1)
-        self.assertEqual(block.count("if episode.unavailableReason == nil && player.errorText == nil"), 1)
+        self.assertIn("if episode.pendingTranscript == nil {\n                    captionToolbar", self.PLAYER_VIEW.read_text())
 
     def test_gate_matches_error_area_condition(self) -> None:
         # 矛盾前提：错误区显示条件为 unavailableReason?.rawValue ?? currentPlayerError 非空；闸与之互补。
@@ -1090,7 +1087,7 @@ class ListenNoteLibraryHitOpenViewWordsSeventyFourth(unittest.TestCase):
     def test_card_navigation_unchanged(self) -> None:
         card = self._card()
         self.assertIn("NavigationLink(value: ep) {", card)
-        self.assertIn('.accessibilityLabel("库内关联 \\(ep.title)")', card)
+        self.assertIn('.accessibilityLabel("库内关联 \\(ep.listenerTitle)")', card)
         self.assertIn('"listen_note_library_hit_open"', card)
 
     def test_target_open_does_not_always_autoplay(self) -> None:
@@ -1264,52 +1261,35 @@ class ListenNoteClearFailedWordsSeventySeventh(unittest.TestCase):
 
 
 class GuideEmptyListenAudioClaimGateSeventyEighth(unittest.TestCase):
-    """第七十八关（软口径）：导读页空态第二行「可以先切回「字幕」或直接听音频」沿用第七十二关同款窄显示闸：
-    只在 `episode.unavailableReason == nil && player.errorText == nil` 时显示原句；否则收成「可以先切回「字幕」。」。
-    不可用集在导读页同样走这个空态（无导读包、无一句话导读），那时音频听不了；iCloud 下载中 / 音频打不开同理。
-    导读页经根视图注入的 `@EnvironmentObject player`（同文件 PointListenTimeline 已用）拿到 errorText。
-    第一行「这期暂未整理导读与点段」、试听稿空态句、分支顺序不变。"""
+    """无导读时不承诺有字幕或音频。导读列表只在有真实落点且播放器可用时写跳听。"""
 
     DETAIL = APP / "ExtractDetailSection.swift"
-    APP_ENTRY = APP / "PrivateListenApp.swift"
     CHROME = APP / "EpisodePlayerChromeView.swift"
-    FULL = '"可以先切回「\\(tabName)」或直接听音频"'
-    SHORT = '"可以先切回「\\(tabName)」。"'
-    GATE = "episode.unavailableReason == nil && player.errorText == nil"
 
     def _empty_block(self) -> str:
         src = self.DETAIL.read_text(encoding="utf-8")
-        start = src.index('let tabName = episode.isTextReading ? "正文" : "字幕"')
+        start = src.index('} else if !hasSummaryLine {')
         return src[start:src.index('.accessibilityIdentifier("player.guide.empty")', start)]
 
-    def test_empty_subtitle_gated(self) -> None:
+    def test_empty_guide_only_describes_what_is_missing(self) -> None:
         block = self._empty_block()
-        gated = re.search(
-            re.escape(self.GATE) + r"\s*\?\s*" + re.escape(self.FULL)
-            + r"\s*:\s*" + re.escape(self.SHORT),
-            block,
-        )
-        self.assertIsNotNone(gated, "导读页空态第二行应按可播且无播放器错误切换")
-        # 块里原句只出现在闸的 true 分支
-        self.assertEqual(block.count(self.FULL), 1)
+        self.assertIn('Text(episode.isTextReading ? "这篇暂未提供导读" : "这期暂未提供导读")', block)
+        self.assertNotIn("切回", block)
 
     def test_no_unconditional_listen_audio_claim(self) -> None:
         src = self.DETAIL.read_text(encoding="utf-8")
-        self.assertNotIn("Text(" + self.FULL + ")", src)
-        self.assertNotIn('Text("可以先切回「字幕」或直接听音频")', src)
+        self.assertNotIn("或直接听音频", src)
+        self.assertNotIn("跳听", self._empty_block())
 
-    def test_player_error_available_via_environment(self) -> None:
+    def test_no_jump_heading_when_player_blocked(self) -> None:
         src = self.DETAIL.read_text(encoding="utf-8")
-        section = src[src.index("struct ExtractDetailSection: View {"):src.index("private struct PointListenTimeline")]
-        self.assertIn("@EnvironmentObject private var player: PlayerModel", section)
-        app = self.APP_ENTRY.read_text(encoding="utf-8")
-        self.assertIn(".environmentObject(player)", app)
+        self.assertIn('Text(jumpableCount > 0 && !playbackJumpBlocked ? "点段跳听"', src)
+        self.assertIn("if jumpableCount > 0 && !playbackJumpBlocked {", src)
+        self.assertIn(".disabled(reason != nil || playbackJumpBlocked)", src)
+        self.assertIn("@EnvironmentObject private var player: PlayerModel", src)
+        self.assertIn(".environmentObject(player)", (APP / "PrivateListenApp.swift").read_text())
 
-    def test_first_line_and_pending_wording_unchanged(self) -> None:
-        src = self.DETAIL.read_text(encoding="utf-8")
-        block = self._empty_block()
-        self.assertIn('let tabName = episode.isTextReading ? "正文" : "字幕"', block)
-        self.assertIn('Text(episode.isTextReading ? "这篇暂未整理导读与点段" : "这期暂未整理导读与点段")', block)
+    def test_pending_wording_unchanged(self) -> None:
         player_view = (APP / "PlayerView.swift").read_text(encoding="utf-8")
         self.assertEqual(player_view.count('"试听稿暂时没有导读，可切回「字幕」查看试听稿。"'), 1)
         self.assertEqual(player_view.count('"试听稿暂时没有导读，可切回「正文」查看试听稿。"'), 1)
@@ -1653,7 +1633,11 @@ class CaptionsSearchHitUnplayableGateEightyFifth(unittest.TestCase):
         src = self.PLAYER.read_text(encoding="utf-8")
         self.assertIn('"本篇正文中未找到「\\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。"', src)
         self.assertIn('"本集字幕中未找到「\\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。"', src)
-        self.assertIn('Text(searchHits.isEmpty ? "没有找到匹配句子" : "找到 \\(searchHits.count) 处匹配")', src)
+        self.assertNotIn("没有找到匹配句子", src)
+        self.assertIn('Text("找到 \\(hits.count) 处匹配")', src)
+        self.assertIn("if hits.isEmpty {", src)
+        self.assertIn("canSeekLines: canSeekLines && !captionJumpBlocked", src)
+        self.assertIn("canSeekNodes: canSeekNodes && !captionJumpBlocked", src)
 
     def test_long_press_sheet_wiring_unchanged(self) -> None:
         src = self.PLAYER.read_text(encoding="utf-8")

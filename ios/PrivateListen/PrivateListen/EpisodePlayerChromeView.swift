@@ -5,6 +5,7 @@ import UIKit
 /// - 字幕页展开播放器；导读或键盘弹起时收成单行折叠条（支持快退 15s 与手动展开）。
 /// - 展开态控制区压成「细进度条 + 单行 5 槽位控制栏」，去掉菱形时间芯片、四档倍速条与暂停态跳动行。
 struct EpisodePlayerChromeView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let episode: Episode
     @ObservedObject var player: PlayerModel
     let reading: PlayerReading?
@@ -67,20 +68,24 @@ struct EpisodePlayerChromeView: View {
 
     private var expandedHeader: some View {
         HStack(alignment: .top, spacing: 14) {
-            WarmPaperArtwork(episode: episode, size: 64, cornerRadius: 10)
+            if !typeSize.isAccessibilitySize {
+                WarmPaperArtwork(episode: episode, size: 64, cornerRadius: 10)
+            }
 
             VStack(alignment: .leading, spacing: 5) {
                 Text(displayParts.title)
                     .font(WarmPaperFont.playerExpandedTitle())
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .lineSpacing(4)
-                    .lineLimit(3)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 3)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if !subtitleLine.isEmpty {
                     Text(subtitleLine)
                         .font(WarmPaperFont.meta())
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .foregroundStyle(WarmPaperColor.inkSecondary)
                         .lineLimit(1)
                 }
@@ -92,8 +97,7 @@ struct EpisodePlayerChromeView: View {
                     Image(systemName: "chevron.up")
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(WarmPaperColor.inkSecondary)
-                        .frame(width: 32, height: 32)
-                        .contentShape(Rectangle())
+                        .warmPaperControlTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("收起播放器")
@@ -116,12 +120,15 @@ struct EpisodePlayerChromeView: View {
     // MARK: - 折叠态播放条
 
     private var collapsedBar: some View {
-        HStack(spacing: 10) {
-            WarmPaperArtwork(episode: episode, size: 42, cornerRadius: 8)
-                .accessibilityHidden(true)
+        HStack(spacing: 4) {
+            if typeSize < .xxLarge {
+                WarmPaperArtwork(episode: episode, size: 42, cornerRadius: 8)
+                    .padding(.trailing, 6)
+            }
 
             Text(displayParts.title)
-                .font(.system(size: 14, weight: .medium))
+                .font(.subheadline.weight(.medium))
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .foregroundStyle(WarmPaperColor.inkPrimary)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
@@ -133,8 +140,7 @@ struct EpisodePlayerChromeView: View {
                 Image(systemName: "gobackward.15")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
+                    .warmPaperControlTarget()
             }
             .buttonStyle(.plain)
             .disabled(transportDisabled)
@@ -151,6 +157,7 @@ struct EpisodePlayerChromeView: View {
                     .foregroundStyle(WarmPaperColor.bgSurface)
                     .frame(width: 34, height: 34)
                     .background(WarmPaperColor.accentPrimary, in: Circle())
+                    .warmPaperControlTarget()
             }
             .buttonStyle(.plain)
             .disabled(transportDisabled)
@@ -162,8 +169,7 @@ struct EpisodePlayerChromeView: View {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(WarmPaperColor.inkSecondary)
-                    .frame(width: 32, height: 36)
-                    .contentShape(Rectangle())
+                    .warmPaperControlTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel("展开播放器")
@@ -208,15 +214,14 @@ struct EpisodePlayerChromeView: View {
                     Text(displayedDurationLabel)
                 }
                 .font(WarmPaperFont.timecode())
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .foregroundStyle(WarmPaperColor.inkSecondary)
             }
 
             HStack(spacing: 0) {
                 // 槽位 1：轻量「标为已听完」/「已听完」
                 markFinishedSlot
-                    .frame(minWidth: 44, idealWidth: 96, maxWidth: 110, alignment: .leading)
-
-                Spacer(minLength: 0)
+                    .frame(minWidth: 44, maxWidth: .infinity, alignment: .leading)
 
                 // 槽位 2：后退 15 秒
                 Button { player.skip(-15) } label: {
@@ -232,7 +237,8 @@ struct EpisodePlayerChromeView: View {
                 .accessibilityIdentifier("player.skip.back")
                 .accessibilityLabel(skipAccessibilityLabel("后退 15 秒"))
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+                    .frame(maxWidth: 14)
 
                 // 槽位 3：52×52pt 砖红实心大圆主播放/暂停钮
                 Button { player.toggle() } label: {
@@ -241,6 +247,7 @@ struct EpisodePlayerChromeView: View {
                         .foregroundStyle(WarmPaperColor.bgSurface)
                         .frame(width: 52, height: 52)
                         .background(WarmPaperColor.accentPrimary, in: Circle())
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(transportDisabled)
@@ -248,7 +255,8 @@ struct EpisodePlayerChromeView: View {
                 .accessibilityIdentifier("player.transport")
                 .accessibilityLabel(transportAccessibilityLabel)
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+                    .frame(maxWidth: 14)
 
                 // 槽位 4：前进 15 秒
                 Button { player.skip(15) } label: {
@@ -264,8 +272,6 @@ struct EpisodePlayerChromeView: View {
                 .accessibilityIdentifier("player.skip.forward")
                 .accessibilityLabel(skipAccessibilityLabel("前进 15 秒"))
 
-                Spacer(minLength: 0)
-
                 // 槽位 5：单一倍速文字入口
                 Button {
                     let all = ListenSpeed.allCases
@@ -277,9 +283,12 @@ struct EpisodePlayerChromeView: View {
                     }
                 } label: {
                     Text(player.speed.label)
-                        .font(.system(size: 15, weight: .medium).monospacedDigit())
+                        .font(.subheadline.weight(.medium).monospacedDigit())
+                        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                         .foregroundStyle(WarmPaperColor.accentPrimary)
-                        .frame(width: 68, height: 44, alignment: .trailing)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -290,13 +299,11 @@ struct EpisodePlayerChromeView: View {
             if let errorText = episode.unavailableReasonLabel ?? currentPlayerError {
                 VStack(spacing: 6) {
                     Text(errorText)
-                        .font(.system(size: 13))
+                        .font(.footnote)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .foregroundStyle(WarmPaperColor.inkSecondary)
                         .multilineTextAlignment(.center)
-                    // 第九十七关：unavailableReason（本集音频暂不可用 / 本集版本暂时无法确认）
-                    // 时 onRetry→reload+openEpisode 不会重验（verifyEpisodeNow 在已 unavailable 时直接返回；
-                    // openEpisode 对已 unavailable 直接 open 同集）→「重新读取」假指路。仅 player.errorText
-                    // 且无 unavailableReason 时显示（iCloud 下载中 / 打不开 / 恢复位置失败等）。
+                    // Unavailable media cannot be reverified here. Offer retry only for player errors.
                     if episode.unavailableReason == nil {
                         Button("重新读取", action: onRetry)
                             .font(.system(size: 13, weight: .medium))
@@ -327,7 +334,8 @@ struct EpisodePlayerChromeView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 14))
                 Text("已听完")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.caption.weight(.medium))
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             }
             .foregroundStyle(WarmPaperColor.accentPrimary)
             .accessibilityIdentifier("player.markFinished.done")
@@ -341,7 +349,8 @@ struct EpisodePlayerChromeView: View {
                     Image(systemName: "checkmark.circle")
                         .font(.system(size: 14))
                     Text(isMarkingFinished ? "标记中…" : "标为已听完")
-                        .font(.system(size: 12, weight: .regular))
+                        .font(.caption)
+                        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                         .multilineTextAlignment(.leading)
                         .lineLimit(2)
                         .minimumScaleFactor(0.9)
@@ -508,14 +517,15 @@ struct EpisodeTabBar: View {
                     } label: {
                         VStack(spacing: 8) {
                             Text(tab.title(isTextReading: isTextReading))
-                                .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                                 .foregroundStyle(isSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
                             Rectangle()
                                 .fill(isSelected ? WarmPaperColor.inkPrimary : Color.clear)
                                 .frame(width: 28, height: 2)
                         }
                         .frame(maxWidth: .infinity)
-                        .frame(height: 40)
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

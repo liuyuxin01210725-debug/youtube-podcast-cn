@@ -2,6 +2,7 @@ import SwiftUI
 
 /// 资料库底部轻浮暖纸迷你播放条：仅在离开首屏「继续播放」卡后出现，不挤占顶部导航栏。
 struct MiniPlayerBar: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let episode: Episode
     let isPlaying: Bool
     /// 第八十关：与 `LibraryView.miniTransportUsable` 对齐；有播放器错误时禁用圆钮。
@@ -15,13 +16,24 @@ struct MiniPlayerBar: View {
         HStack(spacing: 12) {
             NavigationLink(value: episode) {
                 HStack(spacing: 10) {
-                    WarmPaperArtwork(episode: episode, size: 36, cornerRadius: 8)
-                    Text(parts.title)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(WarmPaperColor.inkPrimary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !typeSize.isAccessibilitySize {
+                        WarmPaperArtwork(episode: episode, size: 36, cornerRadius: 8)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(parts.title)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(WarmPaperColor.inkPrimary)
+                            .lineLimit(typeSize >= .xxLarge ? 2 : 1)
+                        if !transportUsable, let reason = transportBlockedReason {
+                            Text(reason)
+                                .font(.caption)
+                                .foregroundStyle(WarmPaperColor.inkSecondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -34,6 +46,7 @@ struct MiniPlayerBar: View {
                     .foregroundStyle(WarmPaperColor.bgSurface)
                     .frame(width: 34, height: 34)
                     .background(WarmPaperColor.accentPrimary, in: Circle())
+                    .warmPaperControlTarget()
             }
             .buttonStyle(.plain)
             // 第八十关：errorText 非空时 resume() 直接 return → 置灰禁用；播放逻辑不变。
@@ -47,7 +60,7 @@ struct MiniPlayerBar: View {
             .accessibilityIdentifier("library.miniPlayer.transport")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(WarmPaperColor.bgSurface)

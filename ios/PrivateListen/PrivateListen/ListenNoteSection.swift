@@ -377,7 +377,7 @@ struct ListenNoteSection: View {
                     HStack(spacing: 10) {
                         WarmPaperArtwork(episode: ep, size: 36, cornerRadius: 7, showsInnerBorder: false)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(ep.title)
+                            Text(ep.listenerTitle)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.primary)
                                 .lineLimit(2)
@@ -394,7 +394,7 @@ struct ListenNoteSection: View {
                     .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("库内关联 \(ep.title)")
+                .accessibilityLabel("库内关联 \(ep.listenerTitle)")
                 .simultaneousGesture(TapGesture().onEnded {
                     UIEventLog.note(
                         "listen_note_library_hit_open",

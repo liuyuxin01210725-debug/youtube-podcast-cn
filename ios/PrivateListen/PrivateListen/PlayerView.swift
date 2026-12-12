@@ -260,8 +260,8 @@ struct PlayerView: View {
                 // Always occupy the principal slot. An empty principal lets the
                 // accessibility navigationTitle "正在播放" paint back on screen.
                 Group {
-                    if !isChromeExpanded {
-                        Text(EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show).title)
+                    if !isChromeExpanded, let show = EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show).show {
+                        Text(show)
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(WarmPaperColor.inkPrimary)
                             .lineLimit(1)
@@ -309,7 +309,10 @@ struct PlayerView: View {
             Button("知道了", role: .cancel) {}
         } message: {
             let status = EpisodeContentStatus.resolve(episode: episode)
-            Text("\(episode.dateLabel) · \(status.primaryLabel) · \(status.detailLabel)")
+            let production = EpisodeTitleParser.separateProductionCode(episode.title).code
+            Text("\(episode.listenerTitle)\n\n")
+                + Text("\(episode.dateLabel) · \(status.primaryLabel) · \(status.detailLabel)")
+                + Text(production.map { "\n\n制作编号　\($0)" } ?? "")
         }
         .onAppear {
             viewActive = true
@@ -387,7 +390,7 @@ struct PlayerView: View {
             }
             Button(EpisodeMarkFinishedPolicy.cancelTitle, role: .cancel) {}
         } message: {
-            Text(EpisodeMarkFinishedPolicy.confirmationMessage(episodeTitle: episode.title))
+            Text(EpisodeMarkFinishedPolicy.confirmationMessage(episodeTitle: episode.listenerTitle))
         }
     }
 
@@ -698,6 +701,7 @@ struct PlayerView: View {
 // MARK: - 字幕页（搜索 + 先听这几段 + 分段与译稿 + 听中笔记与听后感）
 
 private struct EpisodeCaptionsPane: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let episode: Episode
     @ObservedObject var player: PlayerModel
     let reading: PlayerReading?
@@ -754,6 +758,11 @@ private struct EpisodeCaptionsPane: View {
             isPendingTranscript: episode.pendingTranscript != nil,
             isUnavailable: episode.unavailableReason != nil
         )
+    }
+
+    private var activeCaptionID: String? {
+        guard let id = activeNodeID else { return nil }
+        return reading?.activeCaptionAnchor(for: id, at: player.current)
     }
 
     private var isSearching: Bool {
@@ -832,8 +841,9 @@ private struct EpisodeCaptionsPane: View {
             query: searchQuery,
             nodes: reading.nodes,
             lines: reading.lines,
-            canSeekNodes: canSeekNodes,
-            canSeekLines: canSeekLines
+            canSeekNodes: canSeekNodes && !captionJumpBlocked,
+            canSeekLines: canSeekLines && !captionJumpBlocked,
+            paragraphByNodeID: reading.paragraphByNodeID
         )
     }
 
@@ -940,7 +950,7 @@ private struct EpisodeCaptionsPane: View {
                 liveVisibility.generation += 1
                 liveVisibility.isVisible = false
             }
-            .onChange(of: activeNodeID) { _, newID in
+            .onChange(of: activeCaptionID) { _, newID in
                 autoScrollIfNeeded(scroll: scroll, targetID: newID)
             }
             .onChange(of: isVisible) { _, visible in
@@ -953,7 +963,7 @@ private struct EpisodeCaptionsPane: View {
                 DispatchQueue.main.async {
                     // 读实时状态，而不是排队时捕获的 isVisible；过期或已切走则不滚动、不标记。
                     guard scheduled.generation == generation, scheduled.isVisible else { return }
-                    autoScrollIfNeeded(scroll: scroll, targetID: activeNodeID)
+                    autoScrollIfNeeded(scroll: scroll, targetID: activeCaptionID)
                 }
             }
             .onAppear {
@@ -979,9 +989,10 @@ private struct EpisodeCaptionsPane: View {
             .onChange(of: scrollToNodeID) { _, targetID in
                 guard let targetID else { return }
                 scrollToNodeID = nil
+                let anchor = reading?.captionAnchor(for: targetID) ?? targetID
                 DispatchQueue.main.async {
                     withAnimation {
-                        scroll.scrollTo(targetID, anchor: .center)
+                        scroll.scrollTo(anchor, anchor: .center)
                     }
                 }
             }
@@ -1022,28 +1033,33 @@ private struct EpisodeCaptionsPane: View {
                             .font(.system(size: 14))
                             .foregroundStyle(WarmPaperColor.inkSecondary)
                         TextField(episode.isTextReading ? "在本篇正文中搜词" : "在本集字幕中搜词", text: $searchQuery)
-                            .font(.system(size: 14.5))
+                            .font(.subheadline)
                             .foregroundStyle(WarmPaperColor.inkPrimary)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled(true)
                             .submitLabel(.search)
                             .focused($searchFieldFocused)
+                            .onAppear { searchFieldFocused = true }
+                            .onSubmit { searchFieldFocused = false }
                             .accessibilityIdentifier("player.captions.search")
                         if !searchQuery.isEmpty {
                             Button {
                                 searchQuery = ""
+                                searchFieldFocused = true
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 14))
-                                    .foregroundStyle(WarmPaperColor.inkTertiary)
+                                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                                    .warmPaperControlTarget()
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("清除搜词")
                             .accessibilityIdentifier("player.captions.search.clear")
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
+                    .padding(.leading, 12)
+                    .padding(.trailing, searchQuery.isEmpty ? 12 : 0)
+                    .frame(minHeight: 44)
                     .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                     Button("取消") {
@@ -1053,17 +1069,37 @@ private struct EpisodeCaptionsPane: View {
                             searchBarExpanded = false
                         }
                     }
-                    .font(.system(size: 14))
+                    .font(.subheadline)
+                    .fixedSize()
+                    .warmPaperControlTarget()
                     .foregroundStyle(WarmPaperColor.inkSecondary)
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, WarmPaperLayout.pageMargin)
                 .padding(.vertical, 6)
             } else {
-                HStack(spacing: 16) {
-                    Text(showsSearchBar ? (episode.isTextReading ? "全文" : "本集译稿") : "")
-                        .font(.system(size: 13))
-                        .foregroundStyle(WarmPaperColor.inkTertiary)
+                HStack(spacing: 8) {
+                    if showsSearchBar && !typeSize.isAccessibilitySize {
+                        Text(episode.isTextReading ? "正文" : "本集译稿")
+                            .font(WarmPaperFont.meta())
+                            .foregroundStyle(WarmPaperColor.inkSecondary)
+                            .lineLimit(1)
+                    }
+                    if let reading, let id = activeNodeID, let index = reading.paragraphByNodeID[id],
+                       activeCaptionID == "paragraph-\(index)", canSeekNodes,
+                       let node = reading.nodes.first(where: { $0.id == id }) {
+                        Button {
+                            onOpenNodeSheet(node, reading, false)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(WarmPaperColor.inkSecondary)
+                                .warmPaperControlTarget()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("当前段操作")
+                        .accessibilityIdentifier("player.sentence.more.\(id)")
+                    }
 
                     Spacer(minLength: 0)
 
@@ -1072,7 +1108,7 @@ private struct EpisodeCaptionsPane: View {
                             Image(systemName: "square.and.pencil")
                                 .font(.system(size: 13))
                             Text("听后感")
-                                .font(.system(size: 13.5, weight: .medium))
+                                .font(.footnote.weight(.medium))
                             if listenNotes.note(for: episode.id)?.hasContent == true {
                                 Circle()
                                     .fill(WarmPaperColor.accentPrimary)
@@ -1080,7 +1116,7 @@ private struct EpisodeCaptionsPane: View {
                             }
                         }
                         .foregroundStyle(WarmPaperColor.inkSecondary)
-                        .frame(minHeight: 34)
+                        .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1097,8 +1133,7 @@ private struct EpisodeCaptionsPane: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 15))
                                 .foregroundStyle(WarmPaperColor.inkSecondary)
-                                .frame(width: 34, height: 34)
-                                .contentShape(Rectangle())
+                                .warmPaperControlTarget()
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(episode.isTextReading ? "在本篇正文中搜词" : "在本集字幕中搜词")
@@ -1106,32 +1141,34 @@ private struct EpisodeCaptionsPane: View {
                     }
                 }
                 .padding(.horizontal, WarmPaperLayout.pageMargin)
-                .frame(height: 38)
+                .frame(minHeight: 44)
             }
         }
         .background(WarmPaperColor.bgPaper)
     }
 
     private func searchResultsSection(reading: PlayerReading) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(searchHits.isEmpty ? "没有找到匹配句子" : "找到 \(searchHits.count) 处匹配")
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(WarmPaperColor.inkSecondary)
-                .accessibilityIdentifier("player.captions.search.count")
+        let hits = searchHits
+        return LazyVStack(alignment: .leading, spacing: 10) {
 
-            if searchHits.isEmpty {
+            if hits.isEmpty {
                 Text(
                     episode.isTextReading
                         ? "本篇正文中未找到「\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。"
                         : "本集字幕中未找到「\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。"
                 )
-                    .font(.system(size: 14.5))
+                    .font(.subheadline)
                     .foregroundStyle(WarmPaperColor.inkSecondary)
                     .padding(.vertical, 8)
                     .accessibilityIdentifier("player.captions.search.empty")
             } else {
-                ForEach(searchHits) { hit in
+                Text("找到 \(hits.count) 处匹配")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .accessibilityIdentifier("player.captions.search.count")
+                ForEach(hits) { hit in
                     Button {
+                        searchBarExpanded = false
                         onSelectSearchHit(hit)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -1142,21 +1179,21 @@ private struct EpisodeCaptionsPane: View {
                                         .foregroundStyle(WarmPaperColor.accentPrimary)
                                 } else {
                                     Text(episode.isTextReading ? "正文" : "译稿")
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(WarmPaperColor.inkTertiary)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(WarmPaperColor.inkSecondary)
                                 }
                                 Spacer(minLength: 0)
                             }
                             Text(hit.text)
-                                .font(.system(size: 15))
+                                .font(.subheadline)
                                 .foregroundStyle(WarmPaperColor.inkPrimary)
                                 .lineSpacing(4)
                                 .multilineTextAlignment(.leading)
                             if let secondary = hit.secondaryText {
                                 Text(secondary)
-                                    .font(.system(size: 12.5))
+                                    .font(.footnote)
                                     .foregroundStyle(WarmPaperColor.inkSecondary)
-                                    .lineLimit(2)
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                                     .multilineTextAlignment(.leading)
                             }
                         }
@@ -1205,18 +1242,17 @@ private struct EpisodeCaptionsPane: View {
     // MARK: - 「先听这几段」可撤掉单层轻块（去内盒与制作元数据）
 
     private func listenPicksCard(reading: PlayerReading) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .center) {
                 Text("先听这几段")
-                    .font(.system(size: 14.5, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                 Spacer(minLength: 0)
                 Button(action: onDismissPicks) {
                     Image(systemName: "xmark")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(WarmPaperColor.inkTertiary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
+                        .warmPaperControlTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("撤掉先听这几段")
@@ -1224,26 +1260,19 @@ private struct EpisodeCaptionsPane: View {
             }
 
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(reading.picks.enumerated()), id: \.element.id) { index, pick in
+                ForEach(reading.picks) { pick in
                     Button {
                         onJumpPick(pick, reading)
                     } label: {
-                        HStack(alignment: .top, spacing: 12) {
-                            Text(listenClock(pick.tStart))
-                                .font(WarmPaperFont.timecode())
-                                .foregroundStyle(WarmPaperColor.accentPrimary)
-                                .frame(width: 48, alignment: .leading)
-                                .padding(.top, 2)
-
+                        WarmPaperTimedRow(seconds: pick.tStart, emphasized: true) {
                             Text(pick.node.viewpointText)
-                                .font(.system(size: 15))
+                                .font(.subheadline)
                                 .foregroundStyle(WarmPaperColor.inkPrimary)
                                 .lineSpacing(4)
-                                .lineLimit(2)
+                                .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
                                 .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .padding(.vertical, 10)
+                        .padding(.vertical, 6)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1269,12 +1298,6 @@ private struct EpisodeCaptionsPane: View {
                     )
                     .accessibilityLabel("\(listenClock(pick.tStart))，\(pick.node.viewpointText)")
                     .accessibilityIdentifier("player.picks.item.\(pick.id)")
-
-                    if index < reading.picks.count - 1 {
-                        Rectangle()
-                            .fill(WarmPaperColor.lineHairline)
-                            .frame(height: 0.5)
-                    }
                 }
             }
 
@@ -1285,8 +1308,12 @@ private struct EpisodeCaptionsPane: View {
                     .accessibilityIdentifier("player.picks.refusal")
             }
         }
-        .padding(16)
-        .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.vertical, 8)
+        .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(WarmPaperColor.bgSubtle)
+                .padding(.horizontal, -10)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("player.picks.card")
     }
@@ -1295,9 +1322,11 @@ private struct EpisodeCaptionsPane: View {
 
     @ViewBuilder
     private func captionsBody(reading: PlayerReading) -> some View {
-        let hasNodes = !reading.nodes.isEmpty
+        let nodes = reading.standaloneNodes
+        let hasNodes = !nodes.isEmpty
         let hasLines = !reading.lines.isEmpty
-        let nodesSeekable = canSeekNodes
+        let currentID = activeCaptionID
+        let nodesSeekable = hasNodes && canSeekNodes
         let linesSeekable = canSeekLines
 
         // 第一百零七关（同屏矛盾 / 假指路）：播放器有错误时，分段 / 译稿句轻点已不跳（第一百零五关），
@@ -1313,8 +1342,8 @@ private struct EpisodeCaptionsPane: View {
         ), !dismissedCaptionTip {
             HStack(spacing: 8) {
                 Text(hintText)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(WarmPaperColor.inkTertiary)
+                    .font(WarmPaperFont.meta())
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("player.reading.originalHint")
                 Spacer(minLength: 0)
@@ -1334,8 +1363,8 @@ private struct EpisodeCaptionsPane: View {
         }
 
         if hasNodes {
-            ForEach(reading.nodes) { node in
-                let isActive = node.id == activeNodeID
+            ForEach(nodes) { node in
+                let isActive = node.id == currentID
                 HStack(alignment: .top, spacing: 6) {
                     if nodesSeekable {
                         Button {
@@ -1364,8 +1393,7 @@ private struct EpisodeCaptionsPane: View {
                                 Image(systemName: "ellipsis")
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(WarmPaperColor.inkSecondary)
-                                    .frame(width: 32, height: 32)
-                                    .contentShape(Rectangle())
+                                    .warmPaperControlTarget()
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("本句操作")
@@ -1381,8 +1409,7 @@ private struct EpisodeCaptionsPane: View {
                             .accessibilityHint("长按打开句级底栏")
                     }
                 }
-                .padding(.horizontal, isActive ? 12 : 0)
-                .padding(.vertical, isActive ? 10 : 2)
+                .padding(.vertical, 2)
                 .background(
                     isActive ? WarmPaperColor.bgSubtle : Color.clear,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -1401,26 +1428,29 @@ private struct EpisodeCaptionsPane: View {
                     .padding(.top, 10)
             }
             ForEach(Array(reading.lines.enumerated()), id: \.offset) { index, line in
+                let anchor = "paragraph-\(index)"
+                let isActive = currentID == anchor
                 if linesSeekable, let seconds = line.seekSeconds {
                     Button {
                         // 第一百零五关：同分段，播放器有错误时不跳；长按仍可打开句级底栏。
                         guard !captionJumpBlocked else { return }
                         onJumpLine(line, reading)
                     } label: {
-                        HStack(alignment: .top, spacing: 12) {
-                            Text(listenClock(seconds))
-                                .font(WarmPaperFont.timecode())
-                                .foregroundStyle(WarmPaperColor.inkSecondary)
-                                .frame(width: 46, alignment: .leading)
-                                .padding(.top, 3)
+                        WarmPaperTimedRow(seconds: seconds, emphasized: isActive) {
                             Text(line.displayText)
                                 .font(WarmPaperFont.readingBody())
                                 .foregroundStyle(WarmPaperColor.inkPrimary)
                                 .lineSpacing(6)
                                 .multilineTextAlignment(.leading)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 4)
+                        .background {
+                            if isActive {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(WarmPaperColor.bgSubtle)
+                                    .padding(.horizontal, -10)
+                            }
+                        }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1430,8 +1460,11 @@ private struct EpisodeCaptionsPane: View {
                         }
                     )
                     .opacity(captionJumpBlocked ? 0.35 : 1)
-                    .id("paragraph-\(index)")
+                    .id(anchor)
+                    .onAppear { followState.nodeAppeared(anchor) }
+                    .onDisappear { followState.nodeDisappeared(anchor) }
                     .accessibilityIdentifier("player.reading.paragraph.\(index)")
+                    .accessibilityValue(isActive ? "当前段" : "")
                     .accessibilityHint(captionJumpHint)
                 } else {
                     Text(line.displayText)
@@ -1455,12 +1488,10 @@ private struct EpisodeCaptionsPane: View {
                     .font(.system(size: 15.5, weight: .medium))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .multilineTextAlignment(.center)
-                // 第七十二关：上方播放器错误区在显示（本集不可用 / iCloud 下载中 / 音频打不开等）时，
-                // 不再说「音频可以正常收听」，避免同屏矛盾。句子本身不变；正常可播、只是没有字幕的集照旧显示。
-                if episode.unavailableReason == nil && player.errorText == nil {
-                    Text("音频可以正常收听，随时点工具栏「听后感」记一句")
-                        .font(.system(size: 13))
-                        .foregroundStyle(WarmPaperColor.inkTertiary)
+                if episode.pendingTranscript == nil {
+                    Text("可以点「听后感」记下想法")
+                        .font(WarmPaperFont.meta())
+                        .foregroundStyle(WarmPaperColor.inkSecondary)
                         .multilineTextAlignment(.center)
                 }
             }
@@ -1471,39 +1502,25 @@ private struct EpisodeCaptionsPane: View {
         }
     }
 
+    @ViewBuilder
     private func nodeRowLabel(node: ListenViewpoint, isActive: Bool) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(listenClock(node.tStart ?? 0))
-                    .font(WarmPaperFont.timecode())
-                    .foregroundStyle(isActive ? WarmPaperColor.accentPrimary : WarmPaperColor.inkSecondary)
-                if isActive {
-                    HStack(spacing: 2) {
-                        RoundedRectangle(cornerRadius: 1).frame(width: 2, height: 6)
-                        RoundedRectangle(cornerRadius: 1).frame(width: 2, height: 10)
-                        RoundedRectangle(cornerRadius: 1).frame(width: 2, height: 5)
-                    }
-                    .foregroundStyle(WarmPaperColor.accentPrimary)
-                }
-            }
-            .frame(width: 46, alignment: .leading)
-            .padding(.top, 3)
-
-            Text(node.viewpointText)
-                .font(WarmPaperFont.readingBody())
-                .foregroundStyle(WarmPaperColor.inkPrimary)
-                .lineSpacing(6)
-                .multilineTextAlignment(.leading)
+        let label = Text(node.viewpointText)
+            .font(WarmPaperFont.readingBody())
+            .foregroundStyle(WarmPaperColor.inkPrimary)
+            .lineSpacing(6)
+            .multilineTextAlignment(.leading)
+        if let seconds = node.tStart, seconds.isFinite, seconds >= 0 {
+            WarmPaperTimedRow(seconds: seconds, emphasized: isActive) { label }
+        } else {
+            label.frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
     }
 
     // 「回到当前」只滚动正文，不改变收听位置。
     @ViewBuilder
     private func floatingReturnBar(scroll: ScrollViewProxy) -> some View {
-        if !isSearching, followState.showsBackToCurrentButton(activeID: activeNodeID),
-           let activeID = activeNodeID {
+        if !isSearching, let activeID = activeCaptionID,
+           followState.showsBackToCurrentButton(activeID: activeID) {
             Button {
                 followState.returnToCurrent()
                 withAnimation {
@@ -1652,7 +1669,7 @@ private struct EpisodeGuidePane: View {
                                 .font(WarmPaperFont.readingBody())
                                 .foregroundStyle(WarmPaperColor.inkPrimary)
                                 .lineSpacing(7)
-                                .lineLimit(summaryExpanded ? nil : 4)
+                                .lineLimit(summaryExpanded || summary.count <= 90 ? nil : 4)
                                 .fixedSize(horizontal: false, vertical: true)
 
                             if summary.count > 90 {
@@ -1661,15 +1678,10 @@ private struct EpisodeGuidePane: View {
                                         summaryExpanded.toggle()
                                     }
                                 }
-                                .font(.system(size: 13))
-                                .foregroundStyle(WarmPaperColor.inkTertiary)
+                                .font(.footnote)
+                                .foregroundStyle(WarmPaperColor.accentPrimary)
                                 .buttonStyle(.plain)
                             }
-
-                            Rectangle()
-                                .fill(WarmPaperColor.lineHairline)
-                                .frame(height: 0.5)
-                                .padding(.top, 8)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("player.guide.summary")

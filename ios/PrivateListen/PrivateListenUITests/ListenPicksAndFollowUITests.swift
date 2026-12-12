@@ -91,10 +91,7 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         app.launchArguments = ["-OpenSyntheticListenPicksFixture", "-ResetDismissedListenPicks"]
         app.launch()
 
-        let status = app.staticTexts["player.contentStatus"]
-        XCTAssertTrue(status.waitForExistence(timeout: 15))
-        XCTAssertEqual(status.label, "中文成片")
-        XCTAssertTrue(app.staticTexts["player.contentStatus.review"].label.contains("尚未人工核对"))
+        assertEpisodeInfo(in: app, contains: "中文成片")
 
         // 第一期仅露出字幕与导读，不露出精读与问答
         XCTAssertTrue(app.buttons["player.tabs.captions"].exists)
@@ -111,8 +108,10 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         XCTAssertFalse(app.buttons["player.picks.item.B"].exists)
         XCTAssertFalse(app.buttons["player.picks.item.D"].exists)
 
-        XCTAssertTrue(pickC.label.contains("依据片段约 15 秒"))
-        XCTAssertTrue(pickC.label.contains("核心观点 · 有译稿依据"))
+        XCTAssertTrue(pickC.label.contains("0:40") && pickC.label.contains("合成观点 C"))
+        XCTAssertFalse(pickC.label.contains("依据片段"))
+        XCTAssertFalse(pickC.label.contains("有译稿依据"))
+        XCTAssertGreaterThanOrEqual(pickC.frame.height, 44)
         XCTAssertFalse(pickC.label.contains("AI"))
         XCTAssertFalse(pickC.label.contains("语义"))
 
@@ -120,6 +119,8 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         let transport = app.buttons["player.transport"]
         XCTAssertTrue(aClock.waitForExistence(timeout: 5))
         XCTAssertTrue(transport.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(transport.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(transport.frame.height, 44)
 
         // 1) 暂停态点「先听这几段」：记下起始时钟与暂停态，只定位到 0:40，保持暂停不出声，且跨度 >= 15s 出现「回到刚才」
         let initialElapsedLabel = aClock.label
@@ -157,6 +158,8 @@ final class ListenPicksAndFollowUITests: XCTestCase {
             "点「\(returnBackLabel)」后应回到起始位置 \(initialElapsedLabel)（±2s）且保持暂停，实际 elapsed=\(aClock.label) transport=\(transport.label)"
         )
 
+        // 回到 0:00 后，精选可能仍在刚才定位的正文上方。
+        revealPicks(pickC, in: app)
         // 2) 本集播放中点精选：跳转后续播且推进进度
         transport.tap()
         let started = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -202,10 +205,11 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 8), .completed)
 
-        // 默认已在字幕页，当前段高亮且右侧出现「…」
-        let nodeC = app.buttons["player.reading.node.C"]
-        XCTAssertTrue(nodeC.waitForExistence(timeout: 5))
-        XCTAssertEqual(nodeC.value as? String, "当前段")
+        // 精选 C 对应第 9 段正文，不在正文上方重复列出一组观点。
+        let paragraphC = app.buttons["player.reading.paragraph.8"]
+        XCTAssertTrue(paragraphC.waitForExistence(timeout: 5))
+        XCTAssertEqual(paragraphC.value as? String, "当前段")
+        XCTAssertFalse(app.buttons["player.reading.node.C"].exists)
 
         let moreC = app.buttons["player.sentence.more.C"]
         XCTAssertTrue(moreC.waitForExistence(timeout: 5))
@@ -235,14 +239,17 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         XCTAssertTrue(app.buttons["player.chrome.expand"].waitForExistence(timeout: 5))
         XCTAssertEqual(transport.label, "暂停")
         app.buttons["player.tabs.captions"].tap()
-        XCTAssertTrue(app.sliders["player.timeline.slider"].waitForExistence(timeout: 5))
+        XCTAssertTrue(clockLabel.waitForExistence(timeout: 5))
         XCTAssertTrue(backButton.waitForExistence(timeout: 5))
 
         // 点击回到当前段
         let beforeTap = try seconds(clockLabel)
         backButton.tap()
-        XCTAssertTrue(nodeC.waitForExistence(timeout: 5))
-        XCTAssertTrue(nodeC.isHittable)
+        let current = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND value == %@", "player.reading.paragraph.", "当前段"
+        )).firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        XCTAssertTrue(current.isHittable)
 
         let afterTap = try seconds(clockLabel)
         XCTAssertGreaterThanOrEqual(afterTap, beforeTap)
@@ -268,9 +275,7 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         app.launchArguments = ["-OpenSyntheticPendingSampleFixture", "-ResetDismissedListenPicks"]
         app.launch()
 
-        let pendingStatus = app.staticTexts["player.contentStatus"]
-        XCTAssertTrue(pendingStatus.waitForExistence(timeout: 15))
-        XCTAssertEqual(pendingStatus.label, "试听稿")
+        assertEpisodeInfo(in: app, contains: "试听稿")
         XCTAssertTrue(app.staticTexts["player.pendingTranscript.label"].exists)
         XCTAssertFalse(app.buttons["player.picks.dismiss"].exists)
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "player.picks.item.")).firstMatch.exists)
@@ -279,11 +284,8 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         app.launchArguments = ["-OpenSyntheticUnverifiedAudioFixture", "-ResetDismissedListenPicks"]
         app.launch()
 
-        let unverifiedStatus = app.staticTexts["player.contentStatus"]
-        XCTAssertTrue(unverifiedStatus.waitForExistence(timeout: 15))
-        XCTAssertEqual(unverifiedStatus.label, "来源未确认")
-        XCTAssertTrue(app.staticTexts["player.contentStatus.review"].label.contains("尚未人工核对"))
-        XCTAssertTrue(app.staticTexts["player.reading.empty"].waitForExistence(timeout: 10))
+        assertEpisodeInfo(in: app, contains: "来源未确认")
+        XCTAssertTrue(app.descendants(matching: .any)["player.reading.empty"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["player.picks.empty"].exists)
         XCTAssertFalse(app.buttons["player.picks.dismiss"].exists)
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "player.picks.item.")).firstMatch.exists)
@@ -294,6 +296,9 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         app.launchArguments = ["-OpenSyntheticListenPicksFixture", "-ResetDismissedListenPicks"]
         app.launch()
 
+        let openSearch = app.buttons["player.captions.search.open"]
+        XCTAssertTrue(openSearch.waitForExistence(timeout: 15))
+        openSearch.tap()
         let searchField = app.textFields["player.captions.search"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 15))
         searchField.tap()
@@ -327,16 +332,68 @@ final class ListenPicksAndFollowUITests: XCTestCase {
 
         // 撤掉「先听这几段」卡片，并在重启后仍保持撤掉
         let dismiss = app.buttons["player.picks.dismiss"]
-        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+        revealPicks(dismiss, in: app)
         dismiss.tap()
         XCTAssertFalse(app.buttons["player.picks.item.A"].exists)
 
         app.terminate()
         app.launchArguments = ["-OpenSyntheticListenPicksFixture"]
         app.launch()
-        XCTAssertTrue(app.buttons["player.reading.node.A"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["player.reading.paragraph.0"].waitForExistence(timeout: 15))
         XCTAssertFalse(app.buttons["player.picks.dismiss"].exists)
         XCTAssertFalse(app.buttons["player.picks.item.A"].exists)
+    }
+
+    func testLargeTypeTransportAndEmptyCaptionSearch() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-OpenSyntheticListenPicksFixture", "-ResetDismissedListenPicks",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"
+        ]
+        app.launch()
+        let open = app.buttons["player.captions.search.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 15))
+        let transport = app.buttons["player.transport"]
+        for control in [app.buttons["player.skip.back"], transport, app.buttons["player.skip.forward"], open] {
+            XCTAssertTrue(control.isHittable)
+            XCTAssertGreaterThanOrEqual(control.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+            XCTAssertTrue(app.frame.contains(control.frame))
+        }
+        XCTAssertFalse(transport.frame.intersects(app.buttons["player.skip.back"].frame))
+        XCTAssertFalse(transport.frame.intersects(app.buttons["player.skip.forward"].frame))
+        open.tap()
+        let field = app.textFields["player.captions.search"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("NoSuchCaption582")
+        XCTAssertTrue(app.staticTexts["player.captions.search.empty"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["player.captions.search.count"].exists)
+        app.buttons["player.captions.search.clear"].tap()
+        XCTAssertFalse(app.staticTexts["player.captions.search.empty"].exists)
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.buttons["player.picks.item.A"].waitForExistence(timeout: 5))
+    }
+
+    private func revealPicks(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<8 {
+            if element.exists && element.isHittable { return }
+            app.scrollViews.firstMatch.swipeDown()
+        }
+        XCTAssertTrue(element.isHittable)
+    }
+
+    private func assertEpisodeInfo(in app: XCUIApplication, contains status: String) {
+        let more = app.buttons["本集更多"]
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        more.tap()
+        app.buttons["本集信息"].tap()
+        let info = app.alerts["本集信息"]
+        XCTAssertTrue(info.waitForExistence(timeout: 5))
+        let text = info.staticTexts.allElementsBoundByIndex.map(\.label).joined()
+        XCTAssertTrue(text.contains(status))
+        XCTAssertTrue(text.contains("尚未人工核对"))
+        info.buttons["知道了"].tap()
     }
 
     private func seconds(_ element: XCUIElement) throws -> Int {
