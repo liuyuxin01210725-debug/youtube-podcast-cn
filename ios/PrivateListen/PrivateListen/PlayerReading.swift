@@ -52,7 +52,10 @@ struct PlayerReading {
         }
     }
 
-    var lines: [Line] = []
+    private var orderedDuration: Double?
+    var lines: [Line] = [] {
+        didSet { orderedDuration = nil }
+    }
     var nodes: [ListenViewpoint] = []
     var audio: PointListenAudio?
     var index: PointListenIndex?
@@ -128,7 +131,31 @@ struct PlayerReading {
         })?.id
     }
 
+    // Only use upper bound for an entirely verified, ordered, non-overlapping timeline.
+    private mutating func prepareCaptionLookup(duration: Double) {
+        orderedDuration = nil
+        guard hasSeekableTranscript, duration.isFinite, duration > 0, !lines.isEmpty else { return }
+        var previousEnd = 0.0
+        for line in lines {
+            guard let s = line.seekSeconds, s >= previousEnd, s < duration,
+                  let e = line.end, e.isFinite, e > s,
+                  e <= duration + TranscriptSeekGate.durationToleranceSeconds else { return }
+            previousEnd = e
+        }
+        orderedDuration = duration
+    }
+
     private func activeSeekableLineIndex(at seconds: Double, duration: Double) -> Int? {
+        if orderedDuration == duration {
+            var lo = 0, hi = lines.count
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2
+                guard let start = lines[mid].seekSeconds else { return nil }
+                if start <= seconds { lo = mid + 1 } else { hi = mid }
+            }
+            return lo == 0 ? nil : lo - 1
+        }
+        // Preserve exact-match precedence and original-index tie breaks on unusual timelines.
         var validLines: [(index: Int, start: Double, end: Double?)] = []
         for (index, line) in lines.enumerated() {
             guard let start = line.seekSeconds, start < duration else { continue }
@@ -402,6 +429,9 @@ struct PlayerReading {
         result.lines = snapshot.lines
         result.transcriptTimeline = snapshot.timeline
         result.hasSeekableTranscript = snapshot.hasSeekableTranscript
+        if let audio = verifiedEpisodeAudio {
+            result.prepareCaptionLookup(duration: audio.duration)
+        }
         if let pointListenBytes,
            let index = try? JSONDecoder().decode(PointListenIndex.self, from: pointListenBytes),
            let packet = ["extract.json", "extract.live.json"].lazy

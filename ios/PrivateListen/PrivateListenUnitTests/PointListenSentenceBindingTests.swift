@@ -99,6 +99,23 @@ final class PointListenSentenceBindingTests: XCTestCase {
         XCTAssertEqual(clickableRows.map(\.id), ["B", "C"])
     }
 
+    func testCaptionLookupBackwardSeekAndInvalidation() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        var r = await PlayerReading.load(fixture.episode)
+        let d = try XCTUnwrap(r.audio).duration
+        r.nodes = []
+        XCTAssertEqual(r.activeCaptionAnchor(at: 8, duration: d), "paragraph-2")
+        XCTAssertEqual(r.activeCaptionAnchor(at: 4, duration: d), "paragraph-1")
+        XCTAssertEqual(r.activeCaptionAnchor(at: 3, duration: d), "paragraph-0")
+        XCTAssertNil(r.activeCaptionAnchor(at: 8, duration: d, isAudioCurrent: false))
+        XCTAssertEqual(r.activeCaptionAnchor(at: 5, duration: 5), "paragraph-0")
+        r.lines[0] = .init(id: "long", displayText: "甲", originalText: nil,
+                           start: 0, end: 7.5, isSeekable: true)
+        XCTAssertEqual(r.activeCaptionAnchor(at: 7, duration: d), "paragraph-0")
+        XCTAssertEqual(r.activeCaptionAnchor(at: 5, duration: d), "paragraph-1")
+    }
+
     func testActiveCaptionAnchorFollowsTranscriptWithoutNodesAndHoldsThroughSilentGaps() async throws {
         let fixture = try makeFixture()
         defer { fixture.remove() }
