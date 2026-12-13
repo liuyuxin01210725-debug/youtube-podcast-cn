@@ -76,24 +76,87 @@ struct PlayerReading {
         paragraphByNodeID[nodeID].map { "paragraph-\($0)" } ?? nodeID
     }
 
-    /// A viewpoint can stay selected between points. Don't keep highlighting
-    /// its first sentence once the playhead has moved to another paragraph.
-    func activeCaptionAnchor(for nodeID: String, at seconds: Double) -> String? {
-        guard let bound = paragraphByNodeID[nodeID] else { return nodeID }
-        guard seconds.isFinite, seconds >= 0 else { return nil }
-        if let start = lines[bound].seekSeconds, let end = lines[bound].end, start <= seconds, seconds < end {
-            return captionAnchor(for: nodeID)
+    /// Active caption anchor at `seconds`, independent of viewpoint nodes when a seekable transcript exists.
+    /// Holds the previous sentence during silent gaps between sentences so highlight and「回到当前」never flicker.
+    func activeCaptionAnchor(
+        at seconds: Double,
+        duration: Double,
+        isCurrentEpisode: Bool = true,
+        isAudioCurrent: Bool = true,
+        isPendingTranscript: Bool = false,
+        isUnavailable: Bool = false
+    ) -> String? {
+        guard isCurrentEpisode, isAudioCurrent, !isPendingTranscript, !isUnavailable,
+              seconds.isFinite, seconds >= 0,
+              duration.isFinite, duration > 0 else {
+            return nil
         }
-        var current: Int?
-        var latest = -Double.infinity
-        for (index, line) in lines.enumerated() {
-            if let start = line.seekSeconds, let end = line.end,
-               start <= seconds, seconds < end, start > latest {
-                current = index
-                latest = start
+        if hasSeekableTranscript, !lines.isEmpty {
+            if let lineIndex = activeSeekableLineIndex(at: seconds, duration: duration) {
+                return "paragraph-\(lineIndex)"
             }
         }
-        return current.map { "paragraph-\($0)" }
+        return activeStandaloneNodeID(at: seconds, duration: duration)
+    }
+
+    private func activeStandaloneNodeID(at seconds: Double, duration: Double) -> String? {
+        let candidates = standaloneNodes
+        guard !candidates.isEmpty else { return nil }
+        var valid: [(index: Int, id: String, start: Double, end: Double?)] = []
+        for (index, node) in candidates.enumerated() {
+            guard let start = node.tStart, start.isFinite, start >= 0, start < duration else { continue }
+            if let end = node.tEnd {
+                guard end.isFinite, end > start, end <= duration else { continue }
+                valid.append((index, node.id, start, end))
+            } else {
+                valid.append((index, node.id, start, nil))
+            }
+        }
+        let started = valid.filter { $0.start <= seconds }
+        guard !started.isEmpty else { return nil }
+        let covering = started.filter { item in
+            guard let end = item.end else { return false }
+            return seconds < end
+        }
+        if let exact = covering.max(by: { lhs, rhs in
+            lhs.start == rhs.start ? lhs.index < rhs.index : lhs.start < rhs.start
+        }) {
+            return exact.id
+        }
+        return started.max(by: { lhs, rhs in
+            lhs.start == rhs.start ? lhs.index < rhs.index : lhs.start < rhs.start
+        })?.id
+    }
+
+    private func activeSeekableLineIndex(at seconds: Double, duration: Double) -> Int? {
+        var validLines: [(index: Int, start: Double, end: Double?)] = []
+        for (index, line) in lines.enumerated() {
+            guard let start = line.seekSeconds, start < duration else { continue }
+            if let end = line.end {
+                guard end.isFinite, end > start,
+                      end <= duration + TranscriptSeekGate.durationToleranceSeconds else { continue }
+                validLines.append((index, start, end))
+            } else {
+                validLines.append((index, start, nil))
+            }
+        }
+
+        let started = validLines.filter { $0.start <= seconds }
+        guard !started.isEmpty else { return nil }
+
+        let covering = started.filter { item in
+            guard let end = item.end else { return false }
+            return seconds < end
+        }
+        if let exact = covering.max(by: { lhs, rhs in
+            lhs.start == rhs.start ? lhs.index < rhs.index : lhs.start < rhs.start
+        }) {
+            return exact.index
+        }
+
+        return started.max(by: { lhs, rhs in
+            lhs.start == rhs.start ? lhs.index < rhs.index : lhs.start < rhs.start
+        })?.index
     }
 
     private mutating func bindCaptionParagraphs() {
@@ -162,6 +225,13 @@ struct PlayerReading {
 
     static func transcriptVersion(for episode: Episode) -> AssetVersion? {
         assetVersion(transcriptName, for: episode)
+    }
+
+    static func audioVersion(for episode: Episode) -> AssetVersion? {
+        let url = episode.audioURL
+        let fingerprint = transcriptAudioVerifier.fingerprint(of: url)
+        return AssetVersion(url: url, inode: fingerprint?.inode,
+                            byteCount: fingerprint?.size, modified: fingerprint?.modified)
     }
 
     static func pointListenWindow(start: Double, end: Double) -> (start: Decimal, end: Decimal)? {
@@ -234,23 +304,50 @@ struct PlayerReading {
     }
 
     /// Visible library rows only. Reuse the transcript verifier's file-stamp cache instead of
-    /// hashing every episode again on the main thread. Missing evidence means no count.
+    /// hashing every episode again on the main thread. Legacy episodes with ready deep extracts
+    /// but no point-listen index or non-seekable transcript keep their honest guide count.
     static func listBadge(for episode: Episode, packet: ExtractionPacket) async -> String? {
         let indexVersion = assetVersion(PointListening.indexFileName, for: episode)
         let bodyVersion = transcriptVersion(for: episode)
         guard packet.status == .ready, packet.mode != .light, !ExtractDisplay.isPlaceholderDeep(packet),
-              episode.pendingTranscript == nil, episode.isPlayableNow,
-              let url = episode.publishedAsset(PointListening.indexFileName), LocalAudio.isPlayable(url),
-              let data = try? Data(contentsOf: url),
+              episode.pendingTranscript == nil, episode.isPlayableNow else { return nil }
+
+        let source = transcriptSource(for: episode)
+        let bodyHash = source?.bodyHash
+        if let bodyHash,
+           ExtractDisplay.reconcileTranscriptFingerprint(packet, currentTranscriptHash: bodyHash).status != .ready {
+            return nil
+        }
+
+        func legacyGuideBadge() -> String? {
+            let count = PointListening.guideRows(packet: packet, index: nil, isTextReading: episode.isTextReading).count
+            guard count > 0, !Task.isCancelled,
+                  indexVersion == assetVersion(PointListening.indexFileName, for: episode),
+                  bodyVersion == transcriptVersion(for: episode) else { return nil }
+            return episode.isTextReading ? "\(count) 小节" : "\(count) 要点"
+        }
+
+        guard let url = episode.publishedAsset(PointListening.indexFileName), LocalAudio.isPlayable(url) else {
+            return legacyGuideBadge()
+        }
+        guard let data = try? Data(contentsOf: url),
               let index = try? JSONDecoder().decode(PointListenIndex.self, from: data),
               let duration = try? await AVURLAsset(url: episode.audioURL).load(.duration).seconds,
-              !Task.isCancelled,
-              let source = transcriptSource(for: episode), let bodyHash = source.bodyHash,
-              let transcript = source.transcript, transcript.audio_sha256 == index.audioSHA256,
-              (try? transcriptAudioVerifier.validate(episode.audioURL, digest: index.audioSHA256,
+              !Task.isCancelled else { return nil }
+
+        guard let source, let bodyHash,
+              let transcript = source.transcript else {
+            return nil
+        }
+        guard (try? transcriptAudioVerifier.validate(episode.audioURL, digest: index.audioSHA256,
                                                      checkCancellation: true)) != nil else { return nil }
         let snapshot = transcriptSnapshot(transcript, bodyHash: bodyHash, audioHash: index.audioSHA256, duration: duration)
-        guard snapshot.hasSeekableTranscript else { return nil }
+        guard transcript.audio_sha256 == index.audioSHA256, snapshot.hasSeekableTranscript else {
+            if transcript.audio_sha256 == nil && !snapshot.hasSeekableTranscript {
+                return legacyGuideBadge()
+            }
+            return nil
+        }
         func refusal(_ row: ListenViewpoint) -> String? {
             PointListening.refusal(row: row, index: index, packet: packet, episodeID: episode.id,
                                    audioHash: index.audioSHA256, duration: duration,
@@ -258,7 +355,7 @@ struct PlayerReading {
         }
         let rows = PointListening.guideRows(packet: packet, index: index, isTextReading: episode.isTextReading,
                                             refusal: refusal)
-        let count = PointListening.jumpableCount(rows: rows.map(\.row), refusal: refusal)
+        let count = PointListening.jumpableCount(rows: rows.map(\.row), packet: packet, refusal: refusal)
         guard count > 0, !Task.isCancelled,
               indexVersion == assetVersion(PointListening.indexFileName, for: episode),
               bodyVersion == transcriptVersion(for: episode) else { return nil }

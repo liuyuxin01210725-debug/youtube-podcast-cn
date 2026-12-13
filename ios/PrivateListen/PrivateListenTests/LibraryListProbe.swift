@@ -424,72 +424,86 @@ struct LibraryListProbe {
             LibraryShelf.sectionTitle(chip: .all, query: "", count: shelf.count) == "未听完 · 3"
         )
         check(
-            "默认行次要信息是节目和时长",
-            LibraryShelf.rowSecondary(
-                showName: "Latent Space",
-                durationLabel: "45:00",
+            "默认行元数据是时长，不重复未听",
+            LibraryShelf.rowMetaDisplay(
+                unavailableLabel: nil,
+                downloading: false,
+                isPlaying: false,
+                isInProgress: false,
+                isFinished: false,
+                chip: .all,
+                query: "",
                 remainingLabel: nil,
-                downloading: false
-            ) == "Latent Space · 45:00"
+                durationLabel: "45 分钟",
+                badge: nil,
+                pendingStatusLabel: nil
+            ).segments == ["45 分钟"]
         )
         check(
-            "在听用剩余，不叠总时长",
-            LibraryShelf.rowSecondary(
-                showName: "Latent Space",
-                durationLabel: "45:00",
-                remainingLabel: "剩余 12:00",
-                downloading: false
-            ) == "Latent Space · 剩余 12:00"
+            "在听暂停用剩余，不叠总时长",
+            LibraryShelf.rowMetaDisplay(
+                unavailableLabel: nil,
+                downloading: false,
+                isPlaying: false,
+                isInProgress: true,
+                isFinished: false,
+                chip: .all,
+                query: "",
+                remainingLabel: "还剩 12 分钟",
+                durationLabel: "45 分钟",
+                badge: nil,
+                pendingStatusLabel: nil
+            ).segments == ["还剩 12 分钟"]
         )
         check(
-            "上次听到不进默认行",
-            LibraryShelf.rowSecondary(
-                showName: "Latent Space",
-                durationLabel: "45:00",
-                remainingLabel: "上次听到 1:05",
-                downloading: false
-            ) == "Latent Space · 45:00"
+            "已听完复听暂停在混合列表保留已听完与复听剩余时间",
+            LibraryShelf.rowMetaDisplay(
+                unavailableLabel: nil,
+                downloading: false,
+                isPlaying: false,
+                isInProgress: false,
+                isFinished: true,
+                chip: .starred,
+                query: "",
+                remainingLabel: "还剩 18 分钟",
+                durationLabel: "45 分钟",
+                badge: "7 要点",
+                pendingStatusLabel: nil
+            ).segments == ["已听完", "还剩 18 分钟", "7 要点"]
         )
         check(
             "时长未知不造百分比",
-            LibraryShelf.rowSecondary(
-                showName: "未分类",
+            LibraryShelf.rowMetaDisplay(
+                unavailableLabel: nil,
+                downloading: false,
+                isPlaying: false,
+                isInProgress: false,
+                isFinished: false,
+                chip: .all,
+                query: "",
+                remainingLabel: nil,
                 durationLabel: "时长未知",
+                badge: nil,
+                pendingStatusLabel: nil
+            ).segments.isEmpty
+        )
+        check(
+            "下载状态优先展示",
+            LibraryShelf.rowMetaDisplay(
+                unavailableLabel: nil,
+                downloading: true,
+                isPlaying: false,
+                isInProgress: false,
+                isFinished: false,
+                chip: .all,
+                query: "",
                 remainingLabel: nil,
-                downloading: false
-            ).isEmpty
+                durationLabel: "1 小时",
+                badge: nil,
+                pendingStatusLabel: nil
+            ).segments == ["正在从 iCloud 下载"]
         )
-        check(
-            "下载状态仍在同一行",
-            LibraryShelf.rowSecondary(
-                showName: "DOAC",
-                durationLabel: "1:00:00",
-                remainingLabel: nil,
-                downloading: true
-            ) == "DOAC · 1:00:00 · 正在从 iCloud 下载"
-        )
-        check(
-            "未听完行不重复未听",
-            LibraryShelf.rowListenChip(chip: .all, finished: false, inProgress: false, unplayed: true) == nil
-        )
-        check(
-            "未听完里的在听仍标在听",
-            LibraryShelf.rowListenChip(chip: .all, finished: false, inProgress: true, unplayed: false) == "在听"
-        )
-        check(
-            "已听筛选不再每行重复已听完",
-            LibraryShelf.rowListenChip(chip: .finished, finished: true, inProgress: false, unplayed: false) == nil
-        )
-        check(
-            "行内没有状态就不补芯片",
-            LibraryShelf.rowMarks(listen: nil, starred: false, extra: nil).isEmpty
-        )
-        check(
-            "行内芯片最多三枚",
-            LibraryShelf.rowMarks(listen: "在听", starred: true, extra: "2要点").count == 3
-                && LibraryShelf.rowStatusChipCap == 3
-                && LibraryShelf.titleLineLimit == 2
-        )
+        check("标题行数上限仍为 2", LibraryShelf.titleLineLimit == 2)
 
         if !failures.isEmpty {
             fputs("\(failures.count) failed: \(failures.joined(separator: ", "))\n", stderr)

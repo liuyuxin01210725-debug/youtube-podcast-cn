@@ -233,14 +233,22 @@ enum ContinueListening {
 struct PodcastProgressGate {
     static let armedAdvanceEpsilon = 0.01
     static let unarmedAdvanceFloor = 2.5
+    /// Long-episode near-end completion tolerance when pausing/leaving during outro.
+    /// Separates "explicit seek to last segment" from "continuous listening into the outro".
+    static let tailCompletionWindow = 15.0
+    static let tailCompletionMinDuration = 300.0
+    static let tailCompletionMinAdvanceAfterResume = 5.0
+    static let tailCompletionMinAdvanceAfterSeek = 120.0
 
     private var playbackStart: Double?
     private(set) var trustedOrigin: Double?
+    private(set) var arrivedBySeek = false
     private(set) var allowsCheckpoint = false
 
-    mutating func noteTrustedOrigin(_ seconds: Double) {
+    mutating func noteTrustedOrigin(_ seconds: Double, fromSeek: Bool = false) {
         guard seconds.isFinite, seconds >= 0 else { return }
         trustedOrigin = seconds
+        arrivedBySeek = fromSeek
     }
 
     mutating func beginPlayback(at seconds: Double) {
@@ -294,5 +302,20 @@ struct PodcastProgressGate {
             return nil
         }
         return playhead
+    }
+
+    /// True only when a long episode (>= 5 min) was listened continuously from before the
+    /// final 15s window into the final 15s (never on a point-listen jump to the last segment).
+    func shouldFinishNearEnd(playhead: Double, duration: Double) -> Bool {
+        guard allowsCheckpoint,
+              duration.isFinite, duration >= Self.tailCompletionMinDuration,
+              playhead.isFinite, playhead >= duration - Self.tailCompletionWindow,
+              let origin = trustedOrigin, origin < duration - Self.tailCompletionWindow else {
+            return false
+        }
+        let requiredAdvance = arrivedBySeek
+            ? min(Self.tailCompletionMinAdvanceAfterSeek, duration * 0.25)
+            : Self.tailCompletionMinAdvanceAfterResume
+        return playhead - origin >= requiredAdvance
     }
 }

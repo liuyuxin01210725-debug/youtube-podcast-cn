@@ -211,6 +211,11 @@ struct PlayerView: View {
                 isEditingListenNote = false
             }
         }
+        .onChange(of: isChromeExpanded) { _, expanded in
+            if expanded, let error = player.errorText, seekNotice?.text == error {
+                seekNotice = nil
+            }
+        }
         .onChange(of: episode.mediaKey) { _, newKey in
             picksDismissed = picksDismissStore.isDismissed(mediaKey: newKey)
             pickRefusalMessage = nil
@@ -377,6 +382,7 @@ struct PlayerView: View {
                 onClose: {
                     sentenceSheet = nil
                     sentenceSheetSourceLine = nil
+                    sentenceSheetSourceNode = nil
                 }
             )
         }
@@ -445,7 +451,6 @@ struct PlayerView: View {
         guard let target = decision.targetSeconds else { return }
         let requestedEpisode = episode
         seekNotice = nil
-        updateReturnAnchor(nil)
         player.seek(
             to: target,
             autoplay: decision.shouldAutoplay,
@@ -454,12 +459,21 @@ struct PlayerView: View {
         ) { landed in
             guard viewActive, episode.matchesMedia(requestedEpisode), player.isCurrent(requestedEpisode) else { return }
             guard let landed else {
-                seekNotice = (UUID(), "暂时无法定位到这里")
+                handleSeekFailure()
                 return
             }
             seekNotice = (UUID(), "已定位到 \(listenClock(landed))")
             updateReturnAnchor(decision.returnAnchor)
         }
+    }
+
+    private func handleSeekFailure() {
+        pruneExpiredReturnAnchorIfNeeded()
+        let activeError = player.errorText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasVisibleChromeError = isChromeExpanded && !(activeError?.isEmpty ?? true)
+        guard !hasVisibleChromeError else { return }
+        let message = (activeError?.isEmpty == false) ? activeError! : "未能定位到这一段"
+        seekNotice = (UUID(), message)
     }
 
     private func jumpToPick(_ pick: ListenPick, in reading: PlayerReading) {
@@ -731,6 +745,7 @@ private struct EpisodeCaptionsPane: View {
     @EnvironmentObject private var listenNotes: ListenNoteStore
     @State private var noteScrollSettleTask: Task<Void, Never>?
     @State private var searchBarExpanded = false
+    @State private var pendingSearchFocus = false
     @FocusState private var searchFieldFocused: Bool
     @State private var showDelayedLoading = false
     /// 正文页签可见性的实时记录：切回可见时排入的补滚若在执行前又被切走，用它丢弃过期补滚。
@@ -741,28 +756,27 @@ private struct EpisodeCaptionsPane: View {
         guard isVisible, !isSearching,
               followState.shouldAutoScroll(to: targetID),
               let targetID else { return }
+        if followState.lastAutoScrolledID == nil && !player.isPlaying
+            && (player.current <= 0.5 || followState.visibleNodeIDs.contains(targetID)) {
+            followState.markAutoScrolled(targetID)
+            return
+        }
         withAnimation {
             scroll.scrollTo(targetID, anchor: .center)
         }
         followState.markAutoScrolled(targetID)
     }
 
-    private var activeNodeID: String? {
+    private var activeCaptionID: String? {
         guard let reading, let audio = reading.audio else { return nil }
-        return SegmentPlaybackTracker.activeNodeID(
+        return reading.activeCaptionAnchor(
             at: player.current,
-            in: reading.nodes,
             duration: audio.duration,
             isCurrentEpisode: player.isCurrent(episode),
             isAudioCurrent: audio.isCurrent,
             isPendingTranscript: episode.pendingTranscript != nil,
             isUnavailable: episode.unavailableReason != nil
         )
-    }
-
-    private var activeCaptionID: String? {
-        guard let id = activeNodeID else { return nil }
-        return reading?.activeCaptionAnchor(for: id, at: player.current)
     }
 
     private var isSearching: Bool {
@@ -857,8 +871,12 @@ private struct EpisodeCaptionsPane: View {
     }
 
     var body: some View {
-        ScrollViewReader { scroll in
-            ScrollView {
+        VStack(spacing: 0) {
+            if episode.pendingTranscript == nil {
+                captionToolbar
+            }
+            ScrollViewReader { scroll in
+                ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if let reference = episode.pendingTranscript, episode.unavailableReason == nil {
                         PendingTranscriptSection(
@@ -929,11 +947,6 @@ private struct EpisodeCaptionsPane: View {
                     if !Task.isCancelled && reading == nil && episode.pendingTranscript == nil {
                         showDelayedLoading = true
                     }
-                }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if episode.pendingTranscript == nil {
-                    captionToolbar
                 }
             }
             .modifier(CaptionScrollMonitor(
@@ -1018,6 +1031,7 @@ private struct EpisodeCaptionsPane: View {
             .safeAreaInset(edge: .bottom) {
                 floatingReturnBar(scroll: scroll)
             }
+            }
         }
     }
 
@@ -1039,7 +1053,11 @@ private struct EpisodeCaptionsPane: View {
                             .autocorrectionDisabled(true)
                             .submitLabel(.search)
                             .focused($searchFieldFocused)
-                            .onAppear { searchFieldFocused = true }
+                            .onAppear {
+                                guard pendingSearchFocus else { return }
+                                pendingSearchFocus = false
+                                searchFieldFocused = true
+                            }
                             .onSubmit { searchFieldFocused = false }
                             .accessibilityIdentifier("player.captions.search")
                         if !searchQuery.isEmpty {
@@ -1064,6 +1082,7 @@ private struct EpisodeCaptionsPane: View {
 
                     Button("取消") {
                         searchQuery = ""
+                        pendingSearchFocus = false
                         searchFieldFocused = false
                         withAnimation(.easeInOut(duration: 0.16)) {
                             searchBarExpanded = false
@@ -1084,21 +1103,6 @@ private struct EpisodeCaptionsPane: View {
                             .font(WarmPaperFont.meta())
                             .foregroundStyle(WarmPaperColor.inkSecondary)
                             .lineLimit(1)
-                    }
-                    if let reading, let id = activeNodeID, let index = reading.paragraphByNodeID[id],
-                       activeCaptionID == "paragraph-\(index)", canSeekNodes,
-                       let node = reading.nodes.first(where: { $0.id == id }) {
-                        Button {
-                            onOpenNodeSheet(node, reading, false)
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(WarmPaperColor.inkSecondary)
-                                .warmPaperControlTarget()
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("当前段操作")
-                        .accessibilityIdentifier("player.sentence.more.\(id)")
                     }
 
                     Spacer(minLength: 0)
@@ -1125,10 +1129,10 @@ private struct EpisodeCaptionsPane: View {
 
                     if showsSearchBar {
                         Button {
+                            pendingSearchFocus = true
                             withAnimation(.easeInOut(duration: 0.16)) {
                                 searchBarExpanded = true
                             }
-                            searchFieldFocused = true
                         } label: {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 15))
@@ -1546,6 +1550,7 @@ private struct EpisodeCaptionsPane: View {
 
 /// The same feedback stays reachable across the guide and transcript tabs.
 private struct EpisodeSeekFeedbackBar: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let episode: Episode
     @ObservedObject var player: PlayerModel
     let notice: String?
@@ -1554,22 +1559,33 @@ private struct EpisodeSeekFeedbackBar: View {
     let onDismissReturnBack: () -> Void
 
     var body: some View {
-        HStack(spacing: 10) {
+        let usesVerticalStack = typeSize >= .xLarge
+            || (notice != nil && returnAnchor != nil
+                && ((notice?.count ?? 0) > 10 || (returnAnchor?.previousSeconds ?? 0) >= 3600))
+        let layout = usesVerticalStack
+            ? AnyLayout(VStackLayout(alignment: .center, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
+        layout {
             if let notice {
                 Text(notice)
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("player.seek.notice")
             }
             if let anchor = returnAnchor {
-                HStack(spacing: 4) {
+                HStack(spacing: 0) {
                     // 第八十三关：jumpReturnBack → performPolicySeek 在不可播时直接 return → 置灰禁用。
                     Button(action: onReturnBack) {
                         Label("回到刚才 \(listenClock(anchor.previousSeconds))", systemImage: "arrow.uturn.left")
-                            .font(.subheadline.weight(.medium))
-                            .padding(.leading, 12)
-                            .padding(.vertical, 8)
+                            .font(.subheadline.weight(.medium).monospacedDigit())
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            .minimumScaleFactor(0.85)
+                            .padding(.leading, 14)
+                            .padding(.trailing, 4)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(
@@ -1597,9 +1613,9 @@ private struct EpisodeSeekFeedbackBar: View {
 
                     Button(action: onDismissReturnBack) {
                         Image(systemName: "xmark")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 26, height: 28)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(WarmPaperColor.inkSecondary)
+                            .warmPaperControlTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("关闭回到刚才")

@@ -95,14 +95,15 @@ struct PointListenChecks {
         precondition(EpisodeSeekPolicy.decide(context) == EpisodeSeekDecision(action: .seekOnly(target: 25), returnAnchor: nil))
         print("ok  paused jump and return, running jump, 15s return threshold and timeout")
 
-        // Mirror seek landing, a short advance, natural EOF and replay in the real reducer.
+        // Mirror seek landing, a short advance, continuous outro pause, natural EOF and replay.
         for (duration, target) in [(8.0, 0.4), (90, 76), (120, 110), (600, 584.9), (600, 585), (600, 590)] {
             var gate = PodcastProgressGate()
-            gate.noteTrustedOrigin(target)
+            gate.noteTrustedOrigin(target, fromSeek: true)
             precondition(gate.persistPlayhead(observed: target, liveClock: target, wasPlaying: false) == nil)
             gate.beginPlayback(at: target)
             precondition(!gate.observe(seconds: target))
             let head = gate.persistPlayhead(observed: target, liveClock: target + 0.05, wasPlaying: true)!
+            precondition(!gate.shouldFinishNearEnd(playhead: head, duration: duration))
             let marks = LibraryStore.reducing([:], id: "fixture", seconds: head, duration: duration)!
             precondition(marks["fixture"]?.finished == false && marks["fixture"]?.finishedSource == nil)
             precondition(LibraryStore.resumeSeconds(in: marks, id: "fixture") == head)
@@ -111,7 +112,41 @@ struct PointListenChecks {
             let replay = LibraryStore.reducing(ended, id: "fixture", seconds: head, duration: duration, finished: false)!
             precondition(replay["fixture"]?.finished == true && replay["fixture"]?.replaySeconds == head)
         }
-        print("ok  paused seek, near-end checkpoint, natural EOF and replay (8/90/120/600s)")
+        // Long episode continuous listening into final 15s marks finished on pause; short episode does not.
+        do {
+            var longGate = PodcastProgressGate()
+            longGate.noteTrustedOrigin(0, fromSeek: false)
+            longGate.beginPlayback(at: 0)
+            let tail = longGate.persistPlayhead(observed: 590, liveClock: 590, wasPlaying: true)!
+            precondition(longGate.shouldFinishNearEnd(playhead: tail, duration: 600))
+            let done = LibraryStore.reducing([:], id: "long", seconds: tail, duration: 600, finished: true)!
+            precondition(done["long"]?.finished == true && done["long"]?.finishedSource == .playback)
+
+            var resumedGate = PodcastProgressGate()
+            resumedGate.noteTrustedOrigin(3560, fromSeek: false)
+            resumedGate.beginPlayback(at: 3560)
+            let resumedTail = resumedGate.persistPlayhead(observed: 3592, liveClock: 3592, wasPlaying: true)!
+            precondition(resumedGate.shouldFinishNearEnd(playhead: resumedTail, duration: 3600))
+
+            var shortGate = PodcastProgressGate()
+            shortGate.noteTrustedOrigin(0, fromSeek: false)
+            shortGate.beginPlayback(at: 0)
+            let shortTail = shortGate.persistPlayhead(observed: 112, liveClock: 112, wasPlaying: true)!
+            precondition(!shortGate.shouldFinishNearEnd(playhead: shortTail, duration: 120))
+
+            var seekLastSegmentGate = PodcastProgressGate()
+            seekLastSegmentGate.noteTrustedOrigin(550, fromSeek: true)
+            seekLastSegmentGate.beginPlayback(at: 550)
+            let seekTail = seekLastSegmentGate.persistPlayhead(observed: 590, liveClock: 590, wasPlaying: true)!
+            precondition(!seekLastSegmentGate.shouldFinishNearEnd(playhead: seekTail, duration: 600))
+
+            var seekLongStretchGate = PodcastProgressGate()
+            seekLongStretchGate.noteTrustedOrigin(300, fromSeek: true)
+            seekLongStretchGate.beginPlayback(at: 300)
+            let longStretchTail = seekLongStretchGate.persistPlayhead(observed: 590, liveClock: 590, wasPlaying: true)!
+            precondition(seekLongStretchGate.shouldFinishNearEnd(playhead: longStretchTail, duration: 600))
+        }
+        print("ok  paused seek, near-end continuous finish vs seek-to-last, natural EOF and replay")
 
         let sample = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "fixtures/point-listen/episodes/point-listen-isolated")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -140,9 +175,15 @@ struct PointListenChecks {
         let reading = await PlayerReading.load(episode)
         precondition(reading.nodes.count == 5 && reading.standaloneNodes.isEmpty && reading.lines.count == 5)
         precondition(reading.captionAnchor(for: "v2") == "paragraph-1")
-        precondition(reading.activeCaptionAnchor(for: "v2", at: 18.5) == "paragraph-1")
-        precondition(reading.activeCaptionAnchor(for: "v2", at: 19) == nil)
-        precondition(reading.activeCaptionAnchor(for: "v2", at: 37.25) == "paragraph-2")
+        precondition(reading.activeCaptionAnchor(at: 18.5, duration: audio.duration) == "paragraph-1")
+        // Silent gap between paragraph-1 (18.5–19.0) and paragraph-2 (37.25–...) must hold paragraph-1.
+        precondition(reading.activeCaptionAnchor(at: 19, duration: audio.duration) == "paragraph-1")
+        precondition(reading.activeCaptionAnchor(at: 37.25, duration: audio.duration) == "paragraph-2")
+        // Before first viewpoint (or with no point-listen nodes at all) seekable lines still highlight.
+        var noNodesReading = reading
+        noNodesReading.nodes = []
+        precondition(noNodesReading.activeCaptionAnchor(at: 18.5, duration: audio.duration) == "paragraph-1")
+        precondition(noNodesReading.activeCaptionAnchor(at: 25.0, duration: audio.duration) == "paragraph-1")
         precondition(reading.captionAnchor(for: "unbound") == "unbound")
         func hits(_ query: String, _ nodes: [ListenViewpoint], seek: Bool = true) -> [EpisodeSearchHit] {
             EpisodeTranscriptSearch.search(query: query, nodes: nodes, lines: reading.lines,

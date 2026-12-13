@@ -26,8 +26,6 @@ enum LibraryShelf {
     static let filterLabel = "筛选"
     /// Default-row title wraps, but never collapses to a forced single line.
     static let titleLineLimit = 2
-    /// Status chips on a row are a cap, not a quota. Empty means no chips.
-    static let rowStatusChipCap = 3
 
     enum Chip: Hashable, Identifiable {
         case all
@@ -80,11 +78,6 @@ enum LibraryShelf {
         var unplayed: Bool
         var starred: Bool
         var lensIDs: [String]
-    }
-
-    enum RowMark: Equatable {
-        case text(String, emphasized: Bool)
-        case star
     }
 
     enum EmptyAction: Equatable {
@@ -261,90 +254,6 @@ enum LibraryShelf {
         }
     }
 
-    /// One secondary line: 节目 · 时长, or 节目 · 剩余 when that label is real.
-    /// 「上次听到」is a listen note. It stays off this line; the player still has the resume point.
-    /// An unknown duration is omitted rather than replaced with a made-up percent.
-    static func rowSecondary(
-        showName: String,
-        durationLabel: String,
-        remainingLabel: String?,
-        downloading: Bool
-    ) -> String {
-        var parts: [String] = []
-        let show = showName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !show.isEmpty && show != "未分类" {
-            parts.append(show)
-        }
-        let remaining = remainingLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if remaining.hasPrefix("剩余") || remaining.hasPrefix("还剩") {
-            parts.append(remaining)
-        } else if !durationLabel.isEmpty && durationLabel != "时长未知" {
-            parts.append(durationLabel)
-        }
-        if downloading {
-            parts.append("正在从 iCloud 下载")
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    /// Listen chip for one row. The default shelf does not repeat「未听」on every row.
-    /// A chip that only restates the current filter is omitted.
-    static func rowListenChip(
-        chip: Chip,
-        finished: Bool,
-        inProgress: Bool,
-        unplayed: Bool
-    ) -> String? {
-        switch chip {
-        case .all:
-            if finished { return "已听完" }
-            if inProgress { return "在听" }
-            return nil
-        case .inProgress, .unplayed, .finished:
-            return nil
-        default:
-            if finished { return "已听完" }
-            if inProgress { return "在听" }
-            if unplayed { return "未听" }
-            return nil
-        }
-    }
-
-    /// At most `rowStatusChipCap` marks. Missing listen / star / extra are skipped, not filled in.
-    static func rowMarks(listen: String?, starred: Bool, extra: String?) -> [RowMark] {
-        var marks: [RowMark] = []
-        if let listen {
-            let trimmed = listen.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                marks.append(.text(trimmed, emphasized: trimmed == "未听"))
-            }
-        }
-        if starred {
-            marks.append(.star)
-        }
-        if let extra {
-            let trimmed = extra.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty {
-                let emphasized = trimmed.contains("要点") || trimmed.contains("小节")
-                marks.append(.text(trimmed, emphasized: emphasized))
-            }
-        }
-        if marks.count > rowStatusChipCap {
-            return Array(marks.prefix(rowStatusChipCap))
-        }
-        return marks
-    }
-
-    static func appendedStatusChip(existingCount: Int, statusLabel: String?) -> String? {
-        guard existingCount < rowStatusChipCap,
-              let label = statusLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !label.isEmpty else {
-            return nil
-        }
-        return label
-    }
-
-
     /// 仅在可能同时包含未听完与已听完内容的混合列表中，为已听完条目补「已听完」；
     /// 默认未听完、在听、未听及已听页不重复展示。
     static func showsFinishedLabel(chip: Chip, query: String, finished: Bool) -> Bool {
@@ -404,7 +313,7 @@ enum LibraryShelf {
             if showsFinishedLabel(chip: chip, query: query, finished: isFinished) {
                 segments.append("已听完")
             }
-            if isInProgress, let validRemaining {
+            if (isInProgress || isFinished), let validRemaining {
                 segments.append(validRemaining)
             } else if let validDuration {
                 segments.append(validDuration)
@@ -643,29 +552,6 @@ enum LibraryShelf {
         guard let sectionHeader, !sectionHeader.isEmpty else { return false }
         if show == sectionHeader { return true }
         if sectionBucket == .xingtu, show == "星图" { return true }
-        return false
-    }
-
-    /// 列表行处于同名来源分区内，或明确筛到同名节目（`.show`）时，隐藏占位封面上的重复小字。
-    static func shouldHideArtworkSubLabel(
-        title: String,
-        explicitShow: String? = nil,
-        sectionHeader: String?,
-        sectionBucket: SourceBucket?,
-        selectedFilter: Chip = .all
-    ) -> Bool {
-        let subLabel = (EpisodeTitleParser.clean(title: title, explicitShow: explicitShow).show ?? "声间")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !subLabel.isEmpty else { return false }
-        if case .show(let selectedShow) = selectedFilter {
-            let trimmedSelected = selectedShow.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedSelected.isEmpty && subLabel == trimmedSelected {
-                return true
-            }
-        }
-        guard let sectionHeader, !sectionHeader.isEmpty else { return false }
-        if subLabel == sectionHeader { return true }
-        if sectionBucket == .xingtu, subLabel == "星图" { return true }
         return false
     }
 

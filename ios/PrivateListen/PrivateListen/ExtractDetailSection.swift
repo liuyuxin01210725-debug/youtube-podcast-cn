@@ -57,7 +57,7 @@ private struct PointListenTimeline: View {
             refusal: refusal
         )
         let allRows = allGuideRows.map(\.row)
-        let jumpableCount = PointListening.jumpableCount(rows: allRows, refusal: refusal)
+        let jumpableCount = PointListening.jumpableCount(rows: allRows, packet: packet, refusal: refusal)
         let displayedRows = filterStarredOnly
             ? allGuideRows.filter { pointStars.isStarred(workId: episode.id, pointId: $0.row.sourcePointId ?? $0.row.id) }
             : allGuideRows

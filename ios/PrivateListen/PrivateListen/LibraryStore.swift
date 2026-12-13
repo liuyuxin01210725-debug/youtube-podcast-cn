@@ -390,6 +390,15 @@ final class LibraryStore: ObservableObject {
         return entry.seconds >= 5
     }
 
+    /// Finished episode with a saved replay cursor (paused while replaying).
+    func hasReplayProgress(_ episode: Episode) -> Bool {
+        guard let entry = listenMark(for: episode), entry.finished,
+              let cursor = entry.replaySeconds, cursor.isFinite, cursor > 0 else {
+            return false
+        }
+        return true
+    }
+
     /// Label for an unfinished shelf row. Continue displays replay cursors separately.
     func continuePointLabel(for id: String) -> String? {
         guard let entry = listenMark(for: id), !entry.finished, entry.seconds >= 5 else { return nil }

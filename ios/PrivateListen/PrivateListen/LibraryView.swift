@@ -19,6 +19,7 @@ struct LibraryView: View {
     @State private var filter: LibraryShelf.Chip = LibraryShelf.defaultChip
     @State private var searchText = ""
     @State private var searchPresented = false
+    @State private var pendingSearchFocus = false
     @FocusState private var searchFieldFocused: Bool
     @State private var didInitialLoad = false
     @State private var wasInactiveOrBackground = false
@@ -112,11 +113,18 @@ struct LibraryView: View {
                 dismissAllStarFeedback()
             }
             .onChange(of: extracts.banner) { _, newBanner in
+                guard path.isEmpty else { return }
                 if let newBanner {
                     withAnimation(.easeInOut(duration: 0.18)) {
                         starNotice = nil
                     }
                     scheduleStarFeedbackClear(after: 3.6, expectedBanner: newBanner)
+                }
+            }
+            .onChange(of: path.count) { _, newCount in
+                if newCount > 0 {
+                    starNoticeTask?.cancel()
+                    starNoticeTask = nil
                 }
             }
             .task(id: library.episodes.map(\.mediaKey)) {
@@ -216,6 +224,11 @@ struct LibraryView: View {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
             .background(WarmPaperColor.bgPaper)
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(WarmPaperColor.lineHairline)
+                    .frame(height: 0.5)
+            }
         }
     }
 
@@ -231,10 +244,10 @@ struct LibraryView: View {
             Spacer(minLength: 0)
 
             Button {
+                pendingSearchFocus = true
                 withAnimation(.easeInOut(duration: 0.18)) {
                     searchPresented = true
                 }
-                searchFieldFocused = true
             } label: {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 18, weight: .regular))
@@ -274,7 +287,11 @@ struct LibraryView: View {
                     .autocorrectionDisabled(true)
                     .submitLabel(.search)
                     .focused($searchFieldFocused)
-                    .onAppear { searchFieldFocused = true }
+                    .onAppear {
+                        guard pendingSearchFocus else { return }
+                        pendingSearchFocus = false
+                        searchFieldFocused = true
+                    }
                     .onSubmit { searchFieldFocused = false }
                     .accessibilityIdentifier("library.search.field")
                 if !searchText.isEmpty {
@@ -298,6 +315,7 @@ struct LibraryView: View {
 
             Button("取消") {
                 searchText = ""
+                pendingSearchFocus = false
                 searchFieldFocused = false
                 withAnimation(.easeInOut(duration: 0.18)) {
                     searchPresented = false
@@ -449,6 +467,8 @@ struct LibraryView: View {
                     filter: filter,
                     searchText: searchText,
                     activePlayingMediaKey: player.isPlaying ? player.currentEpisode?.mediaKey : nil,
+                    activePlayingSeconds: player.isPlaying ? player.current : nil,
+                    activePlayingDuration: (player.isPlaying && player.duration > 1) ? player.duration : nil,
                     library: library,
                     extracts: extracts,
                     onPlay: playFromLibrary,
@@ -498,82 +518,98 @@ struct LibraryView: View {
             return false
         }
 
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 20) {
-                ForEach(rail.resident) { chip in
-                    let isSelected = filter == chip
-                    Button {
-                        filter = chip
-                    } label: {
-                        VStack(spacing: 8) {
-                            Text(chip.label)
-                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            Rectangle()
-                                .fill(isSelected ? WarmPaperColor.inkPrimary : Color.clear)
-                                .frame(width: 20, height: 2)
-                        }
-                        .frame(minWidth: 44, minHeight: 44, alignment: .bottom)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .layoutPriority(1)
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-                }
-
-                Menu {
-                    ForEach(statusChips) { chip in
-                        filterMenuButton(chip)
-                    }
-                    if !lensChips.isEmpty {
-                        Section("主题") {
-                            ForEach(lensChips) { chip in
-                                filterMenuButton(chip)
-                            }
-                        }
-                    }
-                    if !showChips.isEmpty {
-                        Section("按节目") {
-                            ForEach(showChips) { chip in
-                                filterMenuButton(chip)
-                            }
-                        }
-                    }
-                    if isMoreSelected {
-                        Divider()
-                        Button("清除筛选") {
-                            filter = LibraryShelf.defaultChip
-                        }
-                    }
+        let chipContent = HStack(spacing: 20) {
+            ForEach(rail.resident) { chip in
+                let isSelected = filter == chip
+                Button {
+                    filter = chip
                 } label: {
                     VStack(spacing: 8) {
-                        HStack(spacing: 3) {
-                            Text(isMoreSelected ? filter.label : LibraryShelf.filterLabel)
-                                .font(.subheadline.weight(isMoreSelected ? .semibold : .regular))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Text("▾")
-                                .font(.system(size: 11, weight: isMoreSelected ? .semibold : .regular))
-                                .fixedSize()
-                        }
-                        .foregroundStyle(isMoreSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
+                        Text(chip.label)
+                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         Rectangle()
-                            .fill(isMoreSelected ? WarmPaperColor.inkPrimary : Color.clear)
+                            .fill(isSelected ? WarmPaperColor.inkPrimary : Color.clear)
                             .frame(width: 20, height: 2)
                     }
                     .frame(minWidth: 44, minHeight: 44, alignment: .bottom)
                     .contentShape(Rectangle())
                 }
-                .accessibilityIdentifier("library.filter.more")
-                .accessibilityLabel(isMoreSelected ? "筛选，当前 \(filter.label)" : LibraryShelf.filterLabel)
-                .accessibilityAddTraits(isMoreSelected ? .isSelected : [])
-
+                .buttonStyle(.plain)
+                .layoutPriority(1)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
-            .padding(.horizontal, WarmPaperLayout.pageMargin)
+
+            Menu {
+                ForEach(statusChips) { chip in
+                    filterMenuButton(chip)
+                }
+                if !lensChips.isEmpty {
+                    Section("主题") {
+                        ForEach(lensChips) { chip in
+                            filterMenuButton(chip)
+                        }
+                    }
+                }
+                if !showChips.isEmpty {
+                    Section("按节目") {
+                        ForEach(showChips) { chip in
+                            filterMenuButton(chip)
+                        }
+                    }
+                }
+                if isMoreSelected {
+                    Divider()
+                    Button("清除筛选") {
+                        filter = LibraryShelf.defaultChip
+                    }
+                }
+            } label: {
+                VStack(spacing: 8) {
+                    HStack(spacing: 3) {
+                        Text(isMoreSelected ? filter.label : LibraryShelf.filterLabel)
+                            .font(.subheadline.weight(isMoreSelected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: typeSize.isAccessibilitySize ? 180 : nil, alignment: .leading)
+                        Text("▾")
+                            .font(.system(size: 11, weight: isMoreSelected ? .semibold : .regular))
+                            .fixedSize()
+                    }
+                    .foregroundStyle(isMoreSelected ? WarmPaperColor.inkPrimary : WarmPaperColor.inkSecondary)
+                    Rectangle()
+                        .fill(isMoreSelected ? WarmPaperColor.inkPrimary : Color.clear)
+                        .frame(width: 20, height: 2)
+                }
+                .frame(minWidth: 44, minHeight: 44, alignment: .bottom)
+                .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("library.filter.more")
+            .accessibilityLabel(isMoreSelected ? "筛选，当前 \(filter.label)" : LibraryShelf.filterLabel)
+            .accessibilityAddTraits(isMoreSelected ? .isSelected : [])
+
+            if !typeSize.isAccessibilitySize {
+                Spacer(minLength: 0)
+            }
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .padding(.horizontal, WarmPaperLayout.pageMargin)
+
+        return VStack(spacing: 0) {
+            if typeSize.isAccessibilitySize {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    chipContent
+                }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            } else {
+                chipContent
+            }
+
+            Rectangle()
+                .fill(WarmPaperColor.lineHairline)
+                .frame(height: 0.5)
+        }
     }
 
     @ViewBuilder
@@ -801,7 +837,7 @@ struct LibraryView: View {
         let wasStarred = extracts.isStarred(episode.id)
         extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
         if wasStarred {
-            if starNotice?.episodeID == episode.id {
+            if !extracts.isStarred(episode.id), starNotice?.episodeID == episode.id {
                 dismissStarNoticeOnly()
             }
             return
@@ -965,6 +1001,8 @@ private struct LibraryEpisodeList: View {
     let filter: LibraryShelf.Chip
     let searchText: String
     let activePlayingMediaKey: String?
+    let activePlayingSeconds: Double?
+    let activePlayingDuration: Double?
     let library: LibraryStore
     let extracts: ExtractStore
     let onPlay: (Episode) -> Void
@@ -980,8 +1018,8 @@ private struct LibraryEpisodeList: View {
                     .tracking(0.3)
                     .foregroundStyle(WarmPaperColor.inkSubhead)
                     .padding(.horizontal, WarmPaperLayout.pageMargin)
-                    // The preceding row already supplies 14pt. Leave 22pt before each heading.
-                    .padding(.top, groupIndex == 0 ? 22 : 8)
+                    // 父标题下 16pt；相邻来源分区为上一行底 14pt + 16pt = 30pt，拉开亲密性层级。
+                    .padding(.top, 16)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("library.sourceSection.\(group.id)")
@@ -1000,10 +1038,16 @@ private struct LibraryEpisodeList: View {
                 let isStarred = extracts.isStarred(episode.id)
                 let source = extracts.badgeSource(for: episode)
                 let cached = badges[episode.mediaKey]
+                let resolvedBadge: String? = {
+                    guard source != nil else { return nil }
+                    return cached?.text
+                }()
                 let meta = Self.rowMetaParts(
                     episode,
-                    badge: cached?.source == source ? cached?.text : nil,
+                    badge: resolvedBadge,
                     isPlaying: isPlaying,
+                    liveSeconds: isPlaying ? activePlayingSeconds : nil,
+                    liveDuration: isPlaying ? activePlayingDuration : nil,
                     filter: filter,
                     searchText: searchText,
                     library: library
@@ -1024,12 +1068,18 @@ private struct LibraryEpisodeList: View {
                 )
                 .equatable()
                 .task(id: source, priority: .utility) {
-                    guard let source else { return }
+                    guard let source else {
+                        badges[episode.mediaKey] = nil
+                        return
+                    }
+                    if badges[episode.mediaKey]?.source == source {
+                        return
+                    }
                     let text = await PlayerReading.listBadge(for: episode, packet: source.packet)
                     guard !Task.isCancelled, source == extracts.badgeSource(for: episode) else { return }
                     badges[episode.mediaKey] = text.map { (source, $0) }
                 }
-                .padding(.top, (group.header == nil && groupIndex > 0 && itemIndex == 0) ? 10 : 0)
+                .padding(.top, (group.header == nil && groupIndex > 0 && itemIndex == 0) ? 16 : 0)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(WarmPaperColor.bgPaper)
                 .listRowSeparator(.hidden)
@@ -1054,16 +1104,23 @@ private struct LibraryEpisodeList: View {
         _ episode: Episode,
         badge: String?,
         isPlaying: Bool,
+        liveSeconds: Double?,
+        liveDuration: Double?,
         filter: LibraryShelf.Chip,
         searchText: String,
         library: LibraryStore
     ) -> LibraryRowMeta {
         let isInProgress = library.isInProgress(episode.id)
         let isFinished = library.isFinished(episode.id)
+        let hasReplay = library.hasReplayProgress(episode)
+        let effectiveDuration = liveDuration ?? episode.durationSec
         let remainingLabel: String?
-        if let duration = episode.durationSec, duration > 1, isPlaying || isInProgress {
+        if let duration = effectiveDuration, duration > 1, isPlaying || isInProgress || hasReplay {
+            let seconds = isPlaying
+                ? (liveSeconds ?? library.resumeSeconds(for: episode))
+                : library.resumeSeconds(for: episode)
             remainingLabel = EpisodeDisplayFormatter.formattedRemaining(
-                seconds: library.resumeSeconds(for: episode),
+                seconds: seconds,
                 duration: duration
             )
         } else {

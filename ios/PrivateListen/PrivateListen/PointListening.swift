@@ -147,9 +147,32 @@ enum PointListening {
         refusal: (ListenViewpoint) -> String? = { _ in nil }
     ) -> [GuideRow] {
         guard isTextReading else {
-            return rows(packet: packet, index: index).map {
-                GuideRow(row: $0, displayTitle: $0.viewpointText)
+            let baseRows = rows(packet: packet, index: index)
+            guard index != nil else {
+                return baseRows.map { GuideRow(row: $0, displayTitle: $0.viewpointText) }
             }
+            var deduped: [GuideRow] = []
+            var positionByTick: [Double: Int] = [:]
+            var positionByChapter: [String: Int] = [:]
+            for row in baseRows {
+                let item = GuideRow(row: row, displayTitle: row.viewpointText)
+                let tick = row.tStart.flatMap { ($0.isFinite && $0 >= 0) ? landingTick($0) : nil }
+                let chapter = chapterID(for: row, in: packet)
+                let existingPos = tick.flatMap { positionByTick[$0] } ?? chapter.flatMap { positionByChapter[$0] }
+                if let position = existingPos {
+                    if refusal(deduped[position].row) != nil, refusal(row) == nil {
+                        deduped[position] = item
+                    }
+                    if let tick { positionByTick[tick] = position }
+                    if let chapter { positionByChapter[chapter] = position }
+                } else {
+                    let pos = deduped.count
+                    deduped.append(item)
+                    if let tick { positionByTick[tick] = pos }
+                    if let chapter { positionByChapter[chapter] = pos }
+                }
+            }
+            return deduped
         }
 
         let claimsByID = Dictionary(
@@ -165,6 +188,7 @@ enum PointListening {
             let baseRows = rows(packet: packet, index: index)
             var sectionRows: [GuideRow] = []
             var positions: [String: Int] = [:]
+            var positionByTick: [Double: Int] = [:]
 
             for row in baseRows {
                 guard let resolved = textSectionMeta(
@@ -175,13 +199,19 @@ enum PointListening {
                     continue
                 }
                 let item = GuideRow(row: row, displayTitle: resolved.title)
-                if let position = positions[resolved.key] {
+                let tick = row.tStart.flatMap { ($0.isFinite && $0 >= 0) ? landingTick($0) : nil }
+                let existingPos = positions[resolved.key] ?? tick.flatMap { positionByTick[$0] }
+                if let position = existingPos {
                     // Keep the original row and star identity unless only its sibling is bound.
                     if refusal(sectionRows[position].row) != nil, refusal(row) == nil {
                         sectionRows[position] = item
                     }
+                    positions[resolved.key] = position
+                    if let tick { positionByTick[tick] = position }
                 } else {
-                    positions[resolved.key] = sectionRows.count
+                    let pos = sectionRows.count
+                    positions[resolved.key] = pos
+                    if let tick { positionByTick[tick] = pos }
                     sectionRows.append(item)
                 }
             }
@@ -285,12 +315,31 @@ enum PointListening {
         }.map(\.element)
     }
 
+    static func chapterID(for row: ListenViewpoint, in packet: ExtractionPacket) -> String? {
+        guard let pointID = trimmedNonEmpty(row.sourcePointId) else { return nil }
+        let kind = row.sourceKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if kind == "claim" || kind.isEmpty,
+           let claim = packet.claims.first(where: { $0.id == pointID && $0.status != .discarded }),
+           let chapter = trimmedNonEmpty(claim.attrs?["chapter_id"]) {
+            return chapter
+        }
+        if kind == "method" || kind.isEmpty,
+           let method = packet.methods.first(where: { $0.id == pointID && $0.status != .discarded && $0.pointType == "article_chapter" }),
+           let chapter = trimmedNonEmpty(method.params?["chapter_id"]) {
+            return chapter
+        }
+        return nil
+    }
+
     static func jumpableCount(
-        rows: [ListenViewpoint], refusal: (ListenViewpoint) -> String?
+        rows: [ListenViewpoint],
+        packet: ExtractionPacket? = nil,
+        refusal: (ListenViewpoint) -> String?
     ) -> Int {
         var landings = Landings()
         return rows.reduce(into: 0) { count, row in
-            if refusal(row) == nil, let start = row.tStart, landings.accept(start: start) {
+            let chapter = packet.flatMap { chapterID(for: row, in: $0) }
+            if refusal(row) == nil, let start = row.tStart, landings.accept(start: start, chapter: chapter) {
                 count += 1
             }
         }

@@ -148,18 +148,19 @@ class PlayerModelWiringTests(unittest.TestCase):
         self.assertIn("self.current = landed", seek_to)
         self.assertIn("self.startPlayback(anchor: landed)", seek_to)
         reset_idx = seek_to.index("self.podcastProgress.reset()")
-        origin_idx = seek_to.index("self.podcastProgress.noteTrustedOrigin(landed)")
+        origin_idx = seek_to.index("self.podcastProgress.noteTrustedOrigin(landed, fromSeek: true)")
         self.assertLess(reset_idx, origin_idx)
 
-        checkpoint_fn = self._slice_function(source, "func checkpoint(wasPlaying: Bool? = nil)")
+        checkpoint_fn = self._slice_function(source, "func checkpoint(wasPlaying: Bool? = nil, allowNearEndFinish: Bool = false)")
         self.assertIn("podcastProgress.persistPlayhead(", checkpoint_fn)
+        self.assertIn("podcastProgress.shouldFinishNearEnd(playhead: playhead, duration: duration)", checkpoint_fn)
         self.assertNotIn("podcastProgress.observe(", checkpoint_fn)
 
         ended_fn = self._slice_function(source, "private func handleEnded()")
         self.assertIn("podcastProgress.persistPlayhead(", ended_fn)
         self.assertIn("wasPlaying: true", ended_fn)
         self.assertNotIn("podcastProgress.observe(", ended_fn)
-        self.assertIn("onProgress(currentID, current, duration, false)", checkpoint_fn)
+        self.assertIn("onProgress(currentID, current, duration, finishedNearEnd)", checkpoint_fn)
         self.assertIn("onProgress?(currentID, current, duration, true)", ended_fn)
 
         time_update_fn = self._slice_function(source, "private func handleTimeUpdate()")

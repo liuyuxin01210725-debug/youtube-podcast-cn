@@ -290,10 +290,36 @@ final class ListenPicksAndStatusTests: XCTestCase {
         let (unavailEp, _, _) = try makeAudioEpisode(unavailable: .audio)
         XCTAssertEqual(EpisodeContentStatus.resolve(episode: unavailEp).kind, .unavailableAudio)
 
-        // 列表芯片上限不挤占原有 3 枚徽章
-        XCTAssertNil(LibraryShelf.appendedStatusChip(existingCount: 3, statusLabel: "来源未确认"))
-        XCTAssertEqual(LibraryShelf.appendedStatusChip(existingCount: 2, statusLabel: "试听稿"), "试听稿")
-        XCTAssertNil(LibraryShelf.appendedStatusChip(existingCount: 1, statusLabel: masterStatus.listBadgeLabel))
+        // 列表元数据只在存在待转写/例外状态时附加，不挤占已有要点徽章
+        let withPending = LibraryShelf.rowMetaDisplay(
+            unavailableLabel: nil,
+            downloading: false,
+            isPlaying: false,
+            isInProgress: false,
+            isFinished: false,
+            chip: .all,
+            query: "",
+            remainingLabel: nil,
+            durationLabel: "10 分钟",
+            badge: "2 要点",
+            pendingStatusLabel: EpisodeContentStatus.resolve(episode: pendingEp).listBadgeLabel
+        )
+        XCTAssertEqual(withPending.segments, ["10 分钟", "2 要点", "试听稿"])
+
+        let masterRow = LibraryShelf.rowMetaDisplay(
+            unavailableLabel: nil,
+            downloading: false,
+            isPlaying: false,
+            isInProgress: false,
+            isFinished: false,
+            chip: .all,
+            query: "",
+            remainingLabel: nil,
+            durationLabel: "10 分钟",
+            badge: "2 要点",
+            pendingStatusLabel: masterStatus.listBadgeLabel
+        )
+        XCTAssertEqual(masterRow.segments, ["10 分钟", "2 要点"])
     }
 
     func testSegmentPlaybackTrackerAndFollowStateDoNotHijackOrDeadlock() {

@@ -205,15 +205,15 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [landed], timeout: 8), .completed)
 
-        // 精选 C 对应第 9 段正文，不在正文上方重复列出一组观点。
+        // 精选 C 对应第 9 段正文，不在正文上方重复列出一组观点，也不在顶栏闪现裸「…」。
         let paragraphC = app.buttons["player.reading.paragraph.8"]
         XCTAssertTrue(paragraphC.waitForExistence(timeout: 5))
         XCTAssertEqual(paragraphC.value as? String, "当前段")
         XCTAssertFalse(app.buttons["player.reading.node.C"].exists)
+        XCTAssertFalse(app.buttons["player.sentence.more.C"].exists)
 
-        let moreC = app.buttons["player.sentence.more.C"]
-        XCTAssertTrue(moreC.waitForExistence(timeout: 5))
-        moreC.tap()
+        // 与真实用户路径一致：长按对应正文段打开句级底栏。
+        paragraphC.press(forDuration: 0.8)
         XCTAssertTrue(app.buttons["player.sentence.action.note"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["player.sentence.action.playFromHere"].exists)
         XCTAssertTrue(app.buttons["player.sentence.action.copy"].exists)
@@ -317,10 +317,11 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [landedPaused], timeout: 8), .completed)
 
-        // 句级底栏「从这里播放」：暂停态唯一会起播的入口
-        let moreC = app.buttons["player.sentence.more.C"]
-        XCTAssertTrue(moreC.waitForExistence(timeout: 5))
-        moreC.tap()
+        // 句级底栏「从这里播放」：通过真实用户长按正文段路径打开
+        let paragraphC = app.buttons["player.reading.paragraph.8"]
+        XCTAssertTrue(paragraphC.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["player.sentence.more.C"].exists)
+        paragraphC.press(forDuration: 0.8)
         let playFromHere = app.buttons["player.sentence.action.playFromHere"]
         XCTAssertTrue(playFromHere.waitForExistence(timeout: 5))
         playFromHere.tap()

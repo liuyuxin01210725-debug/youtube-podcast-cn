@@ -64,6 +64,71 @@ final class PointListenSentenceBindingTests: XCTestCase {
         XCTAssertEqual(PointListening.jumpableCount(rows: rows) { refusal($0, seekableLines: []) }, 0)
     }
 
+    func testPodcastGuideRowsDeduplicateSameLandingToMatchJumpableCount() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        let reading = await PlayerReading.load(fixture.episode)
+        let audio = try XCTUnwrap(reading.audio)
+        let packet = try XCTUnwrap(reading.packet)
+        var index = try XCTUnwrap(reading.index)
+        // Duplicate B at the exact same landing timestamp 4.03s (common when two viewpoints cite one sentence).
+        let duplicateB = ListenViewpoint(
+            id: "B-dup",
+            viewpointText: "与 B 落在同一句起点的第二条观点",
+            span: index.viewpoints[1].span,
+            tStart: index.viewpoints[1].tStart,
+            tEnd: index.viewpoints[1].tEnd,
+            indexInclude: true,
+            sourceKind: "claim",
+            sourcePointId: "B"
+        )
+        index.viewpoints.insert(duplicateB, at: 2)
+
+        func refusal(_ row: ListenViewpoint) -> String? {
+            PointListening.refusal(
+                row: row, index: index, packet: packet, episodeID: fixture.episode.id,
+                audioHash: audio.sha256, duration: audio.duration,
+                seekableLines: reading.lines, currentTranscriptHash: reading.transcriptBodyHash
+            )
+        }
+        let guideRows = PointListening.guideRows(packet: packet, index: index, isTextReading: false, refusal: refusal)
+        let jumpable = PointListening.jumpableCount(rows: guideRows.map(\.row), packet: packet, refusal: refusal)
+        let clickableRows = guideRows.filter { refusal($0.row) == nil }
+        XCTAssertEqual(clickableRows.count, jumpable)
+        XCTAssertEqual(jumpable, 2)
+        XCTAssertEqual(clickableRows.map(\.id), ["B", "C"])
+    }
+
+    func testActiveCaptionAnchorFollowsTranscriptWithoutNodesAndHoldsThroughSilentGaps() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        let reading = await PlayerReading.load(fixture.episode)
+        let audio = try XCTUnwrap(reading.audio)
+
+        // Paragraph 0 is [0.0, 2.0], paragraph 1 is [4.0, 6.0], paragraph 2 is [8.0, 10.0];
+        // First valid node is B at 4.03s! Before first node (0.5s), paragraph 0 must still highlight.
+        XCTAssertEqual(reading.activeCaptionAnchor(at: 0.5, duration: audio.duration), "paragraph-0")
+        // Silent gap [2.0, 4.0) between paragraph 0 and paragraph 1 holds paragraph 0 (no flicker).
+        XCTAssertEqual(reading.activeCaptionAnchor(at: 2.5, duration: audio.duration), "paragraph-0")
+        // Exact hit on paragraph 1 and silent gap [6.0, 8.0) holds paragraph 1.
+        XCTAssertEqual(reading.activeCaptionAnchor(at: 4.5, duration: audio.duration), "paragraph-1")
+        XCTAssertEqual(reading.activeCaptionAnchor(at: 7.0, duration: audio.duration), "paragraph-1")
+        XCTAssertEqual(reading.activeCaptionAnchor(at: 8.5, duration: audio.duration), "paragraph-2")
+
+        // Episode with seekable transcript_zh.json and NO point-listen.json at all.
+        try FileManager.default.removeItem(at: fixture.folder.appendingPathComponent(PointListening.indexFileName))
+        let noPointListen = await PlayerReading.load(fixture.episode)
+        XCTAssertTrue(noPointListen.nodes.isEmpty)
+        XCTAssertTrue(noPointListen.hasSeekableTranscript)
+        let noIndexAudio = try XCTUnwrap(noPointListen.audio)
+        XCTAssertEqual(noPointListen.activeCaptionAnchor(at: 0.5, duration: noIndexAudio.duration), "paragraph-0")
+        XCTAssertEqual(noPointListen.activeCaptionAnchor(at: 3.0, duration: noIndexAudio.duration), "paragraph-0")
+        XCTAssertEqual(noPointListen.activeCaptionAnchor(at: 4.5, duration: noIndexAudio.duration), "paragraph-1")
+        XCTAssertEqual(noPointListen.activeCaptionAnchor(at: 9.0, duration: noIndexAudio.duration), "paragraph-2")
+        // Runtime gate off returns nil.
+        XCTAssertNil(noPointListen.activeCaptionAnchor(at: 4.5, duration: noIndexAudio.duration, isCurrentEpisode: false))
+    }
+
     @MainActor
     func testJumpContinueRejectsAnUnboundRowBeforeChangingTransport() async throws {
         let fixture = try makeFixture(shortSecond: true)

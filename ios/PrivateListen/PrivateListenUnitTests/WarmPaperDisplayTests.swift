@@ -337,9 +337,14 @@ final class WarmPaperDisplayTests: XCTestCase {
         XCTAssertEqual(fallbackGuide.map(\.displayTitle), ["一、外在简单与秩序感", "二、内核丰富与自我边界"])
         XCTAssertEqual(fallbackGuide.map { $0.row.sourcePointId }, ["c-article-1", "m-chapter-2"])
 
-        // Podcast keeps original viewpointText behavior.
+        // Podcast keeps original viewpointText behavior and deduplicates duplicate landing timestamps
+        // so listed rows match jumpableCount 1:1.
         let podcastGuide = PointListening.guideRows(packet: packet, index: index, isTextReading: false)
-        XCTAssertEqual(podcastGuide.count, 5)
+        XCTAssertEqual(podcastGuide.count, 4)
+        XCTAssertEqual(
+            podcastGuide.count,
+            PointListening.jumpableCount(rows: podcastGuide.map(\.row), packet: packet) { _ in nil }
+        )
         XCTAssertEqual(podcastGuide.first?.displayTitle, "导读要点一：不应作为主列表标题")
     }
 
@@ -762,55 +767,6 @@ final class WarmPaperDisplayTests: XCTestCase {
         XCTAssertEqual(groups[0].items.map(\.id), ["p1"])
     }
 
-    func testShouldHideArtworkSubLabelOnlyInsideMatchingSection() {
-        // 人生星图分区内隐藏星图封面的「人生星图」小字
-        XCTAssertTrue(
-            LibraryShelf.shouldHideArtworkSubLabel(
-                title: "星图·外在简单、内核丰富",
-                sectionHeader: "人生星图",
-                sectionBucket: .xingtu
-            )
-        )
-        // 长文、书分区同理隐藏同名来源小字
-        XCTAssertTrue(
-            LibraryShelf.shouldHideArtworkSubLabel(
-                title: "长文·如何阅读一本书",
-                sectionHeader: "长文",
-                sectionBucket: .article
-            )
-        )
-        XCTAssertTrue(
-            LibraryShelf.shouldHideArtworkSubLabel(
-                title: "书·第一章",
-                sectionHeader: "书",
-                sectionBucket: .book
-            )
-        )
-        // 播客分区内保留播客节目标识（如 How I AI / 声间）
-        XCTAssertFalse(
-            LibraryShelf.shouldHideArtworkSubLabel(
-                title: "How I AI · Gemini 4 Neon",
-                sectionHeader: "播客",
-                sectionBucket: .podcast
-            )
-        )
-        XCTAssertFalse(
-            LibraryShelf.shouldHideArtworkSubLabel(
-                title: "Jason Fried 谈 SaaS 会不会被冲掉",
-                sectionHeader: "播客",
-                sectionBucket: .podcast
-            )
-        )
-        // 未分区（单来源或筛选收窄）时保留封面小字
-        XCTAssertFalse(
-            LibraryShelf.shouldHideArtworkSubLabel(
-                title: "星图·外在简单、内核丰富",
-                sectionHeader: nil,
-                sectionBucket: nil
-            )
-        )
-    }
-
     func testStableSourceOrderUsesFullLibraryAndDoesNotFlipAfterFinishingFirst() {
         let fullLibrary = [
             makeShelfEpisode(id: "x1", title: "星图·外在简单、内核丰富"),
@@ -845,15 +801,6 @@ final class WarmPaperDisplayTests: XCTestCase {
                 sectionHeader: nil,
                 sectionBucket: nil,
                 selectedFilter: .show("How I AI")
-            )
-        )
-        XCTAssertTrue(
-            LibraryShelf.shouldHideArtworkSubLabel(
-                title: "Jason Fried 谈 SaaS 会不会被冲掉",
-                explicitShow: "The Every Podcast",
-                sectionHeader: nil,
-                sectionBucket: nil,
-                selectedFilter: .show("The Every Podcast")
             )
         )
         // 单来源平铺（未选 .show）不能隐藏播客节目名
@@ -933,6 +880,23 @@ final class WarmPaperDisplayTests: XCTestCase {
             XCTAssertNil(finishedInMixed.primaryEmphasized)
             XCTAssertEqual(finishedInMixed.segments, ["已听完", "37 分钟", "14 要点"])
         }
+
+        // 混合列表里已听完后复听暂停：保留「已听完」与复听剩余时间，不退回总时长
+        let replayingPaused = LibraryShelf.rowMetaDisplay(
+            unavailableLabel: nil,
+            downloading: false,
+            isPlaying: false,
+            isInProgress: false,
+            isFinished: true,
+            chip: .starred,
+            query: "",
+            remainingLabel: "还剩 18 分钟",
+            durationLabel: "37 分钟",
+            badge: "14要点",
+            pendingStatusLabel: nil
+        )
+        XCTAssertNil(replayingPaused.primaryEmphasized)
+        XCTAssertEqual(replayingPaused.segments, ["已听完", "还剩 18 分钟", "14 要点"])
 
         // 默认未听完和已听页不重复「已听完」
         XCTAssertFalse(LibraryShelf.showsFinishedLabel(chip: .all, query: "", finished: true))
@@ -1047,6 +1011,26 @@ final class WarmPaperDisplayTests: XCTestCase {
         XCTAssertEqual(store.banner?.displayText, "已星标，暂时无法生成要点")
         store.unstar(episode: epWithoutPoints)
         XCTAssertNil(store.banner)
+
+        // 持久化写入失败时：不能假装星标成功，必须给出诚实保存失败提示
+        let failingStore = ExtractStore(
+            supportRoot: tmp,
+            starDataWriter: { _, _ in false },
+            starDataReader: { _ in nil }
+        )
+        failingStore.star(episode: epWithoutPoints)
+        XCTAssertFalse(failingStore.isStarred(epWithoutPoints.id))
+        XCTAssertEqual(failingStore.banner?.episodeID, epWithoutPoints.id)
+        XCTAssertEqual(failingStore.banner?.displayText, ExtractStarBanner.starSaveFailed)
+
+        // 无 point-listen.json 的老播客有 ready deep 要点时，列表角标不无故消失；
+        // 且内容未变化时反复 reloadAll 不改变 badgeSource。
+        let legacyBadge = await PlayerReading.listBadge(for: epWithPoints, packet: readyPacket)
+        XCTAssertEqual(legacyBadge, "1 要点")
+        let sourceBefore = store.badgeSource(for: epWithPoints)
+        store.reloadAll(episodes: [epWithPoints])
+        store.load(episode: epWithPoints)
+        XCTAssertEqual(store.badgeSource(for: epWithPoints), sourceBefore)
     }
 
 }

@@ -93,8 +93,8 @@ struct EpisodeSentenceSheetView: View {
         case .playFromHere:
             if let seconds = target.timeSeconds {
                 Button {
-                    onClose()
                     onPlayFromHere(seconds)
+                    onClose()
                 } label: {
                     HStack {
                         Label("从这里播放", systemImage: "play.fill")

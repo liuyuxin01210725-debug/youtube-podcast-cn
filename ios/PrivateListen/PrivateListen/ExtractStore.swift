@@ -27,12 +27,23 @@ final class ExtractStore: ObservableObject {
         var transcriptHash: String?
     }
     private let supportRoot: URL?
-    // Reloading can change the index or sentence times without changing the packet id.
-    private(set) var listRevision = 0
+    private let starDataWriter: (Data, String) -> Bool
+    private let starDataReader: (String) -> Data?
 
-    init(supportRoot: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first) {
+    init(
+        supportRoot: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+        starDataWriter: ((Data, String) -> Bool)? = nil,
+        starDataReader: ((String) -> Data?)? = nil
+    ) {
         self.supportRoot = supportRoot
-        if let data = UserDefaults.standard.data(forKey: starKey),
+        self.starDataWriter = starDataWriter ?? { data, key in
+            UserDefaults.standard.set(data, forKey: key)
+            return true
+        }
+        self.starDataReader = starDataReader ?? { key in
+            UserDefaults.standard.data(forKey: key)
+        }
+        if let data = self.starDataReader(starKey),
            let ids = try? JSONDecoder().decode([String].self, from: data) {
             starred = Set(ids)
         }
@@ -64,14 +75,22 @@ final class ExtractStore: ObservableObject {
     struct BadgeSource: Equatable {
         let episode: Episode
         let packet: ExtractionPacket
-        let revision: Int
+        let indexVersion: PlayerReading.AssetVersion?
+        let transcriptVersion: PlayerReading.AssetVersion?
+        let audioVersion: PlayerReading.AssetVersion?
     }
 
     func badgeSource(for episode: Episode) -> BadgeSource? {
         guard episode.pendingTranscript == nil, !episode.downloading, episode.unavailableReason == nil,
               let packet = packet(for: episode.mediaKey), packet.status == .ready,
               packet.mode != .light, ExtractDisplay.isShowable(packet) else { return nil }
-        return BadgeSource(episode: episode, packet: packet, revision: listRevision)
+        return BadgeSource(
+            episode: episode,
+            packet: packet,
+            indexVersion: PlayerReading.assetVersion(PointListening.indexFileName, for: episode),
+            transcriptVersion: PlayerReading.transcriptVersion(for: episode),
+            audioVersion: PlayerReading.audioVersion(for: episode)
+        )
     }
 
     func load(episode: Episode) {
@@ -85,8 +104,9 @@ final class ExtractStore: ObservableObject {
             currentTranscriptHash: lastObservedTranscriptHash(for: episode)
         ) else { return }
         rememberIfShowable(episode.mediaKey, merged)
-        listRevision &+= 1
-        packets[episode.mediaKey] = merged
+        if packets[episode.mediaKey] != merged {
+            packets[episode.mediaKey] = merged
+        }
     }
 
     func reloadAll(episodes: [Episode]) {
@@ -102,8 +122,9 @@ final class ExtractStore: ObservableObject {
         for (id, packet) in merged {
             rememberIfShowable(id, packet)
         }
-        listRevision &+= 1
-        packets = merged
+        if packets != merged {
+            packets = merged
+        }
     }
 
     /// 星标 → deep（有译稿才跑）。取消星标且 queued/running → 撤销不扣满额。
@@ -118,8 +139,16 @@ final class ExtractStore: ObservableObject {
 
     func star(episode: Episode, lensIds: [String] = [], schemaOverride: ExtractSchemaID? = nil) {
         guard episode.pendingTranscript == nil else { return }
-        starred.insert(episode.id)
-        persistStars()
+        var candidate = starred
+        candidate.insert(episode.id)
+        guard persistStars(candidate) else {
+            banner = ExtractStarBanner(
+                episodeID: episode.id,
+                text: ExtractStarBanner.starSaveFailed
+            )
+            return
+        }
+        starred = candidate
         if episode.isTextReading {
             return
         }
@@ -160,8 +189,16 @@ final class ExtractStore: ObservableObject {
     }
 
     func unstar(episode: Episode) {
-        starred.remove(episode.id)
-        persistStars()
+        var candidate = starred
+        candidate.remove(episode.id)
+        guard persistStars(candidate) else {
+            banner = ExtractStarBanner(
+                episodeID: episode.id,
+                text: ExtractStarBanner.starSaveFailed
+            )
+            return
+        }
+        starred = candidate
         // 第一百零一关：提示句以「已星标」开头；取消这一集的星标后清掉，避免与空心星矛盾。
         if banner?.episodeID == episode.id {
             banner = nil
@@ -221,10 +258,6 @@ final class ExtractStore: ObservableObject {
             packets[episode.mediaKey] = old
             rememberIfShowable(episode.mediaKey, old)
             save(old, episode: episode)
-        }
-        if !starred.contains(episode.id) {
-            starred.insert(episode.id)
-            persistStars()
         }
         star(episode: episode, schemaOverride: schema)
     }
@@ -513,11 +546,16 @@ final class ExtractStore: ObservableObject {
         }
     }
 
-    private func persistStars() {
-        let ids = Array(starred).sorted()
-        if let data = try? JSONEncoder().encode(ids) {
-            UserDefaults.standard.set(data, forKey: starKey)
+    private func persistStars(_ candidate: Set<String>) -> Bool {
+        let ids = Array(candidate).sorted()
+        guard let data = try? JSONEncoder().encode(ids),
+              starDataWriter(data, starKey),
+              let readBack = starDataReader(starKey),
+              let decoded = try? JSONDecoder().decode([String].self, from: readBack),
+              Set(decoded) == candidate else {
+            return false
         }
+        return true
     }
 
     nonisolated static func hasTranscript(for episode: Episode) -> Bool {
@@ -660,6 +698,7 @@ struct ExtractStarBanner: Equatable {
     /// 确实没有可用要点时才说明「已星标，暂时无法生成要点」。
     static let starredSuccess = "已星标"
     static let starredButPointsUnavailable = "已星标，暂时无法生成要点"
+    static let starSaveFailed = "星标未保存，请稍后再试"
 
     var displayText: String {
         let misleading = [

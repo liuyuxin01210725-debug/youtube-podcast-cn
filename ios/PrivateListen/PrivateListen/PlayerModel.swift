@@ -122,7 +122,9 @@ final class PlayerModel: ObservableObject {
         }
         // A passive open of the same episode may follow a manual "已听完".
         // Do not overwrite that mark with the outgoing item's old playhead.
-        if (autoplay || !sameMedia), unavailable == nil || currentEpisode?.id != episode?.id { checkpoint() }
+        if (autoplay || !sameMedia), unavailable == nil || currentEpisode?.id != episode?.id {
+            checkpoint(allowNearEndFinish: !sameMedia)
+        }
         player.pause()
         isPlaying = false
         openGeneration += 1
@@ -345,7 +347,7 @@ final class PlayerModel: ObservableObject {
         let suppress = clipSuppressListenMark
         clearClipPlayback(restoreListenMarkWrites: !suppress)
         if !suppress {
-            checkpoint(wasPlaying: wasPlaying)
+            checkpoint(wasPlaying: wasPlaying, allowNearEndFinish: true)
         }
         if !podcastProgress.allowsCheckpoint { podcastProgress.reset() }
         updateNowPlaying()
@@ -528,7 +530,7 @@ final class PlayerModel: ObservableObject {
                 self.current = landed
                 if self.currentID != nil, !self.clipSuppressListenMark {
                     self.podcastProgress.reset()
-                    self.podcastProgress.noteTrustedOrigin(landed)
+                    self.podcastProgress.noteTrustedOrigin(landed, fromSeek: true)
                 }
                 if waitForPlaybackAdvance {
                     self.lastSaved = -1
@@ -574,7 +576,7 @@ final class PlayerModel: ObservableObject {
 
     /// Returns true when the corresponding progress writer received the live playhead.
     @discardableResult
-    func checkpoint(wasPlaying: Bool? = nil) -> Bool {
+    func checkpoint(wasPlaying: Bool? = nil, allowNearEndFinish: Bool = false) -> Bool {
         guard !clipSuppressListenMark, positionTrusted else { return false }
         let liveClock = player.currentTime().seconds
         if let ref = currentBookReference {
@@ -593,8 +595,15 @@ final class PlayerModel: ObservableObject {
         // Observer ticks are 0.5s apart. Leaving must store the clock the
         // listener reached, including a short play that has not crossed 5s.
         current = playhead
-        lastSaved = current
-        _ = onProgress(currentID, current, duration, false)
+        let finishedNearEnd = allowNearEndFinish
+            && podcastProgress.shouldFinishNearEnd(playhead: playhead, duration: duration)
+        if finishedNearEnd {
+            podcastProgress.reset()
+            lastSaved = -1
+        } else {
+            lastSaved = current
+        }
+        _ = onProgress(currentID, current, duration, finishedNearEnd)
         return true
     }
 
@@ -683,7 +692,7 @@ final class PlayerModel: ObservableObject {
             let wasPlaying = isPlaying || player.rate > 0
             recordPauseIfPlaying()
             isPlaying = false
-            checkpoint(wasPlaying: wasPlaying)
+            checkpoint(wasPlaying: wasPlaying, allowNearEndFinish: true)
             updateNowPlaying()
         }
     }

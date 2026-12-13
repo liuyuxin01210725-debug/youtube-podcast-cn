@@ -1035,7 +1035,10 @@ class CaptionsEmptyPlayableClaimGateSeventySecond(unittest.TestCase):
         self.assertIsNotNone(gated, "试听稿不显示听后感工具栏，不应指向隐藏入口")
         # 空态块里不再有闸外的无条件副标题
         self.assertEqual(block.count(self.SUBTITLE), 1)
-        self.assertIn("if episode.pendingTranscript == nil {\n                    captionToolbar", self.PLAYER_VIEW.read_text())
+        self.assertRegex(
+            self.PLAYER_VIEW.read_text(),
+            r"if episode\.pendingTranscript == nil \{\s+captionToolbar",
+        )
 
     def test_gate_matches_error_area_condition(self) -> None:
         # 矛盾前提：错误区显示条件为 unavailableReason?.rawValue ?? currentPlayerError 非空；闸与之互补。
@@ -1977,7 +1980,8 @@ class StarDeepExtractBannerNinetySixth(unittest.TestCase):
         # 第九十九关起：banner 记住所属集（ExtractStarBanner）。
         self.assertIn("@Published var banner: ExtractStarBanner?", src)
         self.assertEqual(src.count("if hasShowablePoints(for: episode) {"), 2)
-        self.assertEqual(src.count("banner = ExtractStarBanner("), 2)
+        self.assertGreaterEqual(src.count("banner = ExtractStarBanner("), 2)
+        self.assertIn("ExtractStarBanner.starSaveFailed", src)
         self.assertIn('"无译稿，无法深抽。请先完成听译。"', src)
 
     def test_player_a11y_no_longer_promises_deep(self) -> None:
