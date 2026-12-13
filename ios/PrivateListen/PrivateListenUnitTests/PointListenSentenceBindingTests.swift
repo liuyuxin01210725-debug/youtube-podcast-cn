@@ -116,6 +116,27 @@ final class PointListenSentenceBindingTests: XCTestCase {
         XCTAssertEqual(r.activeCaptionAnchor(at: 5, duration: d), "paragraph-1")
     }
 
+    func testCaptionLookupRejectsFastPathWhenTranscriptOverlapsAtLoad() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        var transcript = try fixture.read("transcript_zh.json")
+        var segments = try XCTUnwrap(transcript["segments"] as? [[String: Any]])
+        // Segment 0 [0, 7.5] overlaps segment 1 [4, 6]; prepareCaptionLookup must reject
+        // the binary-search fast path at load time and fall back to the covering-span algorithm.
+        segments[0]["t_end"] = 7.5
+        transcript["segments"] = segments
+        try fixture.write(transcript, to: "transcript_zh.json")
+
+        let reading = await PlayerReading.load(fixture.episode)
+        XCTAssertTrue(reading.hasSeekableTranscript)
+        let d = try XCTUnwrap(reading.audio).duration
+        XCTAssertEqual(reading.activeCaptionAnchor(at: 3, duration: d), "paragraph-0")
+        XCTAssertEqual(reading.activeCaptionAnchor(at: 5, duration: d), "paragraph-1")
+        XCTAssertEqual(reading.activeCaptionAnchor(at: 6, duration: d), "paragraph-0")
+        XCTAssertEqual(reading.activeCaptionAnchor(at: 7, duration: d), "paragraph-0")
+        XCTAssertEqual(reading.activeCaptionAnchor(at: 8, duration: d), "paragraph-2")
+    }
+
     func testActiveCaptionAnchorFollowsTranscriptWithoutNodesAndHoldsThroughSilentGaps() async throws {
         let fixture = try makeFixture()
         defer { fixture.remove() }
