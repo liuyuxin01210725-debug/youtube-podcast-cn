@@ -13,6 +13,7 @@ struct LibraryView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var path = NavigationPath()
     @State private var continueToReveal: String?
+    @State private var sourceJump: String?
     private static let shelfTop = "library.shelf.top"
     @State private var showAbout = false
     @State private var showLocalLibraryInfo = false
@@ -350,6 +351,12 @@ struct LibraryView: View {
                     .onChange(of: filter) { _, _ in
                         scroll.scrollTo(Self.shelfTop, anchor: .top)
                     }
+                    .onChange(of: sourceJump) { _, destination in
+                        guard let destination else { return }
+                        sourceJump = nil
+                        searchFieldFocused = false
+                        scroll.scrollTo(destination, anchor: .top)
+                    }
                     .task(id: continueToReveal) {
                         guard let id = continueToReveal else { return }
                         continueToReveal = nil
@@ -453,14 +460,52 @@ struct LibraryView: View {
                 let baseOrder = LibraryShelf.baseSourceOrder(for: library.episodes)
                 let groups = LibraryShelf.sourceGroups(for: episodes, baseOrder: baseOrder)
                 let hasSourceHeaders = groups.contains { $0.header != nil }
-                Text(LibraryShelf.sectionTitle(chip: filter, query: searchText, count: episodes.count))
-                    .font(WarmPaperFont.sectionHeader())
-                    .foregroundStyle(WarmPaperColor.inkPrimary)
-                    .padding(.horizontal, WarmPaperLayout.pageMargin)
-                    .padding(.top, 26)
-                    .padding(.bottom, hasSourceHeaders ? 0 : 8)
-                    .accessibilityAddTraits(.isHeader)
-                    .modifier(WarmPaperListRow())
+                let jumpGroups = LibraryShelf.jumpableSourceGroups(for: groups)
+                let canJumpSources = !jumpGroups.isEmpty
+                let stackJumpControl = canJumpSources && typeSize.isAccessibilitySize
+                let headerLayout = stackJumpControl
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+                headerLayout {
+                    Text(LibraryShelf.sectionTitle(chip: filter, query: searchText, count: episodes.count))
+                        .font(WarmPaperFont.sectionHeader())
+                        .foregroundStyle(WarmPaperColor.inkPrimary)
+                        .multilineTextAlignment(.leading)
+                        .accessibilityAddTraits(.isHeader)
+                    if canJumpSources {
+                        if !stackJumpControl {
+                            Spacer(minLength: 0)
+                        }
+                        Menu {
+                            ForEach(jumpGroups) { group in
+                                if let header = group.header {
+                                    Button("\(header) · \(group.items.count)") {
+                                        sourceJump = "shelf.jump." + group.id
+                                    }
+                                    .accessibilityIdentifier("library.jump." + group.id)
+                                }
+                            }
+                        } label: {
+                            Text("跳至")
+                                .font(.subheadline)
+                                .foregroundStyle(WarmPaperColor.inkSecondary)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .frame(
+                                    minWidth: 44,
+                                    minHeight: 44,
+                                    alignment: stackJumpControl ? .leading : .bottomTrailing
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("跳至当前结果中的来源分区")
+                        .accessibilityIdentifier("library.jump")
+                    }
+                }
+                .padding(.horizontal, WarmPaperLayout.pageMargin)
+                .padding(.top, (canJumpSources && !stackJumpControl) ? 2 : 26)
+                .padding(.bottom, hasSourceHeaders ? 0 : 8)
+                .modifier(WarmPaperListRow())
 
                 LibraryEpisodeList(
                     groups: groups,
@@ -1024,6 +1069,7 @@ private struct LibraryEpisodeList: View {
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("library.sourceSection.\(group.id)")
                     .modifier(WarmPaperListRow())
+                    .id("shelf.jump." + group.id)
             }
 
             ForEach(Array(group.items.enumerated()), id: \.element.id) { itemIndex, episode in

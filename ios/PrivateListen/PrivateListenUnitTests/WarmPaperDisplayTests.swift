@@ -624,6 +624,32 @@ final class WarmPaperDisplayTests: XCTestCase {
         )
     }
 
+    func testJumpListUsesCurrentGroupsOnly() {
+        let many = (0..<83).map { makeShelfEpisode(id: "p\($0)", title: "How I AI · \($0)", show: "How I AI") }
+        let book = makeShelfEpisode(id: "b1", title: "书·饮食真相｜第25章")
+        let x = makeShelfEpisode(id: "x", title: "星图·演变怎么读")
+        let unknown = makeShelfEpisode(id: "u1", title: "未标来源随记")
+        let all = many + [book, x, unknown]
+        let order = LibraryShelf.baseSourceOrder(for: all)
+        let groups = LibraryShelf.sourceGroups(for: all, baseOrder: order)
+        let jumpTargets = LibraryShelf.jumpableSourceGroups(for: groups)
+        XCTAssertEqual(jumpTargets.compactMap(\.header), ["播客", "书", "人生星图"])
+        XCTAssertEqual(jumpTargets.map { $0.items.count }, [83, 1, 1])
+        XCTAssertEqual(Set(jumpTargets.map(\.id)).count, 3)
+        XCTAssertEqual(groups.last?.bucket, .unknown)
+        XCTAssertNil(groups.last?.header)
+
+        let one = LibraryShelf.sourceGroups(for: [x], baseOrder: order)
+        XCTAssertTrue(one.compactMap(\.header).isEmpty)
+        XCTAssertTrue(LibraryShelf.jumpableSourceGroups(for: one).isEmpty)
+
+        let onePlusUnknown = LibraryShelf.sourceGroups(for: [x, unknown], baseOrder: order)
+        XCTAssertTrue(LibraryShelf.jumpableSourceGroups(for: onePlusUnknown).isEmpty)
+
+        let empty = LibraryShelf.sourceGroups(for: [], baseOrder: order)
+        XCTAssertTrue(LibraryShelf.jumpableSourceGroups(for: empty).isEmpty)
+    }
+
     func testSourceGroupsMultiSourceStableOrder() {
         let episodes = [
             makeShelfEpisode(id: "p1", title: "词元之外 · #011 测试", show: "词元之外"),

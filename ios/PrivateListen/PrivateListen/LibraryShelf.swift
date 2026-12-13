@@ -534,6 +534,12 @@ enum LibraryShelf {
         return groups
     }
 
+    /// 只有当前结果至少包含 2 个有标题的来源分区时，才开放「跳至」菜单，永不为未知来源造标题。
+    static func jumpableSourceGroups<Item>(for groups: [SourceGroup<Item>]) -> [SourceGroup<Item>] {
+        let titled = groups.filter { $0.header != nil }
+        return titled.count >= 2 ? titled : []
+    }
+
     /// 分区标题已写出来源名，或当前明确筛到该具体节目（`.show`）时，隐藏行内重复节目名。
     static func shouldHideRowShow(
         cleanedShow: String?,
