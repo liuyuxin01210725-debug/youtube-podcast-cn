@@ -1,4 +1,8 @@
-"""Build a private-data-free test library and provision only fresh simulators."""
+"""Build a private-data-free test library and provision only fresh simulators.
+
+Run new-sim from the process that owns the test. Its exit releases the device,
+even without shell traps. Set P0_LITE_KEEP_SIMULATORS=1 for a cross-run handoff.
+"""
 import argparse
 import hashlib
 import json
@@ -14,6 +18,11 @@ import sys
 import tempfile
 import time
 import uuid
+
+if __package__:
+    from . import p0_lite_watch
+else:
+    import p0_lite_watch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"scripts"))
@@ -206,9 +215,45 @@ def seed(r,udid,data):
             notes={"p0-dual":dict(episode_id="p0-dual",headline="旧听记",body="旧听记",tags=["对照"],updated_at=STAMP)}))
 
 
+
+def cleanup_sims(root, session):
+    """Only reap devices registered by this runner, never its reference phone."""
+    z.check(str(uuid.UUID(session)).upper() == session, "模拟器会话编号")
+    run_id = z.root_id(root)
+    inventory = json.loads(z.tool("xcrun", "simctl", "list", "devices", "-j"))
+    failed = []
+    for group in inventory["devices"].values():
+        for sim in group:
+            name = sim["name"]
+            if not re.fullmatch(r"Shengjian P0 Lite [0-9a-f]{12}", name):
+                continue
+            udid = sim["udid"]
+            if str(uuid.UUID(udid)).upper() != udid:
+                continue
+            proof = root / "evidence" / (udid + ".json")
+            if not proof.exists():
+                continue
+            try:
+                record = z.load(proof)
+                if record.get("session") != session:
+                    continue
+                z.check(record == dict(name=name, run_id=run_id, session=session), "模拟器归属")
+                if p0_lite_watch.in_use(udid):
+                    print("Deferring cleanup to exit observer", udid, file=sys.stderr)
+                    continue
+                if sim["state"] != "Shutdown":
+                    z.tool("xcrun", "simctl", "shutdown", udid)
+                z.tool("xcrun", "simctl", "delete", udid)
+                print("Removed P0 Lite simulator", udid, file=sys.stderr)
+            except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                print("P0 Lite cleanup failed", udid, exc, file=sys.stderr)
+                failed.append(udid)
+    z.check(not failed, f"未清理的模拟器 {failed}")
+
+
 if __name__=="__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("command",choices=["init","verify-merge","new-sim","seed-sim"])
+    parser.add_argument("command",choices=["init","verify-merge","new-sim","seed-sim","cleanup-sims"])
     parser.add_argument("--root",type=Path,required=True)
     parser.add_argument("--reference")
     parser.add_argument("--udid")
@@ -220,11 +265,33 @@ if __name__=="__main__":
         run_id = z.root_id(a.root)
         if a.command=="verify-merge":
             verify(a.root)
+        elif a.command=="cleanup-sims":
+            cleanup_sims(a.root, os.environ["P0_LITE_SESSION"])
         elif a.command=="new-sim":
+            session = os.environ.get("P0_LITE_SESSION")
+            if session:
+                z.check(str(uuid.UUID(session)).upper() == session, "模拟器会话编号")
+            # A bare new-sim call is managed too. No shell import or EXIT trap
+            # is needed. Existing traps can still perform synchronous cleanup.
+            keep = os.environ.get("P0_LITE_KEEP_SIMULATORS") == "1"
+            if not keep:
+                owner_pid = p0_lite_watch.owner(os.getppid())
             runtime,ref = device(a.reference)
             name = "Shengjian P0 Lite "+uuid.uuid4().hex[:12]
             udid = z.tool("xcrun","simctl","create",name,ref["deviceTypeIdentifier"],runtime).decode().strip()
-            z.write(a.root/"evidence"/(udid+".json"),dict(name=name,run_id=run_id))
+            z.check(str(uuid.UUID(udid)).upper() == udid and udid != a.reference, "新模拟器编号")
+            record = dict(name=name, run_id=run_id)
+            if session:
+                record["session"] = session
+            try:
+                z.write(a.root/"evidence"/(udid+".json"), record)
+                if not keep:
+                    p0_lite_watch.start(owner_pid, udid, name,
+                                        a.root/"evidence"/(udid+".cleanup.log"))
+            except BaseException:
+                if device(udid)[1]["name"] == name:
+                    z.tool("xcrun", "simctl", "delete", udid)
+                raise
             print(udid)
         else:
             seed(a.root,a.udid,a.data)
