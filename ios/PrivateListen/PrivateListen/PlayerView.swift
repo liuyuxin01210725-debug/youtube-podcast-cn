@@ -15,6 +15,7 @@ struct PlayerView: View {
 
     @State private var selectedTab: EpisodeContentTab = .captions
     @State private var manualChromeExpanded = false
+    @State private var choosingSpeed = false
     @State private var isKeyboardVisible = false
     @State private var reading: PlayerReading?
     @State private var isEditingListenNote = false
@@ -127,7 +128,7 @@ struct PlayerView: View {
                     library.reload()
                     openEpisode(force: true)
                 },
-                page: $page, pageReady: $pageReady,
+                page: $page, pageReady: $pageReady, choosingSpeed: $choosingSpeed,
                 onScrubSeek: { seconds in
                     performPolicySeek(to: seconds, intent: .tapJump, ignoreScrollLock: true, source: .scrub)
                 }
@@ -158,7 +159,8 @@ struct PlayerView: View {
                     recordsOnOpen: !isPassiveOpen && episode.unavailableReason == nil,
                     picksDismissed: picksDismissed,
                     pickRefusalMessage: pickRefusalMessage,
-                    search: $search, readingVersion: readingVersion, pageReady: pageReady, sheetPresented: sentenceSheet != nil,
+                    search: $search, readingVersion: readingVersion, pageReady: pageReady,
+                    sheetPresented: sentenceSheet != nil, choosingSpeed: choosingSpeed,
                     draft: draft,
                     isListScrolling: $isListScrolling,
                     followState: $followState,
@@ -219,7 +221,8 @@ struct PlayerView: View {
         .onChange(of: selectedTab) { _, newTab in
             manualChromeExpanded = false
             if newTab != .captions {
-                isEditingListenNote = false
+                // 字幕页在 ZStack 中保活。让实际编辑器结束输入并触发失焦保存。
+                dismissKeyboard()
             }
         }
         .onChange(of: isChromeExpanded) { _, expanded in
@@ -789,6 +792,7 @@ private struct EpisodeCaptionsPane: View {
     let readingVersion: Int
     let pageReady: Bool
     let sheetPresented: Bool
+    let choosingSpeed: Bool
     let draft: ListenNoteDraft
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var searchQuery: String { search.query }
@@ -855,7 +859,7 @@ private struct EpisodeCaptionsPane: View {
 
     private var allowAutoFollow: Bool {
         isVisible && !search.showResults && followState.isFollowing && followState.pendingLanding == nil
-            && !isListScrolling && !isEditingListenNote && pendingSentenceQuote == nil && !sheetPresented
+            && !isListScrolling && !isEditingListenNote && pendingSentenceQuote == nil && !sheetPresented && !choosingSpeed
             && player.isCurrent(episode) && player.errorText == nil && canSeekEpisodeRuntime
     }
 
@@ -1037,6 +1041,13 @@ private struct EpisodeCaptionsPane: View {
             }
             ScrollViewReader { scroll in
                 ScrollView {
+                // 键盘收起后，惰性列表可能已画出空态却没有恢复其读屏节点。空态独立常驻。
+                if let reading, reading.lines.isEmpty, reading.standaloneNodes.isEmpty,
+                   !search.showResults, episode.pendingTranscript == nil || episode.unavailableReason != nil {
+                    emptyReading
+                        .padding(.horizontal, WarmPaperLayout.pageMargin)
+                        .padding(.top, 14)
+                }
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if let reference = episode.pendingTranscript, episode.unavailableReason == nil {
                         PendingTranscriptSection(
@@ -1102,6 +1113,10 @@ private struct EpisodeCaptionsPane: View {
             .task(id: searchKey) { await refreshSearch(searchKey) }
             .onChange(of: followState.scrollToken) { _, _ in
                 autoScrollIfNeeded(scroll: scroll, targetID: activeCaptionID)
+            }
+            .onChange(of: choosingSpeed) { _, presented in
+                // 关闭倍速选择器时只补齐仍在跟随、且确实已换句的字幕。
+                if !presented { autoScrollIfNeeded(scroll: scroll, targetID: activeCaptionID) }
             }
             .onChange(of: allowAutoFollow) { _, allowed in
                 if allowed && followState.needsAlignment { autoScrollIfNeeded(scroll: scroll, targetID: activeCaptionID) }
@@ -1694,24 +1709,27 @@ private struct EpisodeCaptionsPane: View {
                         .accessibilityHint("长按打开句级底栏")
                 }
             }
-        } else if !hasNodes {
-            VStack(spacing: 8) {
-                Text(episode.isTextReading ? "这篇暂未提供同步正文" : "这期暂未提供字幕")
-                    .font(.system(size: 15.5, weight: .medium))
-                    .foregroundStyle(WarmPaperColor.inkPrimary)
-                    .multilineTextAlignment(.center)
-                if episode.pendingTranscript == nil {
-                    Text("可以点「听后感」记下想法")
-                        .font(WarmPaperFont.meta())
-                        .foregroundStyle(WarmPaperColor.inkSecondary)
-                        .multilineTextAlignment(.center)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 44)
-            .padding(.bottom, 20)
-            .accessibilityIdentifier("player.reading.empty")
         }
+    }
+
+    private var emptyReading: some View {
+        VStack(spacing: 8) {
+            Text(episode.isTextReading ? "这篇暂未提供同步正文" : "这期暂未提供字幕")
+                .font(.system(size: 15.5, weight: .medium))
+                .foregroundStyle(WarmPaperColor.inkPrimary)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("player.reading.empty")
+            if episode.pendingTranscript == nil {
+                Text("可以点「听后感」记下想法")
+                    .font(WarmPaperFont.meta())
+                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 44)
+        .padding(.bottom, 20)
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder

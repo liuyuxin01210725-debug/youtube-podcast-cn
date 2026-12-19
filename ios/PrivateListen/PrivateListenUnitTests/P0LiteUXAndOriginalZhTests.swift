@@ -190,11 +190,20 @@ final class P0LiteUXAndOriginalZhTests: XCTestCase {
             for _ in 0..<200 where !player.pointListenProbeClock.playing {
                 try await Task.sleep(for: .milliseconds(50))
             }
-            XCTAssertTrue(player.pointListenProbeClock.playing)
+            let start = player.pointListenProbeClock
+            XCTAssertTrue(start.playing)
+            XCTAssertEqual(player.speed, speed)
+            let startedAt = ProcessInfo.processInfo.systemUptime
             try await Task.sleep(for: .seconds(4))
-            let exitTime = player.pointListenProbeClock.seconds
-            XCTAssertTrue(speed == .one ? (0..<5).contains(exitTime) : (5...9).contains(exitTime))
-            XCTAssertGreaterThan(exitTime, 0)
+            let end = player.pointListenProbeClock
+            let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+            let exitTime = end.seconds
+            let delta = exitTime - start.seconds
+            // 扣除启动偏移，按实际经过的单调时间校验 AVPlayer。相邻两档相差 0.25×。
+            XCTAssertTrue(end.playing)
+            XCTAssertGreaterThan(delta, 0)
+            XCTAssertEqual(delta / elapsed, speed == .one ? 1.0 : 1.75, accuracy: 0.12,
+                           "\(speed.label) AVClock \(start.seconds) → \(exitTime)，实耗 \(elapsed)s")
             XCTAssertTrue(player.checkpoint())
             let saved = try XCTUnwrap(writes.last)
             XCTAssertEqual(saved, exitTime, accuracy: 0.75)

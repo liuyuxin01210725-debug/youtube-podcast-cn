@@ -24,6 +24,7 @@ struct EpisodePlayerChromeView: View {
     let onRetry: () -> Void
     @Binding var page: Int
     @Binding var pageReady: Bool
+    @Binding var choosingSpeed: Bool
     let onScrubSeek: (Double) -> Void
     @State private var dragTarget: PlayerModel.MediaSnapshot?
 
@@ -287,38 +288,19 @@ struct EpisodePlayerChromeView: View {
                 // 槽位 5：单一倍速文字入口
                 let target = player.snapshot(episode, page: page)
                 let selected = player.isCurrent(episode) ? player.speed : player.expectedSpeed(episode)
-                Menu {
-                    ForEach(ListenSpeed.allCases) { choice in
-                        Button {
-                            guard valid(target) else { return }
-                            player.setSpeed(choice, target: target, page: page)
-                        } label: {
-                            if choice == selected { Label(choice.label, systemImage: "checkmark") }
-                            else { Text(choice.label) }
-                        }
+                SpeedPicker(
+                    choosingSpeed: $choosingSpeed, selected: selected, transportDisabled: transportDisabled,
+                    blockedReason: episode.unavailableReasonLabel ?? currentPlayerError ?? "本集正在准备",
+                    select: { choice in
+                        guard valid(target) else { return }
+                        player.setSpeed(choice, target: target, page: page)
+                    },
+                    cycle: {
+                        guard valid(target) else { return }
+                        player.setSpeed(player.speed.next, target: target, page: page)
                     }
-                } label: {
-                    Text(selected.label)
-                        .font(.subheadline.weight(.medium).monospacedDigit())
-                        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                        .foregroundStyle(WarmPaperColor.accentPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .trailing)
-                        .contentShape(Rectangle())
-                } primaryAction: {
-                    guard valid(target) else { return }
-                    player.setSpeed(player.speed.next, target: target, page: page)
-                }
+                )
                 .id(target)
-                .buttonStyle(.plain)
-                .disabled(transportDisabled)
-                .opacity(transportDisabled ? 0.35 : 1)
-                .accessibilityLabel(transportDisabled
-                    ? (episode.unavailableReasonLabel ?? currentPlayerError ?? "本集正在准备")
-                    : "倍速 \(selected.label)")
-                .accessibilityHint(transportDisabled ? "" : "轻点切换、长按直选")
-                .accessibilityIdentifier("player.speed")
             }
 
             if let errorText = episode.unavailableReasonLabel ?? currentPlayerError {
@@ -347,6 +329,77 @@ struct EpisodePlayerChromeView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("player.chrome.expanded")
+    }
+
+    // 用互斥手势避免长按松手时再循环一次。选择器的本地状态随媒体和页面代次一起销毁。
+    private struct SpeedPicker: View {
+        @Binding var choosingSpeed: Bool
+        let selected: ListenSpeed
+        let transportDisabled: Bool
+        let blockedReason: String
+        let select: (ListenSpeed) -> Void
+        let cycle: () -> Void
+        @State private var presented = false
+
+        var body: some View {
+            Text(selected.label)
+                .font(.subheadline.weight(.medium).monospacedDigit())
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .foregroundStyle(WarmPaperColor.accentPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .trailing)
+                .contentShape(Rectangle())
+                .gesture(
+                    LongPressGesture(minimumDuration: 0.5).exclusively(before: TapGesture())
+                        .onEnded { gesture in
+                            switch gesture {
+                            case .first: presented = true
+                            case .second: cycle()
+                            }
+                        }
+                )
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { cycle() }
+                .accessibilityAction(named: "选择倍速") { presented = true }
+                .disabled(transportDisabled)
+                .opacity(transportDisabled ? 0.35 : 1)
+                .accessibilityLabel(transportDisabled ? blockedReason : "倍速 \(selected.label)")
+                .accessibilityHint(transportDisabled ? "" : "轻点切换、长按直选")
+                .accessibilityIdentifier("player.speed")
+                .popover(isPresented: $presented) {
+                    VStack(spacing: 0) {
+                        ForEach(ListenSpeed.allCases) { choice in
+                            Button {
+                                presented = false
+                                select(choice)
+                            } label: {
+                                HStack {
+                                    Text(choice.label).monospacedDigit()
+                                    Spacer()
+                                    if choice == selected {
+                                        Image(systemName: "checkmark").accessibilityHidden(true)
+                                    }
+                                }
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(choice.label)
+                            .accessibilityAddTraits(choice == selected ? .isSelected : [])
+                        }
+                    }
+                    .frame(width: 132)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
+                    .presentationCompactAdaptation(.popover)
+                    .onAppear { choosingSpeed = true }
+                    .onDisappear { choosingSpeed = false }
+                }
+                .onChange(of: transportDisabled) { _, disabled in
+                    if disabled { presented = false }
+                }
+        }
     }
 
     @ViewBuilder

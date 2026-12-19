@@ -98,13 +98,31 @@ final class P0LiteOriginalZhUITests: XCTestCase {
             XCTAssertTrue(control.isHittable)
             XCTAssertEqual(control.frame.midY, speed.frame.midY, accuracy: 8)
         }
+        let frames = controls.map(\.frame)
+        let initialSpeed = speed.label
+        let started = ProcessInfo.processInfo.systemUptime
         speed.press(forDuration: 0.8)
-        for label in ["0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×"] {
-            XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 2))
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 10, "长按倍速未及时结束动画")
+        // 用读屏标签核对全部档位，长按不能同时触发轻点切换。
+        func option(_ label: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label == %@", label)).element
+        }
+        let labels = ["0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×"]
+        XCTAssertTrue(labels.contains { initialSpeed == "倍速 " + $0 })
+        for label in labels {
+            let button = option(label)
+            XCTAssertTrue(button.waitForExistence(timeout: 2))
+            XCTAssertTrue(button.isHittable)
+            XCTAssertEqual(button.isSelected, initialSpeed == "倍速 " + label)
         }
         captureAcceptanceScreenshot("original-speed")
-        app.buttons["1.75×"].tap()
+        option("1.75×").tap()
+        XCTAssertTrue(option("1.75×").waitForNonExistence(timeout: 3))
         XCTAssertTrue(speed.label.contains("1.75×"))
+        for (control, frame) in zip(controls, frames) {
+            XCTAssertEqual(control.frame.midX, frame.midX, accuracy: 1)
+            XCTAssertEqual(control.frame.midY, frame.midY, accuracy: 1)
+        }
         let transport = app.buttons["player.transport"]
         if transport.label != "暂停" { transport.tap() }
         let clock = app.staticTexts["player.elapsed"]

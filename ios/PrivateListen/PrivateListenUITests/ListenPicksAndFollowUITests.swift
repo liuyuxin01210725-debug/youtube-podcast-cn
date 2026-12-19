@@ -159,7 +159,7 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         )
 
         // 回到 0:00 后，精选可能仍在刚才定位的正文上方。
-        revealPicks(pickC, in: app)
+        scrollTowardStart(to: pickC, in: app)
         // 2) 本集播放中点精选：跳转后续播且推进进度
         transport.tap()
         let started = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -353,14 +353,21 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         app.buttons["player.captions.search.cancel"].tap()
         // 撤掉「先听这几段」卡片，并在重启后仍保持撤掉
         let dismiss = app.buttons["player.picks.dismiss"]
-        revealPicks(dismiss, in: app)
+        scrollTowardStart(to: dismiss, in: app)
         dismiss.tap()
         XCTAssertFalse(app.buttons["player.picks.item.A"].exists)
 
         app.terminate()
         app.launchArguments = ["-OpenSyntheticListenPicksFixture"]
         app.launch()
-        XCTAssertTrue(app.buttons["player.reading.paragraph.0"].waitForExistence(timeout: 15))
+        // 保留续听进度时，LazyVStack 只加载落点附近的行。回到卡片所在的顶部再验撤销。
+        let paragraphs = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "player.reading.paragraph."))
+        XCTAssertTrue(paragraphs.firstMatch.waitForExistence(timeout: 15))
+        let first = app.buttons["player.reading.paragraph.0"]
+        scrollTowardStart(to: first, in: app)
+        app.scrollViews.firstMatch.swipeDown()
+        XCTAssertTrue(first.isHittable)
+        XCTAssertFalse(app.descendants(matching: .any)["player.picks.card"].exists)
         XCTAssertFalse(app.buttons["player.picks.dismiss"].exists)
         XCTAssertFalse(app.buttons["player.picks.item.A"].exists)
     }
@@ -396,7 +403,7 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         XCTAssertTrue(app.buttons["player.picks.item.A"].waitForExistence(timeout: 5))
     }
 
-    private func revealPicks(_ element: XCUIElement, in app: XCUIApplication) {
+    private func scrollTowardStart(to element: XCUIElement, in app: XCUIApplication) {
         for _ in 0..<8 {
             if element.exists && element.isHittable { return }
             app.scrollViews.firstMatch.swipeDown()

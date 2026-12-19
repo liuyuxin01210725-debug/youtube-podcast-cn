@@ -1014,7 +1014,8 @@ class CaptionsEmptyPlayableClaimGateSeventySecond(unittest.TestCase):
     def _empty_block(self) -> str:
         src = self.PLAYER_VIEW.read_text(encoding="utf-8")
         start = src.index('Text(episode.isTextReading ? "这篇暂未提供同步正文" : "这期暂未提供字幕")')
-        end = src.index('.accessibilityIdentifier("player.reading.empty")', start)
+        end = src.index(".accessibilityElement(children: .contain)", start)
+        self.assertIn('.accessibilityIdentifier("player.reading.empty")', src[start:end])
         return src[start:end]
 
     def test_empty_text_does_not_claim_playability(self) -> None:
@@ -2535,7 +2536,7 @@ class ListenAlongNoteA11yNoJumpWhenBlockedHundredEleventh(unittest.TestCase):
     播放器当前集不是本集、又没有错误句时（例如本集未校验，player.open 还在等 verifyEpisodeNow），
     按钮置灰禁用，读屏却念「跳到 …」，像还能跳。
     新：这种情况改读屏幕上已显示的「时间，笔记正文」（与「先听这几段」同一拼法），不新编原因句。
-    可跳时仍「跳到 时间」；有原因句时仍读原因句。禁用条件、置灰方向不变。
+    可跳时读「跳到 时间，笔记正文」，有原因句时仍读原因句。禁用条件、置灰方向不变。
     关联点段禁用且无原因句时读的是屏幕上的点段原文，不含「跳到」，不改。
     「回到刚才」禁用且无原因句时读的是屏幕上的按钮名「回到刚才 …」，不改。"""
 
@@ -2550,9 +2551,9 @@ class ListenAlongNoteA11yNoJumpWhenBlockedHundredEleventh(unittest.TestCase):
         body = self._note_label()
         self.assertIn(': (jumpBlockedReason ?? "\\(listenClock(note.positionSec))，\\(note.text)")', body)
 
-    def test_enabled_and_reason_branches_unchanged(self) -> None:
+    def test_enabled_reads_jump_time_and_note_and_blocked_keeps_reason(self) -> None:
         body = self._note_label()
-        self.assertIn('canJumpPlayback\n                        ? "跳到 \\(listenClock(note.positionSec))"', body)
+        self.assertIn('canJumpPlayback\n                        ? "跳到 \\(listenClock(note.positionSec))，\\(note.text)"', body)
         self.assertIn("(jumpBlockedReason ??", body)
 
     def test_old_jump_fallback_is_caught(self) -> None:
@@ -2768,13 +2769,26 @@ class ChromeDisplayNotStaleWhenPlayerNotCurrentHundredFifteenth(unittest.TestCas
         self.assertIn("player.isCurrent(episode) && player.duration > 1", upper_body)
         self.assertIn("max(episode.durationSec ?? 0, 1)", upper_body)
 
+    def test_speed_tap_and_long_press_are_exclusive_and_all_choices_accessible(self) -> None:
+        src = self._src()
+        start = src.index("private struct SpeedPicker:")
+        picker = src[start:src.index("private var markFinishedSlot:", start)]
+        self.assertNotIn("Menu {", picker)
+        self.assertIn("LongPressGesture(minimumDuration: 0.5).exclusively(before: TapGesture())", picker)
+        self.assertIn("case .first: presented = true", picker)
+        self.assertIn("case .second: cycle()", picker)
+        self.assertIn(".popover(isPresented: $presented)", picker)
+        self.assertIn("ForEach(ListenSpeed.allCases)", picker)
+        self.assertIn("select(choice)", picker)
+        self.assertIn(".accessibilityAddTraits(choice == selected ? .isSelected : [])", picker)
+
     def test_scrubber_opacity_and_speed_menu_guarded(self) -> None:
         src = self._src()
         self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
         self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
         speed_start = src.index("// 槽位 5：单一倍速文字入口")
         speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
-        self.assertIn("Menu {", speed_block)
+        self.assertIn("SpeedPicker(", speed_block)
         self.assertIn(".disabled(transportDisabled)", speed_block)
         self.assertIn(".opacity(transportDisabled ? 0.35 : 1)", speed_block)
         self.assertEqual(speed_block.count("guard valid(target)"), 2)
@@ -2845,7 +2859,7 @@ class ChromeTransportA11yMatchesIconHundredSixteenth(unittest.TestCase):
         self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
         speed_start = src.index("// 槽位 5：单一倍速文字入口")
         speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
-        self.assertIn("Menu {", speed_block)
+        self.assertIn("SpeedPicker(", speed_block)
         self.assertIn(".disabled(transportDisabled)", speed_block)
         self.assertIn(".opacity(transportDisabled ? 0.35 : 1)", speed_block)
         self.assertEqual(speed_block.count("guard valid(target)"), 2)
@@ -2913,7 +2927,7 @@ class ChromeTransportButtonsOpacityWhenDisabledHundredSeventeenth(unittest.TestC
         self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
         speed_start = src.index("// 槽位 5：单一倍速文字入口")
         speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
-        self.assertIn("Menu {", speed_block)
+        self.assertIn("SpeedPicker(", speed_block)
         self.assertIn(".disabled(transportDisabled)", speed_block)
         self.assertIn(".opacity(transportDisabled ? 0.35 : 1)", speed_block)
         self.assertEqual(speed_block.count("guard valid(target)"), 2)
@@ -2978,7 +2992,7 @@ class ChromeErrorNotStaleWhenPlayerNotCurrentHundredEighteenth(unittest.TestCase
         self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
         speed_start = src.index("// 槽位 5：单一倍速文字入口")
         speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
-        self.assertIn("Menu {", speed_block)
+        self.assertIn("SpeedPicker(", speed_block)
         self.assertIn(".disabled(transportDisabled)", speed_block)
         self.assertIn(".opacity(transportDisabled ? 0.35 : 1)", speed_block)
         self.assertEqual(speed_block.count("guard valid(target)"), 2)

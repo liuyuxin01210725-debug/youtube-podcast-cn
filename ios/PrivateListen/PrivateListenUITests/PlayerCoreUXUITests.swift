@@ -74,7 +74,9 @@ final class PlayerCoreUXUITests: XCTestCase {
 
         switchTab(in: app, toGuide: true)
         XCTAssertTrue(app.buttons["player.chrome.expand"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
         switchTab(in: app, toGuide: false)
+        XCTAssertTrue(draggedClock.waitForExistence(timeout: 5))
         XCTAssertTrue(scrollToElement(editor, in: app))
         XCTAssertEqual(editor.value as? String, "Core UX")
 
@@ -86,6 +88,9 @@ final class PlayerCoreUXUITests: XCTestCase {
 
     func testListenAlongCaptureAndEmptyReadingPeek() throws {
         let app = try openFixture("CORE_UX_EMPTY_ID")
+        let empty = app.staticTexts["player.reading.empty"]
+        XCTAssertTrue(empty.waitForExistence(timeout: 15))
+        XCTAssertEqual(empty.label, "这期暂未提供字幕")
         let capture = app.buttons["player.listenAlong.capture"]
         XCTAssertTrue(scrollToElement(capture, in: app))
         capture.tap()
@@ -96,6 +101,7 @@ final class PlayerCoreUXUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["先点输入框，再用系统键盘的麦克风听写；语音处理遵循你的系统与键盘设置。"].exists)
         editor.tap()
         editor.typeText("Step2 note")
+        XCTAssertEqual(editor.value as? String, "Step2 note")
 
         let save = app.buttons["player.listenAlong.save"]
         XCTAssertTrue(save.waitForExistence(timeout: 4))
@@ -103,14 +109,24 @@ final class PlayerCoreUXUITests: XCTestCase {
 
         let noteButton = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "player.listenAlong.note.")).firstMatch
         XCTAssertTrue(noteButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(noteButton.label.hasPrefix("跳到 "))
         XCTAssertTrue(noteButton.label.contains("Step2 note"))
         captureAcceptanceScreenshot("core-ux-listen-along")
 
-        let empty = app.staticTexts["player.reading.empty"]
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         let firstParagraph = app.descendants(matching: .any)["player.reading.paragraph.0"]
+        // 窄屏或大字时，保存后阅读区可能还在上方。只在确实不可点时向顶部滚动。
+        let captions = app.scrollViews.containing(.button, identifier: "player.listenAlong.capture").firstMatch
+        for _ in 0..<4 {
+            if (empty.exists && empty.isHittable) || (firstParagraph.exists && firstParagraph.isHittable) { break }
+            captions.swipeDown()
+        }
         if empty.waitForExistence(timeout: 15) {
+            XCTAssertTrue(empty.isHittable)
             empty.press(forDuration: 0.8)
             XCTAssertTrue(empty.exists)
+            XCTAssertEqual(empty.label, "这期暂未提供字幕")
+            XCTAssertFalse(app.buttons["player.sentence.action.original"].exists)
         } else if firstParagraph.waitForExistence(timeout: 5) {
             firstParagraph.press(forDuration: 0.8)
             openOriginalInSentenceSheet(in: app)
