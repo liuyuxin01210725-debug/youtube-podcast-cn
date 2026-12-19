@@ -140,8 +140,17 @@ final class P0LiteOriginalZhUITests: XCTestCase {
         XCTAssertTrue(speed.label.contains("1.75×"))
         speed.tap()
         XCTAssertTrue(speed.label.contains("2×"))
+        let moreStarted = ProcessInfo.processInfo.systemUptime
         app.buttons["本集更多"].tap()
-        app.buttons["本集信息"].tap()
+        let info = app.buttons["本集信息"]
+        XCTAssertTrue(info.waitForExistence(timeout: 3))
+        XCTAssertTrue(info.isHittable)
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - moreStarted, 10, "本集更多未及时展开")
+        let infoStarted = ProcessInfo.processInfo.systemUptime
+        info.tap()
+        XCTAssertTrue(app.alerts["本集信息"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["从头播放"].waitForNonExistence(timeout: 3))
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - infoStarted, 10, "本集更多未及时关闭并弹出信息")
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "中文原声 · 机器转写 · 尚未人工核对")).firstMatch.waitForExistence(timeout: 5))
     }
 

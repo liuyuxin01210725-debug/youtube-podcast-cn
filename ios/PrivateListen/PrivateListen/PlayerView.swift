@@ -45,6 +45,7 @@ struct PlayerView: View {
     @State private var showMarkFinishedConfirm = false
     @State private var isMarkingFinished = false
     @State private var markFinishedError: String?
+    @State private var showEpisodeActions = false
     @State private var showEpisodeInfo = false
 
     init(episode: Episode, player: PlayerModel, opensPaused: Bool = false,
@@ -306,25 +307,7 @@ struct PlayerView: View {
                     .accessibilityLabel(extracts.isStarred(episode.id) ? "取消星标" : "星标")
                 }
 
-                Menu {
-                    Button(episode.isTextReading ? "本篇信息" : "本集信息") {
-                        showEpisodeInfo = true
-                    }
-                    // 第七十九关：performPolicySeek 在不可用 / 音频未落地 / 播放器错误时直接 return → 置灰禁用；播放逻辑不变。
-                    Button("从头播放") {
-                        performPolicySeek(to: 0, intent: .explicitPlayFromHere, ignoreScrollLock: true)
-                    }
-                    .disabled(
-                        episode.unavailableReason != nil
-                            || !episode.isPlayableNow
-                            || player.errorText != nil
-                            || !player.isCurrent(episode)
-                    )
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .foregroundStyle(WarmPaperColor.inkPrimary)
-                }
-                .accessibilityLabel(episode.isTextReading ? "本篇更多" : "本集更多")
+                episodeMoreButton
             }
         }
         .alert(episode.isTextReading ? "本篇信息" : "本集信息", isPresented: $showEpisodeInfo) {
@@ -418,6 +401,80 @@ struct PlayerView: View {
             Button(EpisodeMarkFinishedPolicy.cancelTitle, role: .cancel) {}
         } message: {
             Text(EpisodeMarkFinishedPolicy.confirmationMessage(episodeTitle: episode.listenerTitle))
+        }
+    }
+
+    private var episodeMoreButton: some View {
+        Button {
+            showEpisodeActions = true
+        } label: {
+            Image(systemName: "ellipsis")
+                .foregroundStyle(WarmPaperColor.inkPrimary)
+        }
+        .accessibilityLabel(episode.isTextReading ? "本篇更多" : "本集更多")
+        .popover(isPresented: $showEpisodeActions, arrowEdge: .top) {
+            EpisodeActions(
+                episode: episode, player: player,
+                onInfo: { showEpisodeInfo = true },
+                onReplay: {
+                    performPolicySeek(to: 0, intent: .explicitPlayFromHere, ignoreScrollLock: true)
+                }
+            )
+            .presentationCompactAdaptation(.popover)
+            .presentationBackground(WarmPaperColor.bgSurface)
+        }
+    }
+
+    private struct EpisodeActions: View {
+        let episode: Episode
+        @ObservedObject var player: PlayerModel
+        let onInfo: () -> Void
+        let onReplay: () -> Void
+        @Environment(\.dismiss) private var dismiss
+        @State private var infoRequested = false
+
+        var body: some View {
+            VStack(spacing: 0) {
+                Button(episode.isTextReading ? "本篇信息" : "本集信息") {
+                    infoRequested = true
+                    dismiss()
+                }
+                Divider().padding(.horizontal, 16)
+                Button("从头播放") {
+                    dismiss()
+                    onReplay()
+                }
+                .disabled(
+                    episode.unavailableReason != nil
+                        || !episode.isPlayableNow
+                        || player.errorText != nil
+                        || !player.isCurrent(episode)
+                )
+            }
+            .buttonStyle(ActionRowStyle())
+            .frame(width: 252)
+            .padding(.vertical, 8)
+            .onDisappear {
+                // 等浮层退出再由播放页弹出信息，避免两个呈现请求冲突。
+                if infoRequested { onInfo() }
+            }
+        }
+
+        private struct ActionRowStyle: ButtonStyle {
+            @Environment(\.isEnabled) private var isEnabled
+
+            func makeBody(configuration: Configuration) -> some View {
+                configuration.label
+                    .font(.body)
+                    .foregroundStyle(isEnabled ? WarmPaperColor.inkPrimary : WarmPaperColor.inkTertiary)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .background(configuration.isPressed ? WarmPaperColor.bgSubtle : Color.clear)
+            }
         }
     }
 

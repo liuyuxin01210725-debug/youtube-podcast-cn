@@ -390,6 +390,20 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         }
         XCTAssertFalse(transport.frame.intersects(app.buttons["player.skip.back"].frame))
         XCTAssertFalse(transport.frame.intersects(app.buttons["player.skip.forward"].frame))
+        app.buttons["本集更多"].tap()
+        let info = app.buttons["本集信息"]
+        let replay = app.buttons["从头播放"]
+        for item in [info, replay] {
+            XCTAssertTrue(item.waitForExistence(timeout: 3))
+            XCTAssertTrue(item.isHittable)
+            XCTAssertGreaterThanOrEqual(item.frame.height, 44)
+            XCTAssertTrue(app.frame.contains(item.frame))
+        }
+        XCTAssertFalse(info.frame.intersects(replay.frame))
+        info.tap()
+        let alert = app.alerts["本集信息"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["知道了"].tap()
         open.tap()
         let field = app.textFields["player.captions.search"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))

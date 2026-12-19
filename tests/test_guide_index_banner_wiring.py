@@ -1307,14 +1307,24 @@ class PlayerMenuReplayFromStartDisabledSeventyNinth(unittest.TestCase):
     `guard episode.unavailableReason == nil, episode.isPlayableNow, player.isCurrent(episode) else { return }`，
     且 seek 在 errorText 非空时也无可用音轨 → 点了无反应（post72 扫过；t136u 按合理默认置灰/禁用）。
     新：Button("从头播放") 加 .disabled(不可用 || !isPlayableNow || errorText != nil || !isCurrent)。
-    播放逻辑、本集信息项、菜单结构不变。"""
+    播放逻辑、本集信息项不变；顶栏更多使用原生 popover。"""
 
     PLAYER_VIEW = APP / "PlayerView.swift"
 
     def _menu(self) -> str:
         src = self.PLAYER_VIEW.read_text(encoding="utf-8")
-        start = src.index("                Menu {")
-        return src[start:src.index('                .accessibilityLabel(episode.isTextReading ? "本篇更多" : "本集更多")', start)]
+        start = src.index("    private var episodeMoreButton: some View {")
+        actions = src.index("    private struct EpisodeActions: View {", start)
+        return src[start:src.index("\n    }\n", actions)]
+
+    def test_more_uses_compact_popover_and_dismisses_both_actions(self) -> None:
+        menu = self._menu()
+        self.assertNotIn("Menu {", menu)
+        self.assertIn(".popover(isPresented: $showEpisodeActions, arrowEdge: .top)", menu)
+        self.assertIn(".presentationCompactAdaptation(.popover)", menu)
+        self.assertRegex(menu, r"infoRequested = true\s+dismiss\(\)")
+        self.assertRegex(menu, r'Button\("从头播放"\) \{\s*dismiss\(\)\s+onReplay\(\)')
+        self.assertIn("onReplay: {", menu)
 
     def test_replay_from_start_disabled_when_unplayable(self) -> None:
         menu = self._menu()
@@ -1353,6 +1363,7 @@ class PlayerMenuReplayFromStartDisabledSeventyNinth(unittest.TestCase):
     def test_menu_label_unchanged(self) -> None:
         menu = self._menu()
         self.assertIn('Image(systemName: "ellipsis")', menu)
+        self.assertIn('.accessibilityLabel(episode.isTextReading ? "本篇更多" : "本集更多")', menu)
 
 
 class MiniPlayerTransportDisabledEightieth(unittest.TestCase):
