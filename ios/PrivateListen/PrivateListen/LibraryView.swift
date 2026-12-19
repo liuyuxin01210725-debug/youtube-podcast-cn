@@ -138,8 +138,13 @@ struct LibraryView: View {
                 )
             }
             .onReceive(library.$episodes) { episodes in
+                extracts.syncOriginalVerification(episodes)
                 guard let current = player.currentEpisode, current.unavailableReason == nil,
                       let unavailable = episodes.first(where: { $0.id == current.id && $0.unavailableReason != nil }) else { return }
+                if unavailable.declaresChineseOriginal && player.isCurrent(unavailable) {
+                    pendingPlayTask?.cancel()
+                    pendingPlayTask = nil
+                }
                 player.open(unavailable, resumeAt: library.resumeSeconds(for: unavailable), force: true, autoplay: false)
             }
             .task(id: scenePhase) {
@@ -879,6 +884,7 @@ struct LibraryView: View {
     }
 
     private func toggleStarFromLibrary(_ episode: Episode) {
+        guard !episode.declaresChineseOriginal || (episode.isChineseOriginal && library.isEpisodeVerified(episode)) else { return }
         let wasStarred = extracts.isStarred(episode.id)
         extracts.toggleStar(episode: episode, lensIds: episode.effectiveLensIds)
         if wasStarred {
@@ -1130,7 +1136,7 @@ private struct LibraryEpisodeList: View {
                 .listRowBackground(WarmPaperColor.bgPaper)
                 .listRowSeparator(.hidden)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    if episode.pendingTranscript == nil {
+                    if episode.pendingTranscript == nil && episode.allowsExtraction {
                         Button {
                             onToggleStar(episode)
                         } label: {
@@ -1219,6 +1225,7 @@ private struct LibraryEpisodeRow: View, Equatable {
         lhs.episode.artworkKind == rhs.episode.artworkKind &&
         lhs.episode.downloading == rhs.episode.downloading &&
         lhs.episode.unavailableReason == rhs.episode.unavailableReason &&
+        lhs.episode.allowsExtraction == rhs.episode.allowsExtraction &&
         lhs.show == rhs.show &&
         lhs.title == rhs.title &&
         lhs.meta == rhs.meta &&
@@ -1297,7 +1304,7 @@ private struct LibraryEpisodeRow: View, Equatable {
             }
         }
         .contextMenu {
-            if episode.pendingTranscript == nil {
+            if episode.pendingTranscript == nil && episode.allowsExtraction {
                 Button {
                     onToggleStar()
                 } label: {

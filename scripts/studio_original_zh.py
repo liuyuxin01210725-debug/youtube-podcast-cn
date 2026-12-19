@@ -69,9 +69,11 @@ def canonical(path):
     return p
 
 
-def regular(path):
+def regular(path, *, single_link=False):
     p = canonical(path)
     check(p.is_file(), f"缺少普通文件 {p}")
+    if single_link:
+        check(p.stat().st_nlink == 1, f"动态输出含硬链接 {p}")
     return p
 
 
@@ -820,11 +822,14 @@ def permit(b,library):
           and receipt["asr_fingerprint"]==load(b/RENDER)["asr_fingerprint"]
           and receipt["clear_sha256"]==sha(b/"package-preflight.json"),"发布许可失效")
     clear(load(b/"package-preflight.json"),b)
-    for path in (b/"preflight",b/"private-listen.json"):
-        canonical(path)
-        if path.is_dir():
-            for entry in path.iterdir():
-                regular(entry)
+    preflight = canonical(b/"preflight")
+    if preflight.exists():
+        check(preflight.is_dir(), "预检目录异常")
+        for entry in preflight.iterdir():
+            regular(entry, single_link=True)
+    status = canonical(b/"private-listen.json")
+    if status.exists():
+        regular(status, single_link=True)
     return c
 
 

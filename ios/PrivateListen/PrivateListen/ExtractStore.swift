@@ -19,6 +19,7 @@ final class ExtractStore: ObservableObject {
     private var jobs: [String: ExtractionPacket] = [:]
     private var jobTokens: [String: UUID] = [:]
     /// 最近一次可展示的包（进程内 + Application Support）。杀进程后 iCloud 读失败仍用它。
+    private var blockedOriginals: Set<String> = []
     private var lastKnownReady: [String: ExtractionPacket] = [:]
     private var observedTranscriptFingerprints: [String: String] = [:]
     private var persistedTranscriptFingerprints: [String: String] = [:]
@@ -54,7 +55,8 @@ final class ExtractStore: ObservableObject {
 
     /// 详情和徽章用的包：排队/失败壳让路给仍在的就绪包或 LKG。
     func packet(for id: String) -> ExtractionPacket? {
-        ExtractDisplay.merge(disk: nil, memory: packets[id], lkg: lastKnownReady[id],
+        guard !blockedOriginals.contains(id) else { return nil }
+        return ExtractDisplay.merge(disk: nil, memory: packets[id], lkg: lastKnownReady[id],
                              currentTranscriptHash: observedTranscriptFingerprints[id])
     }
 
@@ -80,8 +82,37 @@ final class ExtractStore: ObservableObject {
         let audioVersion: PlayerReading.AssetVersion?
     }
 
+    private func allowsExtraction(_ episode: Episode) -> Bool {
+        episode.allowsExtraction && !blockedOriginals.contains(episode.mediaKey)
+    }
+
+    // A lightweight reload can revoke an already visible packet. Keep a previously
+    // verified LKG intact, but never expose it or finish an old job while blocked.
+    private func updateVerification(_ episode: Episode) {
+        let key = episode.mediaKey
+        if episode.allowsExtraction {
+            blockedOriginals.remove(key)
+        } else if blockedOriginals.insert(key).inserted {
+            jobTokens[key] = nil
+            jobs[key] = nil
+            runningTasks.removeValue(forKey: key)?.cancel()
+            refreshing.remove(key)
+            packets[key] = nil
+        }
+    }
+
+    func syncOriginalVerification(_ episodes: [Episode]) {
+        for episode in episodes where episode.declaresChineseOriginal {
+            if episode.isChineseOriginal {
+                if blockedOriginals.contains(episode.mediaKey) { load(episode: episode) }
+            } else {
+                updateVerification(episode)
+            }
+        }
+    }
+
     func badgeSource(for episode: Episode) -> BadgeSource? {
-        guard episode.pendingTranscript == nil, !episode.downloading, episode.unavailableReason == nil,
+        guard allowsExtraction(episode), episode.pendingTranscript == nil, !episode.downloading, episode.unavailableReason == nil,
               let packet = packet(for: episode.mediaKey), packet.status == .ready,
               packet.mode != .light, ExtractDisplay.isShowable(packet) else { return nil }
         return BadgeSource(
@@ -94,7 +125,8 @@ final class ExtractStore: ObservableObject {
     }
 
     func load(episode: Episode) {
-        guard episode.pendingTranscript == nil else { return }
+        updateVerification(episode)
+        guard allowsExtraction(episode), episode.pendingTranscript == nil else { return }
         observeTranscript(for: episode)
         let disk = readPacket(for: episode)
         guard let merged = ExtractDisplay.merge(
@@ -110,7 +142,8 @@ final class ExtractStore: ObservableObject {
     }
 
     func reloadAll(episodes: [Episode]) {
-        let reads = episodes.filter { $0.pendingTranscript == nil }.map { episode in
+        episodes.forEach { updateVerification($0) }
+        let reads = episodes.filter { allowsExtraction($0) && $0.pendingTranscript == nil }.map { episode in
             observeTranscript(for: episode)
             return ExtractDisplay.DiskRead(
                 id: episode.mediaKey,
@@ -129,7 +162,7 @@ final class ExtractStore: ObservableObject {
 
     /// 星标 → deep（有译稿才跑）。取消星标且 queued/running → 撤销不扣满额。
     func toggleStar(episode: Episode, lensIds: [String] = [], schemaOverride: ExtractSchemaID? = nil) {
-        guard episode.pendingTranscript == nil else { return }
+        guard allowsExtraction(episode), episode.pendingTranscript == nil else { return }
         if starred.contains(episode.id) {
             unstar(episode: episode)
         } else {
@@ -138,7 +171,7 @@ final class ExtractStore: ObservableObject {
     }
 
     func star(episode: Episode, lensIds: [String] = [], schemaOverride: ExtractSchemaID? = nil) {
-        guard episode.pendingTranscript == nil else { return }
+        guard allowsExtraction(episode), episode.pendingTranscript == nil else { return }
         var candidate = starred
         candidate.insert(episode.id)
         guard persistStars(candidate) else {
@@ -208,7 +241,7 @@ final class ExtractStore: ObservableObject {
         refreshing.remove(episode.mediaKey)
         runningTasks[episode.mediaKey]?.cancel()
         runningTasks[episode.mediaKey] = nil
-        guard var packet = packets[episode.mediaKey] else { return }
+        guard allowsExtraction(episode), var packet = packets[episode.mediaKey] else { return }
         if packet.mode == .deep || packet.mode == .manual {
             if packet.status == .queued || packet.status == .running {
                 packet.status = .failed
@@ -224,7 +257,7 @@ final class ExtractStore: ObservableObject {
     /// 自然播放结束后补轻摘。
     /// 已有 deep 要点时不写轻摘，避免盖掉 `extract.json`。
     func maybeLightOnFinished(episode: Episode, seconds: Double, duration: Double) {
-        guard episode.pendingTranscript == nil, !episode.isTextReading else { return }
+        guard allowsExtraction(episode), episode.pendingTranscript == nil, !episode.isTextReading else { return }
         guard duration > 1, seconds >= max(0, duration - 15) else { return }
         observeTranscript(for: episode)
         if let existing = packet(for: episode.mediaKey) {
@@ -252,7 +285,7 @@ final class ExtractStore: ObservableObject {
 
     /// 详情「本集改主题重抽」。
     func reextract(episode: Episode, schema: ExtractSchemaID) {
-        guard episode.pendingTranscript == nil, !episode.isTextReading else { return }
+        guard allowsExtraction(episode), episode.pendingTranscript == nil, !episode.isTextReading else { return }
         if var old = packets[episode.mediaKey] {
             old.status = .stale
             packets[episode.mediaKey] = old
@@ -263,7 +296,7 @@ final class ExtractStore: ObservableObject {
     }
 
     func setItemStatus(episode: Episode, itemId: String, status: ItemStatus) {
-        guard var packet = packets[episode.mediaKey] else { return }
+        guard allowsExtraction(episode), var packet = packets[episode.mediaKey] else { return }
         packet.claims = packet.claims.map { var x = $0; if x.id == itemId { x.status = status }; return x }
         packet.methods = packet.methods.map { var x = $0; if x.id == itemId { x.status = status }; return x }
         packet.entities = packet.entities.map { var x = $0; if x.id == itemId { x.status = status }; return x }
@@ -276,7 +309,7 @@ final class ExtractStore: ObservableObject {
     }
 
     func exportMarkdown(for episode: Episode) -> String? {
-        guard let packet = packet(for: episode.mediaKey) else { return nil }
+        guard allowsExtraction(episode), let packet = packet(for: episode.mediaKey) else { return nil }
         return Self.markdown(from: packet)
     }
 
@@ -420,6 +453,7 @@ final class ExtractStore: ObservableObject {
     /// 先读 `extract.json`，没有可展示要点时再看 `extract.live.json`。
     /// 排队/失败壳不会压过另一份里已经就绪的 deep。
     private func readPacket(for episode: Episode) -> ExtractionPacket? {
+        guard allowsExtraction(episode) else { return nil }
         let local = localPacketURL(for: episode).flatMap { readOne($0) }
         let canonical = episode.publishedAsset("extract.json").flatMap { readOne($0) }
         let live = episode.publishedAsset("extract.live.json").flatMap { readOne($0) }
@@ -467,6 +501,7 @@ final class ExtractStore: ObservableObject {
     }
 
     private func save(_ packet: ExtractionPacket, episode: Episode) {
+        guard allowsExtraction(episode) else { return }
         let id = episode.mediaKey
         observeTranscript(for: episode)
         let onDisk = readPacket(for: episode)
@@ -559,6 +594,7 @@ final class ExtractStore: ObservableObject {
     }
 
     nonisolated static func hasTranscript(for episode: Episode) -> Bool {
+        guard episode.allowsExtraction else { return false }
         let candidates = [
             "transcript_zh.json", "transcript.json", "translation.json",
             "translations.json", "mock_transcript.txt", "document.json"
@@ -581,6 +617,7 @@ final class ExtractStore: ObservableObject {
     }
 
     nonisolated static func readTranscript(for episode: Episode) -> String? {
+        guard episode.allowsExtraction else { return nil }
         if let txt = episode.publishedAsset("mock_transcript.txt"), let data = try? Data(contentsOf: txt), let s = String(data: data, encoding: .utf8), !s.isEmpty {
             return s
         }

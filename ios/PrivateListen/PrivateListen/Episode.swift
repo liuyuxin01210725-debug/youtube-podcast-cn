@@ -64,6 +64,8 @@ struct Episode: Identifiable, Hashable {
             && durationSec.map { $0.isFinite && $0 > 0 } == true && audioURL.lastPathComponent == "output.mp3"
     }
 
+    var allowsExtraction: Bool { !declaresChineseOriginal || isChineseOriginal }
+
     var hasChineseRenderSidecar: Bool = false
 
     func publishedAsset(_ name: String) -> URL? {

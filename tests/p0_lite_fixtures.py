@@ -1,11 +1,14 @@
 """Build a private-data-free test library and provision only fresh simulators."""
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
 from collections import Counter
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -135,6 +138,51 @@ def device(udid):
                 if runtime.endswith("iOS-27-2") and d["udid"]==udid)
 
 
+def copy_seed_library(r, dest):
+    z.valid_root(r)
+    source = z.canonical(r/"library")
+    z.check(source.parent == r and source.is_dir(), "种子库路径")
+    z.check(not z.canonical(dest).exists(), "容器已有数据")
+
+    def fail(error):
+        raise error
+
+    def entries():
+        for folder, dirs, files, fd in os.fwalk(source, follow_symlinks=False, onerror=fail):
+            relative = Path(folder).relative_to(source)
+            for name in dirs + files:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                directory = stat.S_ISDIR(info.st_mode)
+                z.check(directory or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
+                        f"种子库含链接或特殊文件 {relative/name}")
+                yield relative/name, fd, (directory, info.st_dev, info.st_ino)
+
+    # Validate the entire tree first. Re-open files relative to the walked directory
+    # without following links, including if a file changes between the two passes.
+    pending = {path: stamp for path, _, stamp in entries()}
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        stage = Path(tmp)/"library"
+        stage.mkdir()
+        expected = {}
+        for path, fd, stamp in entries():
+            z.check(pending.pop(path, None) == stamp, "种子库已变化")
+            target = stage/path
+            if stamp[0]:
+                target.mkdir()
+                continue
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(path.name, flags, dir_fd=fd), "rb") as src:
+                info = os.fstat(src.fileno())
+                z.check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                        (info.st_dev, info.st_ino) == stamp[1:], "种子文件已变化")
+                with target.open("xb") as out:
+                    shutil.copyfileobj(src, out)
+                src.seek(0)
+                expected[path.as_posix()] = hashlib.file_digest(src, "sha256").hexdigest()
+        z.check(not pending and hashes(stage) == expected, "种子摘要")
+        stage.rename(dest)
+
+
 def seed(r,udid,data):
     z.check(str(uuid.UUID(udid)).upper()==udid,"UDID")
     proof = z.load(r/"evidence"/(udid+".json"))
@@ -150,8 +198,7 @@ def seed(r,udid,data):
     dest = z.canonical(data/"Documents/中文播客私人库")
     notes = z.canonical(data/"Documents/listen_notes.json")
     z.check(not dest.exists() and not notes.exists(),"容器已有数据")
-    shutil.copytree(r/"library",dest)
-    z.check(hashes(dest)==hashes(r/"library"),"种子摘要")
+    copy_seed_library(r, dest)
     values.update({"PrivateListen.progress":z.encode({SEG:dict(seconds=12,finished=False)}),
                    "PrivateListen.continueTouched":z.encode({SEG:time.time()}),"PrivateListen.continueDismissed":[]})
     z.write(prefs,plistlib.dumps(values))

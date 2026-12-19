@@ -121,7 +121,11 @@ final class PlayerModel: ObservableObject {
     }
 
     func open(_ episode: Episode, resumeAt: Double, force: Bool = false, autoplay: Bool = true) {
-        guard !episode.declaresChineseOriginal || episode.isChineseOriginal else { return }
+        // A failed verification must still reach openMedia's teardown for this item.
+        if episode.declaresChineseOriginal && !episode.isChineseOriginal {
+            guard episode.unavailableReason != nil, isCurrent(episode) else { return }
+            player.currentItem?.cancelPendingSeeks()
+        }
         let title = episode.listenerTitle
         openMedia(episode: episode, book: nil, mediaTitle: title, mediaArtist: Self.showName(in: title), url: episode.audioURL, artwork: ArtworkImage.nowPlayingItem(for: episode), mediaDuration: episode.durationSec ?? 0, resumeAt: resumeAt, force: force, autoplay: autoplay)
     }

@@ -299,3 +299,73 @@ def test_rebind_fails_closed(tmp_path, monkeypatch, bad):
     assert z.main(["rebind-transcript", "--job-dir", str(j)]) == 1
     assert (z.sha(j/z.TR), z.sha(manifest)) == before
     assert bind(j) == 1 and not (j.parents[1]/"ready/demo").exists() and len(calls) == 1
+
+
+@pytest.mark.parametrize("kind", ["root", "directory", "file", "escape", "fifo", "socket", "device", "hardlink"])
+def test_seed_rejects_unsafe_tree_before_first_copy(tmp_path, monkeypatch, kind):
+    import os
+    import stat
+    from tests import p0_lite_fixtures as fixtures
+
+    root = tmp_path.resolve()/"isolated"
+    lib = root/"library"
+    nested = lib/"nested"
+    nested.mkdir(parents=True)
+    (lib/"first").write_bytes(b"safe")
+    outside = tmp_path/"outside"
+    outside.mkdir()
+    secret = outside/"private"
+    secret.write_bytes(b"outside")
+    target = nested/"unsafe"
+    if kind == "root":
+        lib.rename(root/"old")
+        lib.symlink_to(outside)
+    elif kind == "directory":
+        target.symlink_to(outside)
+    elif kind == "file":
+        target.symlink_to(lib/"first")
+    elif kind == "escape":
+        target.symlink_to("../../../outside/private")
+    elif kind == "hardlink":
+        target.hardlink_to(secret)
+    elif kind == "fifo":
+        os.mkfifo(target)
+    else:
+        # The sandbox forbids bind/mknod. Inject only the directory entry type.
+        target.touch()
+        real_stat = os.stat
+        def special_stat(path, *args, **kwargs):
+            info = real_stat(path, *args, **kwargs)
+            if path == target.name and kwargs.get("dir_fd") is not None:
+                mode = stat.S_IFSOCK if kind == "socket" else stat.S_IFCHR
+                return os.stat_result((mode, *info[1:]))
+            return info
+        monkeypatch.setattr(os, "stat", special_stat)
+    docs = tmp_path.resolve()/"documents"
+    docs.mkdir()
+    def forbidden(*args, **kwargs):
+        pytest.fail("copy started before source validation finished")
+    monkeypatch.setattr(fixtures.shutil, "copyfileobj", forbidden)
+    monkeypatch.setattr(fixtures.shutil, "copytree", forbidden)
+    with pytest.raises(ValueError):
+        fixtures.copy_seed_library(root, docs/"library")
+    assert not list(docs.iterdir())
+    assert secret.read_bytes() == b"outside"
+
+
+def test_seed_stages_until_digest_matches(tmp_path, monkeypatch):
+    from tests import p0_lite_fixtures as fixtures
+
+    root = tmp_path.resolve()/"isolated"
+    lib = root/"library"
+    (lib/"nested").mkdir(parents=True)
+    (lib/"nested"/"sample").write_bytes(b"safe")
+    docs = tmp_path.resolve()/"documents"
+    docs.mkdir()
+    with monkeypatch.context() as patch:
+        patch.setattr(fixtures, "hashes", lambda path: {})
+        with pytest.raises(ValueError, match="种子摘要"):
+            fixtures.copy_seed_library(root, docs/"library")
+        assert not list(docs.iterdir())
+    fixtures.copy_seed_library(root, docs/"library")
+    assert fixtures.hashes(docs/"library") == fixtures.hashes(lib)

@@ -296,8 +296,9 @@ struct PlayerView: View {
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if episode.pendingTranscript == nil {
+                if episode.pendingTranscript == nil && episode.allowsExtraction {
                     Button {
+                        guard !episode.declaresChineseOriginal || library.isEpisodeVerified(episode) else { return }
                         extracts.toggleStar(episode: episode)
                     } label: {
                         let starred = extracts.isStarred(episode.id)
@@ -1927,7 +1928,7 @@ private struct EpisodeGuidePane: View {
     @State private var summaryExpanded = false
 
     var body: some View {
-        let packet = extracts.packet(for: episode.mediaKey)
+        let packet = episode.allowsExtraction ? extracts.packet(for: episode.mediaKey) : nil
         let summaryText: String? = {
             guard let packet else { return nil }
             return ExtractDisplay.guideHeadlineSummary(packet)

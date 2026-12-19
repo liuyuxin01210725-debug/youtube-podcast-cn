@@ -206,3 +206,32 @@ def test_reject_old_manifest_and_extra_assets(tmp_path,monkeypatch,attack):
     with pytest.raises(pub.PublishError):
         pub.publish_job(b,lib,no_device=True)
     assert not (b/"private-listen.json").exists()
+
+
+@pytest.mark.parametrize("name", ["preflight-report.json", "inspect-45s.mp3"])
+def test_preflight_hardlink_refused_and_writes_replace_inode(tmp_path, monkeypatch, name):
+    root = tmp_path/"isolated"
+    root.mkdir()
+    j, _ = make_job(root, monkeypatch)
+    assert bind(j) == 0
+    b = j.parents[1]/"ready/demo"
+    out = b/"preflight"
+    target = out/name
+    external = tmp_path/"outside"
+    external.write_bytes(b"must remain intact")
+    target.unlink()
+    target.hardlink_to(external)
+    with pytest.raises(pub.PublishError, match="硬链接"):
+        pub.publish_job(b, j.parents[1]/"library", no_device=True)
+    assert target.samefile(external)
+    assert external.read_bytes() == b"must remain intact"
+    assert not (root/"library/library.json").exists()
+
+    # Exercise the writer independently of the earlier permit check.
+    report = pf.run_preflight(b/z.AUDIO, output_dir=out, studio_job=b)
+    assert report["verdict"] == "CLEAR"
+    assert report["report_path"] == str(out/"preflight-report.json")
+    assert report["preview"]["path"] == str(out/"inspect-45s.mp3")
+    assert not target.samefile(external) and target.stat().st_nlink == 1
+    assert external.read_bytes() == b"must remain intact"
+    assert not list(out.glob(".preflight-*"))

@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 # Units are written into every report so thresholds are not unitless.
@@ -291,6 +292,15 @@ def write_preview(path: Path, dest: Path, *, ffmpeg: str, duration_sec: float, s
         shutil.rmtree(work, ignore_errors=True)
 
 
+@contextmanager
+def _staged_output(target: Path):
+    # ffmpeg -y and file writes must never open an existing output inode.
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.preflight-') as tmp:
+        staged = Path(tmp) / target.name
+        yield staged
+        staged.replace(target)
+
+
 def run_preflight(
     source,
     *,
@@ -400,10 +410,12 @@ def run_preflight(
     if write_preview_mp3:
         preview_path = output_dir / 'inspect-45s.mp3'
         try:
-            preview = write_preview(source, preview_path, ffmpeg=ffmpeg, duration_sec=duration, source_hash=source_hash)
-            # Confirm short sources were not padded up to 45s.
-            _, ffprobe = which_ffmpeg()
-            preview_probe = probe(preview_path, ffprobe)
+            with _staged_output(preview_path) as staged:
+                preview = write_preview(source, staged, ffmpeg=ffmpeg, duration_sec=duration, source_hash=source_hash)
+                preview['path'] = str(preview_path)
+                # Confirm short sources were not padded up to 45s.
+                _, ffprobe = which_ffmpeg()
+                preview_probe = probe(staged, ffprobe)
             preview['output_duration_sec'] = preview_probe['duration_sec']
             if preview.get('honest_short') and preview_probe['duration_sec'] > duration + 1.0:
                 findings.append({
@@ -449,7 +461,8 @@ def _finish(source, output_dir, *, verdict, findings, cfg, info, preview=None):
         'note': '本报告不是音质 PASS，也不能直接作为发布 ready',
     }
     report_path = Path(output_dir) / 'preflight-report.json'
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    with _staged_output(report_path) as staged:
+        staged.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     report['report_path'] = str(report_path)
     return report
 

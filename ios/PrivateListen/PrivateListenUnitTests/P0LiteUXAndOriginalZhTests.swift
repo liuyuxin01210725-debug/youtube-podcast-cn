@@ -141,6 +141,176 @@ final class P0LiteUXAndOriginalZhTests: XCTestCase {
                        downloading: false, artworkFile: nil, artworkKind: nil, pendingTranscript: nil)
     }
 
+    @MainActor
+    private func originalLibrary() throws -> (LibraryStore, URL) {
+        let docs = try fixture().audioURL.deletingLastPathComponent()
+        let root = docs.appendingPathComponent("中文播客私人库")
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("fixtures/point-listen/episodes/point-listen-isolated")
+        var row = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: source.appendingPathComponent("episode.json"))) as? [String: Any])
+        row["source_job_id"] = row["id"]
+        row["audio_kind"] = "original_zh"
+        row["language"] = "zh"
+        row["transcript_status"] = "machine_transcribed"
+        var assets = ["episode.json": try LibrarySnapshot.json(row),
+                      "document.json": Data(#"{"text":"核验后可读正文"}"#.utf8),
+                      "source-identity.json": Data("{}".utf8)]
+        for name in ["output.mp3", "transcript_zh.json", "extract.json", "point-listen.json"] {
+            assets[name] = try Data(contentsOf: source.appendingPathComponent(name))
+        }
+        assets["extract.live.json"] = assets["extract.json"]
+        var files = assets.mapValues(LibrarySnapshot.digest)
+        assets["render-identity.json"] = try LibrarySnapshot.json([
+            "render_mode": "original_zh", "audio_kind": "original_zh", "asr_language": "zh",
+            "audio_sha256": try XCTUnwrap(files["output.mp3"]),
+            "document_sha256": try XCTUnwrap(files["document.json"]),
+            "source_identity_sha256": try XCTUnwrap(files["source-identity.json"]),
+            "sidecar_sha256": files.filter { !MediaRevision.requiredFiles.contains($0.key) }
+        ])
+        files = assets.mapValues(LibrarySnapshot.digest)
+        let entries = files.sorted { $0.key < $1.key }.map { "  \"\($0.key)\": \"\($0.value)\"" }
+        let revision = LibrarySnapshot.digest(Data(("{\n" + entries.joined(separator: ",\n") + "\n}\n").utf8))
+        let path = "objects/" + revision
+        let folder = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, data) in assets { try data.write(to: folder.appendingPathComponent(name)) }
+        row["media_revision"] = ["sha256": revision, "path": path, "previous_path": "",
+                                 "resume_policy": "reset_unmapped", "files": files] as [String: Any]
+        try LibrarySnapshot.json(["episodes": [row]]).write(to: root.appendingPathComponent("library.json"))
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        return (LibraryStore(defaults: defaults, loadLibraryOnInit: false, documentsDirectory: docs), folder)
+    }
+
+    @MainActor
+    func testPlayingOriginalRevokedOnRevisionFailure() async throws {
+        try await checkRevocation(paused: false, reason: .revision)
+    }
+
+    @MainActor
+    func testPausedOriginalCannotResumeOnAudioFailure() async throws {
+        try await checkRevocation(paused: true, reason: .audio)
+    }
+
+    @MainActor
+    private func checkRevocation(paused: Bool, reason: Episode.UnavailableReason) async throws {
+        let (library, folder) = try originalLibrary()
+        library.reload()
+        await library.waitForVerification()
+        let episode = try XCTUnwrap(library.episodes.first)
+        XCTAssertTrue(episode.isChineseOriginal)
+        let player = PlayerModel()
+        defer { player.pause() }
+        player.open(episode, resumeAt: 0)
+        for _ in 0..<200 where !player.pointListenProbeClock.playing {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertTrue(player.pointListenProbeClock.playing)
+        if paused { player.pause() }
+        let asset = folder.appendingPathComponent(reason == .audio ? "output.mp3" : "extract.live.json")
+        let bytes = try Data(contentsOf: asset)
+        try (bytes + Data([10])).write(to: asset, options: .atomic)
+        library.reload()
+        await library.waitForVerification()
+        let failed = try XCTUnwrap(library.episodes.first)
+        XCTAssertEqual(failed.unavailableReason, reason)
+        XCTAssertTrue(player.isCurrent(failed))
+        XCTAssertEqual(player.isPlaying, !paused)
+        let old = player.pointListenTransportState
+        XCTAssertNotNil(old.item)
+        var landings: [Double?] = []
+        if !paused {
+            player.seek(to: 20, autoplay: true, keepTransportRunning: true) { landings.append($0) }
+        }
+        player.open(failed, resumeAt: 0, force: true, autoplay: false)
+        XCTAssertEqual(player.currentEpisode?.unavailableReason, reason)
+        XCTAssertEqual(player.errorText, reason.rawValue)
+        XCTAssertNil(player.pointListenTransportState.item)
+        XCTAssertGreaterThan(player.pointListenTransportState.seekID, old.seekID)
+        XCTAssertFalse(player.isPlaying)
+        player.toggle()
+        player.resume()
+        try bytes.write(to: asset, options: .atomic)
+        library.reload()
+        player.open(try XCTUnwrap(library.episodes.first), resumeAt: 0, force: true)
+        XCTAssertNil(player.pointListenTransportState.item)
+        await library.waitForVerification()
+        XCTAssertFalse(player.pointListenProbeClock.playing)
+        XCTAssertFalse(player.isPlaying)
+        if !paused { XCTAssertEqual(landings, [nil]) }
+        let repaired = try XCTUnwrap(library.episodes.first)
+        XCTAssertTrue(repaired.isChineseOriginal)
+        player.open(repaired, resumeAt: 0, autoplay: false)
+        XCTAssertNotNil(player.pointListenTransportState.item)
+        XCTAssertNil(player.errorText)
+    }
+
+    @MainActor
+    func testUnverifiedAndDamagedExtractsNeverEnterCacheOrStarJobs() async throws {
+        for name in ["extract.json", "extract.live.json"] {
+            let (library, folder) = try originalLibrary()
+            let asset = folder.appendingPathComponent(name)
+            let good = try Data(contentsOf: asset)
+            let damaged = good + Data([10]) // still a showable packet, wrong revision digest
+            XCTAssertTrue(ExtractDisplay.isShowable(try XCTUnwrap(ExtractPacketDecoding.decode(damaged))))
+            try damaged.write(to: asset, options: .atomic)
+            let support = folder.deletingLastPathComponent().appendingPathComponent("support")
+            let store = ExtractStore(supportRoot: support, starDataWriter: { _, _ in
+                XCTFail("unverified star write")
+                return false
+            }, starDataReader: { _ in nil })
+            library.reload()
+            let candidate = try XCTUnwrap(library.episodes.first)
+            XCTAssertNil(candidate.unavailableReason)
+            XCTAssertEqual(candidate.revisionFiles, Episode.originalFiles)
+            XCTAssertFalse(candidate.originalVerified)
+            store.reloadAll(episodes: [candidate])
+            await library.waitForVerification()
+            let failed = try XCTUnwrap(library.episodes.first)
+            XCTAssertEqual(failed.unavailableReason, .revision)
+            let lkg = support.appendingPathComponent("PrivateListenExtractLKG/\(candidate.mediaKey).json")
+            for episode in [candidate, failed] {
+                store.reloadAll(episodes: [episode])
+                store.load(episode: episode)
+                store.toggleStar(episode: episode)
+                store.star(episode: episode)
+                store.reextract(episode: episode, schema: .general)
+                store.maybeLightOnFinished(episode: episode, seconds: 90, duration: 90)
+                XCTAssertFalse(ExtractStore.hasTranscript(for: episode))
+                XCTAssertNil(ExtractStore.readTranscript(for: episode))
+                XCTAssertNil(store.lastObservedTranscriptHash(for: episode))
+                XCTAssertNil(store.badgeSource(for: episode))
+                XCTAssertNil(store.packet(for: episode.mediaKey))
+                XCTAssertTrue(store.packets.isEmpty && store.refreshing.isEmpty && store.starred.isEmpty)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: lkg.path))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: support.appendingPathComponent("PrivateListenLocalExtracts").path))
+                let reading = await PlayerReading.load(episode)
+                XCTAssertNil(reading.packet)
+                XCTAssertTrue(reading.lines.isEmpty)
+            }
+            try good.write(to: asset, options: .atomic)
+            library.reload()
+            await library.waitForVerification()
+            let verified = try XCTUnwrap(library.episodes.first)
+            XCTAssertTrue(verified.isChineseOriginal)
+            store.syncOriginalVerification([verified])
+            XCTAssertNotNil(store.packet(for: verified.mediaKey))
+            XCTAssertEqual(ExtractStore.readTranscript(for: verified), "核验后可读正文")
+            let saved = try Data(contentsOf: lkg)
+            let cold = ExtractStore(supportRoot: support)
+            for cache in [store, cold] {
+                cache.syncOriginalVerification([candidate])
+                cache.reloadAll(episodes: [failed])
+                XCTAssertNil(cache.packet(for: verified.mediaKey))
+                XCTAssertNil(cache.packets[verified.mediaKey])
+                XCTAssertEqual(try Data(contentsOf: lkg), saved)
+            }
+        }
+    }
+
     func testDeclarationCannotStandInForVerification() throws {
         var episode = try fixture()
         try Data([1]).write(to: episode.audioURL)
