@@ -197,6 +197,23 @@ struct PointListenChecks {
         precondition(spanOnly.count == 1 && !spanOnly[0].canSeek && spanOnly[0].timeSeconds == nil)
         let summaryOnly = hits("独立的导读", [summary])
         precondition(summaryOnly.count == 1 && summaryOnly[0].id == "node-v2" && summaryOnly[0].timeSeconds == 18.5)
+        var search = EpisodeSearchStepperState()
+        search.edit("独立的导读")
+        let request = search.serial
+        search.accept(summaryOnly, request: request)
+        search.select("node-v2")
+        // Ending text input may write the committed query through the binding again.
+        search.edit("独立的导读")
+        guard search.serial == request, search.isStepping, !search.pending,
+              search.current?.id == "node-v2" else {
+            throw NSError(domain: "CaptionSearch", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Same query erased the selected search hit"])
+        }
+        search.accept(summaryOnly, request: request)
+        precondition(search.step(1)?.id == "node-v2" && search.step(-1)?.id == "node-v2")
+        search.edit("换词")
+        precondition(search.showResults && search.pending && search.current == nil)
+        print("ok  retained single search hit and stepper through focus loss and refresh")
         precondition(hits("  ", [summary]).isEmpty && hits("不存在的句子", reading.nodes).isEmpty)
         print("ok  verified caption anchors, gap, deduplicated search, distinct guide hit and read-only result")
         precondition(audio.sha256 == index.audioSHA256 && audio.isCurrent && abs(audio.duration - 90) < 1)

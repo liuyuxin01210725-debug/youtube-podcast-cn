@@ -423,7 +423,11 @@ struct EpisodeSearchStepperState {
         return hits[selected]
     }
 
-    mutating func edit(_ value: String) {
+    @discardableResult
+    mutating func edit(_ value: String) -> Bool {
+        // A TextField can commit the same text again when it resigns focus.
+        // Only a real edit invalidates the selected hit and the in-flight request.
+        guard value != query else { return false }
         serial += 1
         query = value
         expanded = true
@@ -432,6 +436,7 @@ struct EpisodeSearchStepperState {
         outlined = false
         pending = hasQuery
         mode = hasQuery ? .results : .idle
+        return true
     }
 
     mutating func cancel() {

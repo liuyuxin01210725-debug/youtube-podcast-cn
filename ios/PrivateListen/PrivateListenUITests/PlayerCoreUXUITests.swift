@@ -63,14 +63,8 @@ final class PlayerCoreUXUITests: XCTestCase {
         XCTAssertTrue(scrollToElement(editor, in: app))
         XCTAssertTrue(app.staticTexts["听后感"].exists)
         XCTAssertTrue(app.staticTexts["player.listenNote.placeholder"].exists)
-        let noteDictationHint = app.staticTexts["player.listenNote.dictationHint"]
-        XCTAssertTrue(noteDictationHint.exists)
-        XCTAssertEqual(
-            noteDictationHint.label,
-            "先点输入框，再用系统键盘的麦克风听写；语音处理遵循你的系统与键盘设置。"
-        )
-        XCTAssertFalse(noteDictationHint.label.contains("不录音"))
-        XCTAssertFalse(noteDictationHint.label.contains("不上传"))
+        XCTAssertFalse(app.descendants(matching: .any)["player.listenNote.dictationHint"].exists)
+        XCTAssertFalse(app.staticTexts["先点输入框，再用系统键盘的麦克风听写；语音处理遵循你的系统与键盘设置。"].exists)
         captureAcceptanceScreenshot("core-ux-playback")
 
         editor.tap()
@@ -98,14 +92,8 @@ final class PlayerCoreUXUITests: XCTestCase {
 
         let editor = app.textFields["player.listenAlong.editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 4))
-        let listenAlongDictationHint = app.staticTexts["player.listenAlong.dictationHint"]
-        XCTAssertTrue(listenAlongDictationHint.exists)
-        XCTAssertEqual(
-            listenAlongDictationHint.label,
-            "先点输入框，再用系统键盘的麦克风听写；语音处理遵循你的系统与键盘设置。"
-        )
-        XCTAssertFalse(listenAlongDictationHint.label.contains("不录音"))
-        XCTAssertFalse(listenAlongDictationHint.label.contains("不上传"))
+        XCTAssertFalse(app.descendants(matching: .any)["player.listenAlong.dictationHint"].exists)
+        XCTAssertFalse(app.staticTexts["先点输入框，再用系统键盘的麦克风听写；语音处理遵循你的系统与键盘设置。"].exists)
         editor.tap()
         editor.typeText("Step2 note")
 

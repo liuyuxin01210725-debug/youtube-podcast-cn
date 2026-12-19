@@ -96,22 +96,33 @@ def test_words_and_rounding():
         z.normalize([dict(zh="句",start=.0001,end=.0002)],1)
 
 
-def make_job(root,monkeypatch,reuse=False):
+def tone(src, hot=False, frequency=440):
+    # A short floating-point overload without making the whole fixture too loud.
+    level = r"(0.12+1.4*between(t\,4\,4.1))" if hot else "0.12"
+    z.tool("ffmpeg","-v","error","-f","lavfi","-i",
+           f"aevalsrc={level}*sin(2*PI*{frequency}*t):d=13","-b:a","96k",src)
+
+
+def audio_args(j,src):
+    return ["--job-dir",str(j),"--source-audio",str(src),"--episode-id","demo",
+            "--source-url","https://example.com/demo","--title","沿河走到车站","--show","步行记录"]
+
+
+def make_job(root,monkeypatch,reuse=False,hot=False):
     root = root.resolve()
     z.write(root/".p0-lite-isolated",dict(root=str(root),run_id=uuid.uuid4().hex))
     for name in ("ready","jobs","library"):
         (root/name).mkdir()
     j = root/"jobs/demo"
     src = root/"tone.mp3"
-    z.tool("ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=440:duration=13","-b:a","96k",src)
+    tone(src,hot)
     calls = []
     def infer(data,prompt):
         calls.append(prompt)
         return [dict(text=TEXT[0],start=2,end=5),dict(text=TEXT[1],start=9,end=13)]
     monkeypatch.setattr(z,"engine",lambda:(str,448,infer,{},lambda:0))
     z.write(root/"review.json",packet())
-    args = ["run","--job-dir",str(j),"--source-audio",str(src),"--episode-id","demo",
-            "--source-url","https://example.com/demo","--title","沿河走到车站","--show","步行记录"]
+    args = ["run",*audio_args(j,src)]
     assert z.main(args+(["--reuse-mp3"] if reuse else []))==2
     return j,calls
 
@@ -200,3 +211,91 @@ def test_raw_times_survive_separate_active_intervals(tmp_path,monkeypatch):
     assert z.main(["asr","--job-dir",str(j)])==0
     assert [l["t_start"] for l in z.load(j/z.TR)["segments"]]==[0,5,10]
     assert [r["segments"][0]["words"][0]["start"] for r in z.load(j/"asr-raw.json")["chunks"][0]]==[0,0,0]
+
+
+@pytest.mark.parametrize("reuse", [False, True])
+def test_quiet_audio_never_limited(tmp_path, monkeypatch, reuse):
+    j, _ = make_job(tmp_path, monkeypatch, reuse)
+    prep = z.load(j/z.PREP)
+    assert prep["source_peak_dbfs"] < -1
+    assert prep["limiter_applied"] is False and prep["limiter_filter"] is None
+    assert "alimiter" not in " ".join(prep["encoder_args"])
+    assert z.main(["rebind-transcript", "--job-dir", str(j)]) == 1
+
+
+@pytest.mark.parametrize("rate", ["96k", "128k"])
+def test_limited_rebind_and_preflight(tmp_path, monkeypatch, rate):
+    import shengjian_audio_preflight as pf
+    j, calls = make_job(tmp_path, monkeypatch, reuse=True, hot=True)
+    root = j.parents[1]
+    old = z.load(j/"asr-manifest.json")
+    old_tr = z.load(j/z.TR)
+    chunks = {path: z.sha(path) for path in j.glob("chunks/*/*.json")}
+    copy = z.load(j/z.PREP)
+    assert copy["limiter_applied"] is False and copy["encoder_args"] == []
+    assert copy["source_peak_dbfs"] == copy["output_peak_dbfs"] > 0
+    assert z.main(["prepare-audio", *audio_args(j, root/"tone.mp3"), "--bitrate", rate]) == 0
+    prep = z.load(j/z.PREP)
+    assert prep["limiter_applied"] is True and prep["source_peak_dbfs"] > 0
+    assert prep["limiter_filter"] in prep["encoder_args"][prep["encoder_args"].index("-af")+1]
+    assert prep["output_peak_dbfs"] <= -0.5
+    assert abs(prep["audio_duration_sec"] - copy["audio_duration_sec"]) < .03
+    assert bind(j) == 1
+    assert z.main(["rebind-transcript", "--job-dir", str(j)]) == 0
+    m = z.load(j/"asr-manifest.json")
+    assert m == dict(old, prepared=z.sha(j/"prepared.json"), transcript=z.sha(j/z.TR),
+                     audio_rebind=dict(from_audio_sha256=old["spec"]["audio"],
+                                       to_audio_sha256=z.sha(j/z.AUDIO),
+                                       source_sha256=old["spec"]["source"], limiter_applied=True))
+    assert z.load(j/z.TR) == dict(old_tr, audio_sha256=z.sha(j/z.AUDIO))
+    assert chunks and chunks == {path: z.sha(path) for path in j.glob("chunks/*/*.json")}
+    assert bind(j) == 0 and len(calls) == 1
+    b = root/"ready/demo"
+    report = pf.run_preflight(b/z.AUDIO, output_dir=root/"check", studio_job=b)
+    # CLEAR is the only automatic success. Audio quality still needs human review.
+    assert report["verdict"] == "CLEAR" and report["ear_required"] is True
+    z.clear(report, b)
+    assert report["source_info"]["levels"]["peak_dbfs"] == prep["output_peak_dbfs"]
+    assert z.validate_render(b, b, b, 13)["segments"] == 2
+    for changes in (dict(limiter_applied=1), dict(limiter_filter=None), dict(source_peak_dbfs=-2.0),
+                    dict(output_peak_dbfs=-10.0), dict(encoder_args=z.encoder_args(root/"tone.mp3", rate, b/z.AUDIO))):
+        z.write(b/z.PREP, dict(prep, **changes))
+        z.write(b/z.RENDER, dict(z.load(b/z.RENDER), prepare_receipt_sha256=z.sha(b/z.PREP)))
+        with pytest.raises(ValueError):
+            z.validate_render(b, b, b, 13)
+    z.write(j/"asr-manifest.json", dict(m, audio_rebind=dict(m["audio_rebind"], limiter_applied=1)))
+    assert bind(j) == 1 and not b.exists()
+    z.write(j/"asr-manifest.json", m)
+    next(iter(chunks)).write_bytes(b"{}")
+    assert bind(j) == 1 and not b.exists()
+
+
+@pytest.mark.parametrize("bad", ["source", "chunk", "audio", "bounds", "manifest"])
+def test_rebind_fails_closed(tmp_path, monkeypatch, bad):
+    j, calls = make_job(tmp_path, monkeypatch, reuse=True, hot=True)
+    src = j.parents[1]/"tone.mp3"
+    if bad == "source":
+        src = src.with_name("other.mp3")
+        tone(src, True, 660)
+    assert z.main(["prepare-audio", *audio_args(j, src)]) == 0
+    manifest = j/"asr-manifest.json"
+    m = z.load(manifest)
+    if bad == "chunk":
+        path = next(j.glob("chunks/*/*.json"))
+        item = z.load(path)
+        item["payload"][0]["segments"][0]["text"] = "篡改"
+        z.write(path, item)
+    elif bad in ("audio", "bounds"):
+        data = z.load(j/z.TR)
+        if bad == "audio":
+            data["audio_sha256"] = z.sha(j/z.AUDIO)
+        else:
+            data["segments"][-1]["t_end"] = 13.01
+        z.write(j/z.TR, data)
+        z.write(manifest, dict(m, transcript=z.sha(j/z.TR)))
+    elif bad == "manifest":
+        z.write(manifest, dict(m, fingerprint="0"*64))
+    before = z.sha(j/z.TR), z.sha(manifest)
+    assert z.main(["rebind-transcript", "--job-dir", str(j)]) == 1
+    assert (z.sha(j/z.TR), z.sha(manifest)) == before
+    assert bind(j) == 1 and not (j.parents[1]/"ready/demo").exists() and len(calls) == 1

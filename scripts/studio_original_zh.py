@@ -192,17 +192,39 @@ def scan_mp3(path):
         return dict(frame_count=count, bitrate_bps=bitrate, index_kind=kind.decode())
 
 
+def peak_dbfs(path):
+    # Same full-track astats peak as preflight. Decode only once for metrics().
+    result = subprocess.run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-xerror", "-i", str(path),
+        "-map", "0:a:0", "-af", "astats=measure_perchannel=Peak_level:measure_overall=Peak_level",
+        "-f", "null", "-"
+    ], stderr=subprocess.PIPE, check=True)
+    peaks = re.findall(rb"\[Parsed_astats_\d+ @ [^\]]+\] Peak level dB:\s*(\S+)", result.stderr)
+    check(peaks, "未测得峰值")
+    return max((number(float(v)) for v in peaks if v != b"-inf"), default=None)
+
+
 def metrics(path):
     d, s, n = probe(path)
     check(n == 1 and s["codec_name"] == "mp3", "成片必须单流 MP3")
-    tool("ffmpeg", "-v", "error", "-xerror", "-i", path, "-f", "null", "-")
     return dict(audio_sha256=sha(path), audio_bytes=path.stat().st_size, audio_duration_sec=d,
-                channels=s["channels"], sample_rate=int(s["sample_rate"]), **scan_mp3(path))
+                output_peak_dbfs=peak_dbfs(path), channels=s["channels"],
+                sample_rate=int(s["sample_rate"]), **scan_mp3(path))
 
 
-def encoder_args(src, bitrate, dest):
+def limiter_for(mode, peak):
+    if mode == "transcode_mp3" and peak is not None and peak >= -1.0:
+        # Disable automatic makeup gain and compensate lookahead on the ASR timeline.
+        return "alimiter=limit=-3.5dB:level=false:latency=true"
+    return None
+
+
+def encoder_args(src, bitrate, dest, limiter=None):
+    filters = "aresample=async=1:min_comp=0:min_hard_comp=0:first_pts=0"
+    if limiter:
+        filters += "," + limiter
     return ["-v", "error", "-xerror", "-i", str(src), "-map", "0:a:0", "-map_metadata", "-1",
-            "-map_chapters", "-1", "-af", "aresample=async=1:min_comp=0:min_hard_comp=0:first_pts=0",
+            "-map_chapters", "-1", "-af", filters,
             "-c:a", "libmp3lame", "-b:a", bitrate, "-write_xing", "1", "-f", "mp3", str(dest)]
 
 
@@ -245,19 +267,26 @@ def prepare_delivery_mp3(j, a):
     with tempfile.TemporaryDirectory(dir=j) as tmp:
         out = Path(tmp) / AUDIO
         bitrate = a.bitrate or "96k"
-        args = [] if a.reuse_mp3 else encoder_args(src, bitrate, out)
+        mode = "remux_copy" if a.reuse_mp3 else "transcode_mp3"
+        peak = peak_dbfs(src)
+        limiter = limiter_for(mode, peak)
+        args = [] if a.reuse_mp3 else encoder_args(src, bitrate, out, limiter)
         if args:
             tool("ffmpeg", *args)
         else:
             shutil.copyfile(src, out)
         m = metrics(out)
+        if limiter:
+            check(m["output_peak_dbfs"] is not None and m["output_peak_dbfs"] <= -0.5, "限幅后峰值超限或缺测")
+            check(abs(d-m["audio_duration_sec"]) <= .1, "限幅成片时长偏移")
         check(stream["channels"] == m["channels"] and abs(d-m["audio_duration_sec"]) <= max(1, .002*m["audio_duration_sec"]), "成片内容")
         check(sha(src) == source["source_sha256"] and (m["bitrate_bps"] == int(bitrate[:-1])*1000 if args
               else m["audio_sha256"] == source["source_sha256"]), "码率或来源不符，请去掉 --reuse-mp3")
         out.replace(j / AUDIO)
     write(j / SRC, source)
-    write(j / PREP, dict(schema_version=1, source_identity_sha256=sha(j/SRC), source_sha256=sha(src),
-          source_bytes=src.stat().st_size, delivery_mode="transcode_mp3" if args else "remux_copy",
+    write(j / PREP, dict(schema_version=1, source_identity_sha256=sha(j/SRC), source_sha256=source["source_sha256"],
+          source_bytes=source["source_bytes"], delivery_mode=mode, source_peak_dbfs=peak,
+          limiter_applied=limiter is not None, limiter_filter=limiter,
           transcode_codec="libmp3lame" if args else None, transcode_bitrate=bitrate if args else None,
           ffmpeg_version=tool("ffmpeg", "-version").decode().splitlines()[0], encoder_args=args, **m))
     write(j / "prepared.json", dict(source=str(src), files={n: sha(j/n) for n in names}))
@@ -274,6 +303,12 @@ def prepared(j):
     s, src = load(j/SRC), regular(p["source"])
     check(sha(src) == s["source_sha256"] and src.stat().st_size == s["source_bytes"]
           and probe(src)[0] == s["source_duration_sec"], "源文件已变化")
+    prep = load(j/PREP)
+    check(prep["source_sha256"] == s["source_sha256"] and prep["source_identity_sha256"] == sha(j/SRC)
+          and prep["audio_sha256"] == p["files"][AUDIO] and prep["audio_duration_sec"] == probe(j/AUDIO)[0],
+          "音频准备绑定")
+    if prep["delivery_mode"] == "transcode_mp3":
+        check(prep["encoder_args"][4] == str(src) and prep["source_peak_dbfs"] == peak_dbfs(src), "源峰值或路径")
     return p
 
 
@@ -710,6 +745,36 @@ def validate_anchors(folder,ident,audio,d):
     return tr
 
 
+def validate_audio_receipt(folder,s,p,duration=None):
+    actual = metrics(folder/AUDIO)
+    d = actual["audio_duration_sec"]
+    check(abs(number(p["audio_duration_sec"])-d)<=.25 and (duration is None or abs(number(duration)-d)<=.25)
+          and 0<number(s["source_duration_sec"]) and abs(s["source_duration_sec"]-d)<=max(1,.002*d),"时长")
+    actual["audio_duration_sec"] = p["audio_duration_sec"]
+    peak = p["source_peak_dbfs"]
+    check(peak is None or type(peak) is float and math.isfinite(peak), "源峰值")
+    limiter = limiter_for(p["delivery_mode"], peak)
+    if limiter:
+        check(actual["output_peak_dbfs"] is not None and actual["output_peak_dbfs"] <= -0.5
+              and abs(s["source_duration_sec"]-d) <= .1, "限幅峰值或时长")
+    args = p["encoder_args"]
+    bitrate = p["transcode_bitrate"]
+    if p["delivery_mode"]=="remux_copy":
+        check(peak == actual["output_peak_dbfs"] and args==[] and bitrate is None and p["transcode_codec"] is None and
+              actual["audio_sha256"]==s["source_sha256"] and actual["audio_bytes"]==s["source_bytes"],"复用")
+    else:
+        check(p["delivery_mode"]=="transcode_mp3" and p["transcode_codec"]=="libmp3lame" and
+              bitrate in ("96k","128k") and actual["bitrate_bps"]==int(bitrate[:-1])*1000 and
+              isinstance(args,list) and len(args)>4 and
+              args==encoder_args(string(args[4]),bitrate,string(args[-1]),limiter),"编码记录")
+    expected = dict(schema_version=1,source_identity_sha256=sha(folder/SRC),source_sha256=s["source_sha256"],
+                    source_bytes=s["source_bytes"],delivery_mode=p["delivery_mode"],transcode_codec=p["transcode_codec"],
+                    source_peak_dbfs=peak,limiter_applied=limiter is not None,limiter_filter=limiter,
+                    transcode_bitrate=bitrate,encoder_args=args,ffmpeg_version=string(p["ffmpeg_version"]),**actual)
+    check(encode(expected)==encode(p),PREP)
+    return d
+
+
 def validate_render(folder,anchor,job,duration):
     from studio_publish_icloud import _detect_audio_max_volume_db,episode_title
     p,s,m,r = load(job/PREP),load(folder/SRC),load(job/META),load(folder/RENDER)
@@ -717,25 +782,8 @@ def validate_render(folder,anchor,job,duration):
           and type(s["schema_version"]) is int and s["schema_version"]==1 and s["kind"]=="original_zh_audio"
           and s["language"]=="zh" and HEX.fullmatch(s["source_sha256"]) and type(s["source_bytes"]) is int and s["source_bytes"]>0,SRC)
     check(m==metadata(job.name,s,m["guests"]) and episode_title(job,job.name)==s["title"],META)
-    actual = metrics(folder/AUDIO)
-    d = actual["audio_duration_sec"]
-    check(abs(number(p["audio_duration_sec"])-d)<=.25 and (duration is None or abs(number(duration)-d)<=.25)
-          and 0<number(s["source_duration_sec"]) and abs(s["source_duration_sec"]-d)<=max(1,.002*d),"时长")
+    d = validate_audio_receipt(folder,s,p,duration)
     check(_detect_audio_max_volume_db(folder/AUDIO,timeout=max(120,math.ceil(d/20))) > -55,"静音")
-    actual["audio_duration_sec"] = p["audio_duration_sec"]
-    args = p["encoder_args"]
-    bitrate = p["transcode_bitrate"]
-    if p["delivery_mode"]=="remux_copy":
-        check(args==[] and bitrate is None and p["transcode_codec"] is None and
-              actual["audio_sha256"]==s["source_sha256"] and actual["audio_bytes"]==s["source_bytes"],"复用")
-    else:
-        check(p["delivery_mode"]=="transcode_mp3" and p["transcode_codec"]=="libmp3lame" and
-              bitrate in ("96k","128k") and actual["bitrate_bps"]==int(bitrate[:-1])*1000 and
-              args==encoder_args(string(args[4]),bitrate,string(args[-1])),"编码记录")
-    expected = dict(schema_version=1,source_identity_sha256=sha(folder/SRC),source_sha256=s["source_sha256"],
-                    source_bytes=s["source_bytes"],delivery_mode=p["delivery_mode"],transcode_codec=p["transcode_codec"],
-                    transcode_bitrate=bitrate,encoder_args=args,ffmpeg_version=string(p["ffmpeg_version"]),**actual)
-    check(encode(expected)==encode(p),PREP)
     tr = validate_anchors(anchor,job.name,p["audio_sha256"],d)
     check(encode(document(tr))==encode(load(folder/DOC)),DOC)
     expected = render(p,sha(job/PREP),r["asr_fingerprint"],tr,sha(folder/DOC),{n:sha(anchor/n) for n in SIDES})
@@ -780,13 +828,12 @@ def permit(b,library):
     return c
 
 
-def package(j,b,review_path,run_id,attempt):
-    from shengjian_audio_preflight import run_preflight
-    p = prepared(j)
+def checked_manifest(j, prep):
     m = load(j/"asr-manifest.json")
-    f = m["fingerprint"]
-    check(f==digest(encode(m["spec"])) and m["spec"]["sample"] is False and m["prepared"]==sha(j/"prepared.json")
-          and m["transcript"]==sha(j/TR) and m["spec"]["audio"]==sha(j/AUDIO),"全量清单")
+    f, spec = m["fingerprint"], m["spec"]
+    check(f == digest(encode(spec)) and spec["sample"] is False and spec["source"] == prep["source_sha256"]
+          and HEX.fullmatch(spec["audio"]) and HEX.fullmatch(m["prepared"]) and m["transcript"] == sha(j/TR),
+          "全量清单")
     parts = m["spec"]["parts"]
     check(parts and len(parts)==len(m["keys"])==len(set(m["keys"])),"缺片或重复片")
     previous = 0
@@ -797,9 +844,54 @@ def package(j,b,review_path,run_id,attempt):
     check(previous == m["spec"]["samples"] and m["spec"]["id"] == j.name and
           m["spec"]["name"] == WHISPER_ZH_MODEL and m["spec"]["revision"] == WHISPER_ZH_REVISION,
           "分片覆盖或模型不符")
+    return m
+
+
+def rebind_record(m, prep):
+    old, new = m["spec"]["audio"], prep["audio_sha256"]
+    check(prep["limiter_applied"] is True and old != new and
+          abs(m["spec"]["samples"]/RATE - prep["audio_duration_sec"]) <= .1, "限幅重绑定条件")
+    return dict(from_audio_sha256=old, to_audio_sha256=new, source_sha256=prep["source_sha256"],
+                limiter_applied=True)
+
+
+def rebind_transcript(j):
+    prepared(j)
     prep = load(j/PREP)
+    check(prep["limiter_applied"] is True, "仅限幅成片允许重绑定")
+    d = validate_audio_receipt(j, load(j/SRC), prep)
+    m = checked_manifest(j, prep)
+    check("audio_rebind" not in m, "已有重绑定记录")
+    record = rebind_record(m, prep)
+    data = load(j/TR)
+    transcript(data, record["from_audio_sha256"], d)
+    data["audio_sha256"] = record["to_audio_sha256"]
+    transcript(data, prep["audio_sha256"], d)
+    # The manifest commits the pair. A partial write must never permit packaging.
+    original = regular(j/TR).read_bytes()
+    check(digest(original) == m["transcript"], "转写变化")
+    write(j/TR, data)
+    try:
+        write(j/"asr-manifest.json", dict(m, prepared=sha(j/"prepared.json"),
+              transcript=sha(j/TR), audio_rebind=record))
+    except BaseException:
+        write(j/TR, original)
+        raise
+
+
+def package(j,b,review_path,run_id,attempt):
+    from shengjian_audio_preflight import run_preflight
+    p = prepared(j)
+    prep = load(j/PREP)
+    m = checked_manifest(j, prep)
+    f = m["fingerprint"]
+    check(m["prepared"] == sha(j/"prepared.json"), "准备清单已变化")
+    if "audio_rebind" in m:
+        check(encode(m["audio_rebind"]) == encode(rebind_record(m, prep)), "重绑定记录")
+    else:
+        check(m["spec"]["audio"] == p["files"][AUDIO], "转写音频")
     d = prep["audio_duration_sec"]
-    tr = transcript(load(j/TR),sha(j/AUDIO),d)
+    tr = transcript(load(j/TR),p["files"][AUDIO],d)
     raw_sha = sha(review_path)
     packet,point = review(load(review_path),j.name,tr,d,raw_sha,j/f"matches-{attempt}.json")
     check(sha(review_path)==raw_sha,"审校原件变化")
@@ -830,7 +922,7 @@ def package(j,b,review_path,run_id,attempt):
 def parser():
     root = argparse.ArgumentParser(allow_abbrev=False)
     sub = root.add_subparsers(dest="command",required=True)
-    for name in ("prepare-audio","asr","package","run"):
+    for name in ("prepare-audio","asr","rebind-transcript","package","run"):
         p = sub.add_parser(name,allow_abbrev=False)
         p.add_argument("--job-dir",type=Path,required=True)
         if name in ("prepare-audio","run"):
@@ -869,7 +961,9 @@ def execute(argv,j):
                     shutil.rmtree(gone)
                     if old != b and not any(old.parent.iterdir()):
                         old.parent.rmdir()
-            if argv[0] in ("prepare-audio","run","asr"):
+            # A fresh preparation invalidates the old prepared hash. Keep the ASR
+            # evidence for explicit rebind; only a new ASR run replaces it.
+            if argv[0] in ("run","asr"):
                 (j/"asr-manifest.json").unlink(missing_ok=True)
             if argv[0] in ("prepare-audio","run"):
                 (j/"prepared.json").unlink(missing_ok=True)
@@ -880,6 +974,8 @@ def execute(argv,j):
                 prepare_delivery_mp3(j,a)
             if a.command in ("asr","run"):
                 asr(j,a)
+            if a.command=="rebind-transcript":
+                rebind_transcript(j)
             if a.command in ("package","run"):
                 if not a.extract_input:
                     return 2,"NEEDS_REVIEW",j/TR

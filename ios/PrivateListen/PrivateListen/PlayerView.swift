@@ -971,11 +971,15 @@ private struct EpisodeCaptionsPane: View {
                 .accessibilityLabel("上一处").accessibilityIdentifier("player.captions.search.prev")
             let number = (search.selected ?? 0) + 1
             Text("\(number) / \(search.hits.count)").monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel("第 \(number) 处，共 \(search.hits.count) 处")
+                .accessibilityAddTraits(.isStaticText)
                 .accessibilityIdentifier("player.captions.search.position")
             Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                 .accessibilityLabel("下一处").accessibilityIdentifier("player.captions.search.next")
         }
+        .accessibilityElement(children: .contain)
         .font(.subheadline).foregroundStyle(WarmPaperColor.accentPrimary)
         .padding(.horizontal, WarmPaperLayout.pageMargin)
     }
@@ -1027,7 +1031,9 @@ private struct EpisodeCaptionsPane: View {
         VStack(spacing: 0) {
             if episode.pendingTranscript == nil {
                 captionToolbar
-                if search.isStepping && !search.pending { stepper }
+                if search.isStepping {
+                    stepper.disabled(search.pending || completedKey != searchKey)
+                }
             }
             ScrollViewReader { scroll in
                 ScrollView {
@@ -1222,8 +1228,7 @@ private struct EpisodeCaptionsPane: View {
                             .font(.system(size: 14))
                             .foregroundStyle(WarmPaperColor.inkSecondary)
                         TextField(episode.isTextReading ? "在本篇正文中搜词" : "在本集字幕中搜词", text: Binding(get: { searchQuery }, set: {
-                            search.edit($0)
-                            followState.userDidScroll()
+                            if search.edit($0) { followState.userDidScroll() }
                         }))
                             .font(.subheadline)
                             .foregroundStyle(WarmPaperColor.inkPrimary)
