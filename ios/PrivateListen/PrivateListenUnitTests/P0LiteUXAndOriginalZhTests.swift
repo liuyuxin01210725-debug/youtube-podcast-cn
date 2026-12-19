@@ -249,6 +249,52 @@ final class P0LiteUXAndOriginalZhTests: XCTestCase {
     }
 
     @MainActor
+    func testInvalidOriginalDeclarationRevokesPlayingAndPausedRevision() async throws {
+        for paused in [false, true] {
+            let (library, folder) = try originalLibrary()
+            let root = folder.deletingLastPathComponent().deletingLastPathComponent()
+            let catalog = root.appendingPathComponent("library.json")
+            library.reload()
+            await library.waitForVerification()
+            let original = try XCTUnwrap(library.episodes.first)
+            XCTAssertTrue(original.isChineseOriginal)
+            let player = PlayerModel()
+            defer { player.pause() }
+            player.open(original, resumeAt: 0)
+            for _ in 0..<200 where !player.pointListenProbeClock.playing {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(player.pointListenProbeClock.playing)
+            if paused { player.pause() }
+
+            var row = try XCTUnwrap(LibrarySnapshot(Data(contentsOf: catalog)).rows.first)
+            row.removeValue(forKey: "language")
+            try LibrarySnapshot.json(["episodes": [row]]).write(to: catalog, options: .atomic)
+            library.reload()
+            let failed = try XCTUnwrap(library.episodes.first)
+            XCTAssertEqual(failed.unavailableReason, .revision)
+            XCTAssertEqual(failed.audioURL.standardizedFileURL.path, root.standardizedFileURL.path)
+            XCTAssertEqual(failed.mediaKey, original.mediaKey)
+            XCTAssertFalse(player.isCurrent(failed))
+            let item = try XCTUnwrap(player.pointListenTransportState.item)
+            var other = failed
+            other.mediaRevision = String(repeating: "b", count: 64)
+            player.revokeUnavailableEpisode(in: [other], resumeAt: library.resumeSeconds(for:))
+            XCTAssertTrue(player.pointListenTransportState.item === item)
+            XCTAssertEqual(player.isPlaying, !paused)
+            player.revokeUnavailableEpisode(in: library.episodes, resumeAt: library.resumeSeconds(for:))
+            XCTAssertEqual(player.currentEpisode?.unavailableReason, .revision)
+            XCTAssertEqual(player.errorText, Episode.UnavailableReason.revision.rawValue)
+            XCTAssertNil(player.pointListenTransportState.item)
+            player.toggle()
+            player.resume()
+            XCTAssertNil(player.pointListenTransportState.item)
+            XCTAssertFalse(player.isPlaying)
+            XCTAssertFalse(player.pointListenProbeClock.playing)
+        }
+    }
+
+    @MainActor
     func testUnverifiedAndDamagedExtractsNeverEnterCacheOrStarJobs() async throws {
         for name in ["extract.json", "extract.live.json"] {
             let (library, folder) = try originalLibrary()
@@ -309,6 +355,80 @@ final class P0LiteUXAndOriginalZhTests: XCTestCase {
                 XCTAssertEqual(try Data(contentsOf: lkg), saved)
             }
         }
+    }
+
+    @MainActor
+    func testCatalogFallbackBlocksChangedOriginalExtractBeforeAndAfterVerification() async throws {
+        let (library, folder) = try originalLibrary()
+        let root = folder.deletingLastPathComponent().deletingLastPathComponent()
+        let catalog = root.appendingPathComponent("library.json")
+        let asset = folder.appendingPathComponent("extract.json")
+        let support = root.appendingPathComponent("support")
+        let store = ExtractStore(supportRoot: support)
+        library.reload()
+        await library.waitForVerification()
+        let original = try XCTUnwrap(library.episodes.first)
+        XCTAssertTrue(original.isChineseOriginal)
+        let key = original.mediaKey
+        store.reloadAll(episodes: library.episodes)
+        let packet = try XCTUnwrap(store.packet(for: key))
+        let lkg = support.appendingPathComponent("PrivateListenExtractLKG/\(key).json")
+        let saved = try Data(contentsOf: lkg)
+        let good = try Data(contentsOf: asset)
+        let catalogBytes = try Data(contentsOf: catalog)
+        try Data("{".utf8).write(to: catalog, options: .atomic)
+        library.reload()
+        XCTAssertTrue(library.catalogLoadFailed)
+        store.reloadAll(episodes: library.episodes)
+        XCTAssertEqual(store.packet(for: key), packet)
+
+        var changed = try XCTUnwrap(ExtractPacketDecoding.decode(good))
+        changed.mode = .deep
+        changed.summaryLine = "未经当前修订核验的新提炼摘要"
+        let bytes = try JSONEncoder().encode(changed)
+        let decoded = try XCTUnwrap(ExtractPacketDecoding.decode(bytes))
+        XCTAssertEqual(decoded.status, .ready)
+        XCTAssertEqual(decoded.mode, .deep)
+        XCTAssertTrue(ExtractDisplay.isShowable(decoded))
+        XCTAssertEqual(decoded.transcriptHash, packet.transcriptHash)
+        XCTAssertNotEqual(decoded.summaryLine, packet.summaryLine)
+        try bytes.write(to: asset, options: .atomic)
+        library.reload()
+        XCTAssertTrue(library.catalogLoadFailed)
+        let pending = try XCTUnwrap(library.episodes.first)
+        XCTAssertEqual(pending.mediaKey, key)
+        XCTAssertNil(pending.unavailableReason)
+        XCTAssertFalse(pending.originalVerified)
+        store.syncOriginalVerification(library.episodes)
+        store.reloadAll(episodes: library.episodes)
+        func assertBlocked() throws {
+            XCTAssertNil(store.packet(for: key))
+            XCTAssertNil(store.packets[key])
+            XCTAssertEqual(try Data(contentsOf: lkg), saved)
+            store.load(episode: original)
+            XCTAssertNil(store.packet(for: key))
+            XCTAssertNil(store.packets[key])
+            XCTAssertEqual(try Data(contentsOf: lkg), saved)
+        }
+        try assertBlocked()
+        await library.waitForVerification()
+        XCTAssertEqual(library.episodes.first?.unavailableReason, .revision)
+        store.syncOriginalVerification(library.episodes)
+        try assertBlocked()
+        store.syncOriginalVerification([original])
+        store.reloadAll(episodes: [original])
+        try assertBlocked()
+
+        try good.write(to: asset, options: .atomic)
+        try catalogBytes.write(to: catalog, options: .atomic)
+        library.reload()
+        await library.waitForVerification()
+        XCTAssertTrue(try XCTUnwrap(library.episodes.first).isChineseOriginal)
+        store.load(episode: original)
+        XCTAssertNil(store.packet(for: key))
+        store.syncOriginalVerification(library.episodes)
+        XCTAssertEqual(store.packet(for: key), packet)
+        XCTAssertEqual(try Data(contentsOf: lkg), saved)
     }
 
     func testDeclarationCannotStandInForVerification() throws {

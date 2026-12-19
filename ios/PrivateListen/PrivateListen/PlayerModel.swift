@@ -120,11 +120,21 @@ final class PlayerModel: ObservableObject {
         }
     }
 
+    func revokeUnavailableEpisode(in episodes: [Episode], resumeAt: (Episode) -> Double) {
+        guard let current = currentEpisode, current.unavailableReason == nil,
+              let failed = episodes.first(where: { $0.id == current.id && $0.unavailableReason != nil }) else { return }
+        open(failed, resumeAt: resumeAt(failed), force: true, autoplay: false)
+    }
+
     func open(_ episode: Episode, resumeAt: Double, force: Bool = false, autoplay: Bool = true) {
-        // A failed verification must still reach openMedia's teardown for this item.
-        if episode.declaresChineseOriginal && !episode.isChineseOriginal {
-            guard episode.unavailableReason != nil, isCurrent(episode) else { return }
+        if episode.unavailableReason != nil,
+           episode.declaresChineseOriginal || (currentEpisode?.declaresChineseOriginal == true && currentID == episode.id) {
+            // A declaration/path failure may leave audioURL at the library root.
+            guard let current = currentEpisode, current.id == episode.id,
+                  let revision = current.mediaRevision, revision == episode.mediaRevision else { return }
             player.currentItem?.cancelPendingSeeks()
+        } else if episode.declaresChineseOriginal && !episode.isChineseOriginal {
+            return
         }
         let title = episode.listenerTitle
         openMedia(episode: episode, book: nil, mediaTitle: title, mediaArtist: Self.showName(in: title), url: episode.audioURL, artwork: ArtworkImage.nowPlayingItem(for: episode), mediaDuration: episode.durationSec ?? 0, resumeAt: resumeAt, force: force, autoplay: autoplay)

@@ -52,6 +52,8 @@ struct Episode: Identifiable, Hashable {
     var transcriptStatus: String? = nil
     var contentType: String? = nil
     var originalVerified = false
+    /// Lightweight stamp check at extraction boundaries, never during view rendering.
+    var originalAssetsAreCurrent: (@Sendable (Episode) -> Bool)? = nil
     static let originalFiles: Set<String> = [
         "output.mp3", "episode.json", "render-identity.json", "document.json", "source-identity.json",
         "transcript_zh.json", "extract.json", "extract.live.json", "point-listen.json"

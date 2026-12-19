@@ -139,13 +139,7 @@ struct LibraryView: View {
             }
             .onReceive(library.$episodes) { episodes in
                 extracts.syncOriginalVerification(episodes)
-                guard let current = player.currentEpisode, current.unavailableReason == nil,
-                      let unavailable = episodes.first(where: { $0.id == current.id && $0.unavailableReason != nil }) else { return }
-                if unavailable.declaresChineseOriginal && player.isCurrent(unavailable) {
-                    pendingPlayTask?.cancel()
-                    pendingPlayTask = nil
-                }
-                player.open(unavailable, resumeAt: library.resumeSeconds(for: unavailable), force: true, autoplay: false)
+                player.revokeUnavailableEpisode(in: episodes, resumeAt: library.resumeSeconds(for:))
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
@@ -958,6 +952,14 @@ struct LibraryView: View {
         return current
     }
 
+    // An invalidated player and a pending switch can belong to different episodes.
+    private func canFinishPendingPlay(_ verified: Episode) -> Bool {
+        guard !Task.isCancelled else { return false }
+        return !verified.isChineseOriginal || library.episodes.contains {
+            $0.matchesMedia(verified) && $0.isChineseOriginal
+        }
+    }
+
     private func playFromLibrary(_ episode: Episode) {
         guard episode.unavailableReason == nil else { return }
         library.acknowledgeContinue(episode)
@@ -987,7 +989,7 @@ struct LibraryView: View {
         pendingPlayTask?.cancel()
         pendingPlayTask = Task { @MainActor in
             let verified = await library.verifyEpisodeNow(episode)
-            guard !Task.isCancelled else { return }
+            guard canFinishPendingPlay(verified) else { return }
             // 第八十九关：校验后不可播时旧逻辑直接 return（点了无反应）→ 改打开播放页，让错误区说话。
             guard verified.unavailableReason == nil, verified.isPlayableNow else {
                 path.append(verified)
@@ -1023,7 +1025,7 @@ struct LibraryView: View {
             pendingPlayTask?.cancel()
             pendingPlayTask = Task { @MainActor in
                 let verified = await library.verifyEpisodeNow(episode)
-                guard !Task.isCancelled else { return }
+                guard canFinishPendingPlay(verified) else { return }
                 // 第八十九关：迷你条校验失败同样打开播放页，避免静默。
                 guard verified.unavailableReason == nil else {
                     path.append(verified)

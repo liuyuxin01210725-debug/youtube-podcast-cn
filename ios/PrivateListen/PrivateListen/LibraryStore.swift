@@ -732,6 +732,15 @@ final class LibraryStore: ObservableObject {
                 revisionAudioSHAByMediaKey = injectedRevisionAudioSHAByMediaKey
                 previousAudioChecks = [:]
                 pruneInFlightVerifications(keepingKeys: [])
+            } else if var snapshot = lastSnapshot {
+                // Recheck cached stamps before publishing a fallback to extract readers.
+                for index in snapshot.episodes.indices {
+                    let episode = snapshot.episodes[index]
+                    if episode.originalVerified && !isEpisodeVerified(episode) {
+                        snapshot.episodes[index].originalVerified = false
+                    }
+                }
+                lastSnapshot = snapshot
             }
         }
         let visible = lastSnapshot?.root == root ? lastSnapshot?.episodes ?? [] : []
@@ -784,13 +793,19 @@ final class LibraryStore: ObservableObject {
         if episode.declaresChineseOriginal && !episode.originalVerified { return false }
         if previousAudioChecks[episode.mediaKey] != nil { return false }
         guard let spec = revisionSpecsByKey[episode.mediaKey] else {
-            return true
+            return !episode.declaresChineseOriginal
         }
+        return Self.assetsAreCurrent(episode, spec: spec, verifier: revisionVerifier)
+    }
+
+    nonisolated private static func assetsAreCurrent(
+        _ episode: Episode, spec: RevisionSpec, verifier: RevisionAssetVerifier
+    ) -> Bool {
         for (name, digest) in spec.revision.files {
             guard let asset = try? LibrarySnapshot.path(name, in: spec.folder) else {
                 return false
             }
-            switch revisionVerifier.lightweightStatus(asset, digest: digest) {
+            switch verifier.lightweightStatus(asset, digest: digest) {
             case .verified:
                 continue
             case .unverifiedCandidate:
@@ -1434,7 +1449,7 @@ final class LibraryStore: ObservableObject {
                     return LocalAudio.isPlayable(url)
                 }
             }
-            let episode = Episode(
+            var episode = Episode(
                 id: id,
                 title: title.flatMap { $0.isEmpty ? nil : $0 } ?? id,
                 show: show.flatMap { $0.isEmpty ? nil : $0 },
@@ -1457,13 +1472,20 @@ final class LibraryStore: ObservableObject {
                 hasChineseRenderSidecar: hasChineseRenderSidecar
             )
             if unavailableReason == nil, let revision, let resolvedFolder, episode.mediaRevision != nil {
-                specsByKey[episode.mediaKey] = RevisionSpec(
+                let spec = RevisionSpec(
                     root: root,
                     folder: resolvedFolder,
                     localCopy: localCopy,
                     revision: revision,
                     declaredArtwork: declaredArtwork, original: original ? record : nil
                 )
+                specsByKey[episode.mediaKey] = spec
+                if original {
+                    episode.originalAssetsAreCurrent = { [audioURL] candidate in
+                        candidate.id == id && candidate.mediaRevision == revision.sha256 && candidate.audioURL == audioURL
+                            && Self.assetsAreCurrent(candidate, spec: spec, verifier: verifier)
+                    }
+                }
             }
             return episode
         }.sorted { lhs, rhs in

@@ -88,10 +88,10 @@ final class ExtractStore: ObservableObject {
 
     // A lightweight reload can revoke an already visible packet. Keep a previously
     // verified LKG intact, but never expose it or finish an old job while blocked.
-    private func updateVerification(_ episode: Episode) {
+    private func updateVerification(_ episode: Episode, mayUnblock: Bool = true) {
         let key = episode.mediaKey
-        if episode.allowsExtraction {
-            blockedOriginals.remove(key)
+        if episode.allowsExtraction && (!episode.declaresChineseOriginal || episode.originalAssetsAreCurrent?(episode) == true) {
+            if mayUnblock { blockedOriginals.remove(key) }
         } else if blockedOriginals.insert(key).inserted {
             jobTokens[key] = nil
             jobs[key] = nil
@@ -103,10 +103,10 @@ final class ExtractStore: ObservableObject {
 
     func syncOriginalVerification(_ episodes: [Episode]) {
         for episode in episodes where episode.declaresChineseOriginal {
-            if episode.isChineseOriginal {
-                if blockedOriginals.contains(episode.mediaKey) { load(episode: episode) }
-            } else {
-                updateVerification(episode)
+            let wasBlocked = blockedOriginals.contains(episode.mediaKey)
+            updateVerification(episode)
+            if wasBlocked && allowsExtraction(episode) {
+                load(episode: episode)
             }
         }
     }
@@ -125,7 +125,8 @@ final class ExtractStore: ObservableObject {
     }
 
     func load(episode: Episode) {
-        updateVerification(episode)
+        // A detail view can retain an old verified value. Only a library update may unblock it.
+        updateVerification(episode, mayUnblock: false)
         guard allowsExtraction(episode), episode.pendingTranscript == nil else { return }
         observeTranscript(for: episode)
         let disk = readPacket(for: episode)
