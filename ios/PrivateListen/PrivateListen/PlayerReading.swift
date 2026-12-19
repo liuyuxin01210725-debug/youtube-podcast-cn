@@ -53,6 +53,19 @@ struct PlayerReading {
     }
 
     private var orderedDuration: Double?
+    var usesBinaryCaptionLookup: Bool { orderedDuration != nil }
+    private(set) var longestTime: Double = 0
+    private(set) var anchorOrder: [String: Int] = [:]
+    private var independentNodes: [ListenViewpoint]?
+    mutating func prepareDisplay() {
+        independentNodes = nodes.filter { paragraphByNodeID[$0.id] == nil }
+        let independent = independentNodes ?? []
+        anchorOrder.removeAll(keepingCapacity: true)
+        for (i,node) in independent.enumerated() { anchorOrder[node.id] = i }
+        for i in lines.indices { anchorOrder["paragraph-\(i)"] = i + independent.count }
+        let times = lines.compactMap(\.start) + nodes.compactMap(\.tStart) + picks.map(\.tStart)
+        longestTime = times.filter { $0.isFinite && $0 >= 0 }.max() ?? 0
+    }
     var lines: [Line] = [] {
         didSet { orderedDuration = nil }
     }
@@ -72,7 +85,7 @@ struct PlayerReading {
     private(set) var paragraphByNodeID: [String: Int] = [:]
 
     var standaloneNodes: [ListenViewpoint] {
-        nodes.filter { paragraphByNodeID[$0.id] == nil }
+        independentNodes ?? nodes.filter { paragraphByNodeID[$0.id] == nil }
     }
 
     func captionAnchor(for nodeID: String) -> String {
@@ -284,7 +297,8 @@ struct PlayerReading {
 
     /// Audio ownership is checked from the raw JSON, even when rendering cannot decode legacy segments.
     private static func transcriptSource(for episode: Episode, verifiedAudio: PointListenAudio? = nil) -> TranscriptSource? {
-        guard episode.pendingTranscript == nil, episode.unavailableReason == nil,
+        guard !episode.declaresChineseOriginal || episode.isChineseOriginal,
+              episode.pendingTranscript == nil, episode.unavailableReason == nil,
               let url = asset(transcriptName, for: episode),
               let data = ExtractStore.readTranscriptData(at: url),
               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
@@ -403,6 +417,7 @@ struct PlayerReading {
     }
 
     static func load(_ episode: Episode, knownTranscriptHash: String? = nil) async -> Self {
+        guard !episode.declaresChineseOriginal || episode.isChineseOriginal else { return Self() }
         guard episode.unavailableReason == nil, episode.pendingTranscript == nil else { return Self() }
         func data(_ name: String) -> Data? {
             guard let url = asset(name, for: episode), LocalAudio.isPlayable(url) else { return nil }

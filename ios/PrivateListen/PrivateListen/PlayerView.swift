@@ -18,7 +18,6 @@ struct PlayerView: View {
     @State private var isKeyboardVisible = false
     @State private var reading: PlayerReading?
     @State private var isEditingListenNote = false
-    @State private var pendingSentenceQuote: EpisodeSentenceQuoteDraft?
     @State private var sentenceSheet: EpisodeSentenceTarget?
     @State private var sentenceSheetSourceLine: PlayerReading.Line?
     @State private var sentenceSheetSourceNode: ListenViewpoint?
@@ -29,7 +28,12 @@ struct PlayerView: View {
     @State private var returnAnchor: EpisodeSeekReturnAnchor?
     @State private var returnAnchorOfferedAt: Date?
     @State private var returnAnchorExpiryTask: Task<Void, Never>?
-    @State private var searchQuery = ""
+    @State private var search = EpisodeSearchStepperState()
+    @State private var readingVersion = 0
+    @State private var page = 0
+    @State private var pageReady = false
+    @ObservedObject private var draft: ListenNoteDraft
+    private enum SeekSource { case jump, direct, search, scrub }
     @State private var isListScrolling = false
     @State private var followState = SegmentScrollFollowState()
     @State private var scrollToNoteToken = 0
@@ -45,6 +49,7 @@ struct PlayerView: View {
     init(episode: Episode, player: PlayerModel, opensPaused: Bool = false,
          onPlayedEpisodeExit: @escaping () -> Void = {}) {
         self.player = player
+        self.draft = player.noteDraft(for: episode.id)
         self.onPlayedEpisodeExit = onPlayedEpisodeExit
         routeEpisode = episode
         self.opensPaused = opensPaused
@@ -81,6 +86,7 @@ struct PlayerView: View {
         var files: Set<String>?
         var unavailable: Episode.UnavailableReason?
         var pending: PendingTranscriptReference?
+        var originalVerified: Bool
         var packetStatus: PacketStatus?
     }
 
@@ -120,6 +126,10 @@ struct PlayerView: View {
                 onRetry: {
                     library.reload()
                     openEpisode(force: true)
+                },
+                page: $page, pageReady: $pageReady,
+                onScrubSeek: { seconds in
+                    performPolicySeek(to: seconds, intent: .tapJump, ignoreScrollLock: true, source: .scrub)
                 }
             )
             .zIndex(1)
@@ -148,19 +158,20 @@ struct PlayerView: View {
                     recordsOnOpen: !isPassiveOpen && episode.unavailableReason == nil,
                     picksDismissed: picksDismissed,
                     pickRefusalMessage: pickRefusalMessage,
-                    searchQuery: $searchQuery,
+                    search: $search, readingVersion: readingVersion, pageReady: pageReady, sheetPresented: sentenceSheet != nil,
+                    draft: draft,
                     isListScrolling: $isListScrolling,
                     followState: $followState,
                     isEditingListenNote: $isEditingListenNote,
-                    pendingSentenceQuote: $pendingSentenceQuote,
+                    pendingSentenceQuote: $draft.quote,
                     scrollToNoteToken: scrollToNoteToken,
                     scrollToNodeID: $scrollToNodeID,
                     scrollToParagraphIndex: $scrollToParagraphIndex,
                     onJumpNode: { node, reading in
-                        jumpNode(node, in: reading, ignoreScrollLock: false)
+                        jumpNode(node, in: reading, ignoreScrollLock: false, source: .direct)
                     },
                     onJumpLine: { line, reading in
-                        jumpLine(line, in: reading, ignoreScrollLock: false)
+                        jumpLine(line, in: reading, ignoreScrollLock: false, source: .direct)
                     },
                     onJumpPick: jumpToPick,
                     onDismissPicks: dismissPicks,
@@ -216,13 +227,16 @@ struct PlayerView: View {
                 seekNotice = nil
             }
         }
-        .onChange(of: episode.mediaKey) { _, newKey in
+        .onChange(of: episode) { old, new in
+            if old.id != new.id { player.leaveDraft(for: old.id, store: listenNotes) }
+            let newKey = new.mediaKey
+            reading = nil
+            openEpisode()
             picksDismissed = picksDismissStore.isDismissed(mediaKey: newKey)
             pickRefusalMessage = nil
             seekNotice = nil
             updateReturnAnchor(nil)
-            searchQuery = ""
-            pendingSentenceQuote = nil
+            search.cancel()
             sentenceSheet = nil
             sentenceSheetSourceLine = nil
             tapGuard.clear()
@@ -332,10 +346,14 @@ struct PlayerView: View {
             openEpisode()
         }
         .task(id: ReadingSource(episode: episode, files: episode.revisionFiles, unavailable: episode.unavailableReason,
-                                pending: episode.pendingTranscript, packetStatus: extracts.packet(for: episode.mediaKey)?.status)) {
+                                pending: episode.pendingTranscript, originalVerified: episode.originalVerified, packetStatus: extracts.packet(for: episode.mediaKey)?.status)) {
             await watchReading(for: episode)
         }
         .onDisappear {
+            page += 1
+            pageReady = false
+            followState.resetForNewEpisode()
+            player.leaveDraft(for: episode.id, store: listenNotes)
             viewActive = false
             seekNotice = nil
             openVerifyTask?.cancel()
@@ -372,7 +390,7 @@ struct PlayerView: View {
                     }
                 },
                 onStartNote: { selected in
-                    pendingSentenceQuote = EpisodeSentenceQuoteDraft(
+                    draft.quote = draft.quote ?? EpisodeSentenceQuoteDraft(
                         timeLabel: selected.timeSeconds.map { listenClock($0) },
                         quoteText: selected.text
                     )
@@ -428,13 +446,15 @@ struct PlayerView: View {
     private func performPolicySeek(
         to targetSeconds: Double,
         intent: EpisodeSeekIntent,
-        ignoreScrollLock: Bool
+        ignoreScrollLock: Bool,
+        source: SeekSource = .jump
     ) {
         guard episode.unavailableReason == nil,
               episode.isPlayableNow,
               player.isCurrent(episode) else { return }
 
-        let blocked = intent == .tapJump
+        guard pageReady, player.accepts(player.snapshot(episode, page: page), page: page) else { return }
+        let blocked = intent == .tapJump && source != .scrub
             && tapGuard.shouldSuppressTap(sheetPresented: sentenceSheet != nil)
         let decision = EpisodeSeekPolicy.decide(
             EpisodeSeekContext(
@@ -450,6 +470,8 @@ struct PlayerView: View {
 
         guard let target = decision.targetSeconds else { return }
         let requestedEpisode = episode
+        let snapshot = player.snapshot(episode, page: page)
+        let ticket = followState.beginSeek()
         seekNotice = nil
         player.seek(
             to: target,
@@ -457,13 +479,25 @@ struct PlayerView: View {
             waitForPlaybackAdvance: true,
             keepTransportRunning: decision.shouldAutoplay && intent != .explicitPlayFromHere
         ) { landed in
-            guard viewActive, episode.matchesMedia(requestedEpisode), player.isCurrent(requestedEpisode) else { return }
+            guard ticket.serial == followState.pendingLanding else { return }
+            let restore = followState.finish(ticket, success: landed != nil)
+            guard viewActive, episode.matchesMedia(requestedEpisode), player.isCurrent(requestedEpisode),
+                  snapshot == player.snapshot(episode, page: page) else { return }
             guard let landed else {
                 handleSeekFailure()
                 return
             }
             seekNotice = (UUID(), "已定位到 \(listenClock(landed))")
             updateReturnAnchor(decision.returnAnchor)
+            guard restore, source != .search else { return }
+            scrollToNodeID = nil
+            scrollToParagraphIndex = nil
+            followState.readingIntent += 1
+            if search.showResults { search.cancel(); dismissKeyboard() }
+            search.outlined = false
+            let anchor = reading?.activeCaptionAnchor(at: landed, duration: reading?.audio?.duration ?? 0)
+            let visible = source == .direct && selectedTab == .captions && followState.visibleNodeIDs.contains(anchor ?? "")
+            followState.resumeFollowingAfterUserSeek(atAnchor: visible ? anchor : nil)
         }
     }
 
@@ -502,10 +536,10 @@ struct PlayerView: View {
         !reading.lines.isEmpty && reading.hasSeekableTranscript && canSeekEpisodeRuntime(in: reading)
     }
 
-    private func jumpNode(_ node: ListenViewpoint, in reading: PlayerReading, ignoreScrollLock: Bool) {
+    private func jumpNode(_ node: ListenViewpoint, in reading: PlayerReading, ignoreScrollLock: Bool, source: SeekSource = .jump) {
         guard canJumpPoint(node, in: reading),
               let seconds = node.tStart else { return }
-        performPolicySeek(to: seconds, intent: .tapJump, ignoreScrollLock: ignoreScrollLock)
+        performPolicySeek(to: seconds, intent: .tapJump, ignoreScrollLock: ignoreScrollLock, source: source)
     }
 
     private func canJumpPoint(_ node: ListenViewpoint, in reading: PlayerReading) -> Bool {
@@ -521,12 +555,12 @@ struct PlayerView: View {
         return refusal == nil
     }
 
-    private func jumpLine(_ line: PlayerReading.Line, in reading: PlayerReading, ignoreScrollLock: Bool) {
+    private func jumpLine(_ line: PlayerReading.Line, in reading: PlayerReading, ignoreScrollLock: Bool, source: SeekSource = .jump) {
         guard !tapGuard.shouldSuppressTap(sheetPresented: sentenceSheet != nil) else { return }
         guard player.isCurrent(episode),
               canSeekLines(in: reading),
               let seconds = line.seekSeconds else { return }
-        performPolicySeek(to: seconds, intent: .tapJump, ignoreScrollLock: ignoreScrollLock)
+        performPolicySeek(to: seconds, intent: .tapJump, ignoreScrollLock: ignoreScrollLock, source: source)
     }
 
     private func jumpToSeconds(_ seconds: Double) {
@@ -585,10 +619,9 @@ struct PlayerView: View {
     }
 
     private func requestScrollToListenNote(dismissSearchKeyboard: Bool) {
-        if !searchQuery.isEmpty {
-            searchQuery = ""
-        }
-        if dismissSearchKeyboard {
+        search.cancel()
+        selectedTab = .captions
+        if dismissSearchKeyboard || isKeyboardVisible {
             dismissKeyboard()
         }
         followState.userDidScroll()
@@ -601,21 +634,28 @@ struct PlayerView: View {
     }
 
     private func handleSearchHit(_ hit: EpisodeSearchHit) {
-        // 第八十五关：不可跳的「译稿」命中也滚到该句，避免点了无反应；可跳时仍先跳播。
+        guard search.showResults, !search.pending, search.hits.contains(hit) else { return }
+        if hit.canSeek {
+            guard let reading, pageReady, player.isCurrent(episode), player.errorText == nil, !isListScrolling else { return }
+            switch hit.kind {
+            case .node(let node): guard canJumpPoint(node, in: reading) else { return }
+            case .line(let index, let line):
+                guard canSeekLines(in: reading), reading.lines.indices.contains(index), reading.lines[index] == line else { return }
+            }
+        }
+        search.select(hit.id)
+        followState.userDidScroll()
+        dismissKeyboard()
         switch hit.kind {
         case .node(let node):
             if hit.canSeek, let reading, node.tStart != nil {
-                jumpNode(node, in: reading, ignoreScrollLock: false)
+                jumpNode(node, in: reading, ignoreScrollLock: false, source: .search)
             }
-            dismissKeyboard()
-            searchQuery = ""
             scrollToNodeID = node.id
         case .line(let index, let line):
             if hit.canSeek, let reading {
-                jumpLine(line, in: reading, ignoreScrollLock: false)
+                jumpLine(line, in: reading, ignoreScrollLock: false, source: .search)
             }
-            dismissKeyboard()
-            searchQuery = ""
             scrollToParagraphIndex = index
         }
     }
@@ -635,7 +675,8 @@ struct PlayerView: View {
             timeSeconds: node.tStart,
             originalText: reading.originalText(for: node),
             canPlayFromHere: canPlay,
-            isTextReading: episode.isTextReading
+            isTextReading: episode.isTextReading,
+            isChineseOriginal: episode.declaresChineseOriginal
         )
     }
 
@@ -650,11 +691,13 @@ struct PlayerView: View {
             timeSeconds: validSeconds,
             originalText: line.originalText,
             canPlayFromHere: validSeconds != nil,
-            isTextReading: episode.isTextReading
+            isTextReading: episode.isTextReading,
+            isChineseOriginal: episode.declaresChineseOriginal
         )
     }
 
     private func watchReading(for episode: Episode) async {
+        guard !episode.declaresChineseOriginal || episode.isChineseOriginal else { reading = nil; return }
         func versions() -> [PlayerReading.AssetVersion?] {
             [PlayerReading.transcriptVersion(for: episode)]
                 + [PointListening.indexFileName, "extract.json", "extract.live.json"].map {
@@ -663,11 +706,20 @@ struct PlayerView: View {
         }
         var previous: [PlayerReading.AssetVersion?] = []
         while !Task.isCancelled {
+            if episode.declaresChineseOriginal && !library.isEpisodeVerified(episode) {
+                if player.isCurrent(episode) { player.pause() }
+                sentenceSheet = nil
+                reading = nil
+                pageReady = false
+                library.reload()
+                openEpisode(force: true)
+                return
+            }
             let snapshot = versions()
             if snapshot != previous {
                 previous = snapshot
                 reading = nil
-                if sentenceSheetSourceNode != nil { sentenceSheet = nil }
+                if sentenceSheetSourceNode != nil || sentenceSheetSourceLine != nil { sentenceSheet = nil }
                 extracts.load(episode: episode)
                 var loaded = await PlayerReading.load(episode, knownTranscriptHash: extracts.lastObservedTranscriptHash(for: episode))
                 guard !Task.isCancelled else { return }
@@ -676,6 +728,8 @@ struct PlayerView: View {
                     loaded.nodes = []
                     loaded.picks = []
                 }
+                loaded.prepareDisplay()
+                readingVersion += 1
                 reading = loaded
             }
             try? await Task.sleep(for: .seconds(1))
@@ -685,8 +739,13 @@ struct PlayerView: View {
     private func openEpisode(force: Bool = false) {
         openVerifyTask?.cancel()
         openVerifyTask = nil
+        page += 1
+        pageReady = false
+        let generation = page
         let current = episode
         if current.unavailableReason != nil || library.isEpisodeVerified(current) {
+            guard !current.declaresChineseOriginal || current.isChineseOriginal else { return }
+            pageReady = true
             player.open(
                 current,
                 resumeAt: library.resumeSeconds(for: current),
@@ -697,7 +756,9 @@ struct PlayerView: View {
         }
         openVerifyTask = Task { @MainActor in
             let verified = await library.verifyEpisodeNow(current)
-            guard !Task.isCancelled, viewActive else { return }
+            guard !Task.isCancelled, viewActive, generation == page, verified.matchesMedia(episode),
+                  library.isEpisodeVerified(verified), !verified.declaresChineseOriginal || verified.isChineseOriginal else { return }
+            pageReady = true
             player.open(
                 verified,
                 resumeAt: library.resumeSeconds(for: verified),
@@ -724,7 +785,17 @@ private struct EpisodeCaptionsPane: View {
     let recordsOnOpen: Bool
     let picksDismissed: Bool
     let pickRefusalMessage: String?
-    @Binding var searchQuery: String
+    @Binding var search: EpisodeSearchStepperState
+    let readingVersion: Int
+    let pageReady: Bool
+    let sheetPresented: Bool
+    let draft: ListenNoteDraft
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var searchQuery: String { search.query }
+    private var words: CaptionWords { CaptionWords(text: episode.isTextReading, original: episode.declaresChineseOriginal) }
+    private var hasHours: Bool {
+        max(episode.durationSec ?? 0, reading?.audio?.duration ?? 0, reading?.longestTime ?? 0) >= 3600
+    }
     @Binding var isListScrolling: Bool
     @Binding var followState: SegmentScrollFollowState
     @Binding var isEditingListenNote: Bool
@@ -744,7 +815,7 @@ private struct EpisodeCaptionsPane: View {
 
     @EnvironmentObject private var listenNotes: ListenNoteStore
     @State private var noteScrollSettleTask: Task<Void, Never>?
-    @State private var searchBarExpanded = false
+    @State private var completedKey: CaptionSearchKey?
     @State private var pendingSearchFocus = false
     @FocusState private var searchFieldFocused: Bool
     @State private var showDelayedLoading = false
@@ -753,15 +824,18 @@ private struct EpisodeCaptionsPane: View {
     @AppStorage("PrivateListen.dismissedCaptionTip") private var dismissedCaptionTip = false
 
     private func autoScrollIfNeeded(scroll: ScrollViewProxy, targetID: String?) {
-        guard isVisible, !isSearching,
+        guard allowAutoFollow,
               followState.shouldAutoScroll(to: targetID),
               let targetID else { return }
-        if followState.lastAutoScrolledID == nil && !player.isPlaying
+        if !followState.needsAlignment && followState.lastAutoScrolledID == nil && !player.isPlaying
             && (player.current <= 0.5 || followState.visibleNodeIDs.contains(targetID)) {
             followState.markAutoScrolled(targetID)
             return
         }
-        withAnimation {
+        let from = followState.lastAutoScrolledID.flatMap { reading?.anchorOrder[$0] }
+        let to = reading?.anchorOrder[targetID]
+        let animate = !reduceMotion && from != nil && to != nil && abs((from ?? 0) - (to ?? 0)) <= 15
+        withAnimation(animate ? .easeInOut(duration: 0.2) : nil) {
             scroll.scrollTo(targetID, anchor: .center)
         }
         followState.markAutoScrolled(targetID)
@@ -779,8 +853,10 @@ private struct EpisodeCaptionsPane: View {
         )
     }
 
-    private var isSearching: Bool {
-        !EpisodeTranscriptSearch.normalizedQuery(searchQuery).isEmpty
+    private var allowAutoFollow: Bool {
+        isVisible && !search.showResults && followState.isFollowing && followState.pendingLanding == nil
+            && !isListScrolling && !isEditingListenNote && pendingSentenceQuote == nil && !sheetPresented
+            && player.isCurrent(episode) && player.errorText == nil && canSeekEpisodeRuntime
     }
 
     private var showsSearchBar: Bool {
@@ -849,16 +925,93 @@ private struct EpisodeCaptionsPane: View {
         return !reading.lines.isEmpty && reading.hasSeekableTranscript && canSeekEpisodeRuntime
     }
 
-    private var searchHits: [EpisodeSearchHit] {
-        guard let reading, isSearching else { return [] }
-        return EpisodeTranscriptSearch.search(
-            query: searchQuery,
-            nodes: reading.nodes,
-            lines: reading.lines,
-            canSeekNodes: canSeekNodes && !captionJumpBlocked,
-            canSeekLines: canSeekLines && !captionJumpBlocked,
-            paragraphByNodeID: reading.paragraphByNodeID
-        )
+    private var searchKey: CaptionSearchKey {
+        CaptionSearchKey(serial: search.serial, mediaKey: episode.mediaKey, url: episode.audioURL,
+                         version: reading == nil ? -1 : readingVersion, query: EpisodeTranscriptSearch.normalizedQuery(searchQuery),
+                         locale: Locale.current.identifier, canSeekNodes: canSeekNodes && !captionJumpBlocked,
+                         canSeekLines: canSeekLines && !captionJumpBlocked, blocked: captionJumpBlocked)
+    }
+
+    private func refreshSearch(_ key: CaptionSearchKey) async {
+        guard search.hasQuery, let reading else { completedKey = nil; return }
+        guard completedKey != key || search.pending else { return }
+        search.pending = true
+        let request = search.serial
+        let snapshot = CaptionSearchSnapshot(nodes: reading.nodes, lines: reading.lines,
+                                             paragraphByNodeID: reading.paragraphByNodeID,
+                                             seekLines: reading.hasSeekableTranscript)
+        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+        let worker = Task.detached(priority: .userInitiated) {
+            EpisodeTranscriptSearch.search(query: key.query, nodes: snapshot.nodes, lines: snapshot.lines,
+                canSeekNodes: !snapshot.nodes.isEmpty, canSeekLines: snapshot.seekLines,
+                paragraphByNodeID: snapshot.paragraphByNodeID)
+        }
+        let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        guard !Task.isCancelled, request == search.serial, key == searchKey else { return }
+        search.accept(result, request: request)
+        completedKey = key
+    }
+
+    private func step(_ delta: Int) {
+        guard completedKey == searchKey, !search.pending, let hit = search.step(delta) else { return }
+        followState.userDidScroll()
+        searchFieldFocused = false
+        switch hit.kind {
+        case let .line(index, _): scrollToParagraphIndex = index
+        case let .node(node): scrollToNodeID = node.id
+        }
+    }
+
+    private var stepper: some View {
+        HStack(spacing: 6) {
+            Button("列表") { search.mode = .results; followState.userDidScroll() }
+                .frame(minWidth: 44, minHeight: 44).accessibilityIdentifier("player.captions.search.list")
+            Spacer(minLength: 0)
+            Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                .accessibilityLabel("上一处").accessibilityIdentifier("player.captions.search.prev")
+            let number = (search.selected ?? 0) + 1
+            Text("\(number) / \(search.hits.count)").monospacedDigit()
+                .accessibilityLabel("第 \(number) 处，共 \(search.hits.count) 处")
+                .accessibilityIdentifier("player.captions.search.position")
+            Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
+                .accessibilityLabel("下一处").accessibilityIdentifier("player.captions.search.next")
+        }
+        .font(.subheadline).foregroundStyle(WarmPaperColor.accentPrimary)
+        .padding(.horizontal, WarmPaperLayout.pageMargin)
+    }
+
+    private func highlighted(_ text: String) -> Text {
+        guard search.hasQuery else { return Text(text) }
+        var attributed = AttributedString(text)
+        for range in EpisodeTranscriptSearch.ranges(in: text, query: searchQuery) {
+            guard let a = AttributedString.Index(range.lowerBound, within: attributed),
+                  let b = AttributedString.Index(range.upperBound, within: attributed) else { continue }
+            attributed[a..<b].foregroundColor = WarmPaperColor.accentPrimary
+            attributed[a..<b].backgroundColor = WarmPaperColor.accentPrimary.opacity(0.14)
+            attributed[a..<b].font = .callout.weight(.semibold)
+        }
+        return Text(attributed)
+    }
+
+    private func focused(_ anchor: String) -> EpisodeSearchHit? {
+        guard search.isStepping, search.outlined, let hit = search.current else { return nil }
+        switch hit.kind {
+        case let .node(node): return reading?.captionAnchor(for: node.id) == anchor ? hit : nil
+        case let .line(i, _): return "paragraph-\(i)" == anchor ? hit : nil
+        }
+    }
+
+    private func passage(_ text: String, anchor: String) -> some View {
+        let hit = focused(anchor)
+        return VStack(alignment: .leading, spacing: 4) {
+            highlighted(text)
+            if let hit {
+                if hit.text != text { highlighted(hit.text).font(.footnote) }
+                if let detail = hit.secondaryText, detail != text { highlighted(detail).font(.footnote) }
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 6).fill(WarmPaperColor.accentPrimary.opacity(hit == nil ? 0 : 0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(WarmPaperColor.accentPrimary.opacity(hit == nil ? 0 : 1)))
     }
 
     private var showsPicksCard: Bool {
@@ -874,6 +1027,7 @@ private struct EpisodeCaptionsPane: View {
         VStack(spacing: 0) {
             if episode.pendingTranscript == nil {
                 captionToolbar
+                if search.isStepping && !search.pending { stepper }
             }
             ScrollViewReader { scroll in
                 ScrollView {
@@ -886,7 +1040,7 @@ private struct EpisodeCaptionsPane: View {
                             isTextReading: episode.isTextReading
                         )
                     } else if let reading {
-                        if isSearching {
+                        if search.showResults {
                             searchResultsSection(reading: reading)
                         } else {
                             if showsPicksCard {
@@ -904,7 +1058,7 @@ private struct EpisodeCaptionsPane: View {
                         }
                     }
 
-                    if !isSearching {
+                    if !search.showResults {
                         Rectangle()
                             .fill(WarmPaperColor.lineHairline)
                             .frame(height: 0.5)
@@ -913,7 +1067,7 @@ private struct EpisodeCaptionsPane: View {
                             episodeId: episode.id,
                             isFinished: isFinished,
                             isTextReading: episode.isTextReading,
-                            recordsOnOpen: recordsOnOpen,
+                            recordsOnOpen: recordsOnOpen, draft: draft,
                             isEditing: $isEditingListenNote,
                             pendingSentenceQuote: $pendingSentenceQuote
                         )
@@ -939,6 +1093,13 @@ private struct EpisodeCaptionsPane: View {
                 .padding(.vertical, 14)
             }
             .background(WarmPaperColor.bgPaper)
+            .task(id: searchKey) { await refreshSearch(searchKey) }
+            .onChange(of: followState.scrollToken) { _, _ in
+                autoScrollIfNeeded(scroll: scroll, targetID: activeCaptionID)
+            }
+            .onChange(of: allowAutoFollow) { _, allowed in
+                if allowed && followState.needsAlignment { autoScrollIfNeeded(scroll: scroll, targetID: activeCaptionID) }
+            }
             .task(id: reading == nil && episode.pendingTranscript == nil) {
                 if reading != nil || episode.pendingTranscript != nil {
                     showDelayedLoading = false
@@ -984,15 +1145,19 @@ private struct EpisodeCaptionsPane: View {
             }
             .onChange(of: scrollToNoteToken) { _, _ in
                 noteScrollSettleTask?.cancel()
+                let intent = followState.readingIntent
+                let generation = liveVisibility.generation
                 DispatchQueue.main.async {
-                    guard isVisible, !isSearching else { return }
+                    guard intent == followState.readingIntent, generation == liveVisibility.generation,
+                          liveVisibility.isVisible, !search.showResults else { return }
                     withAnimation {
                         scroll.scrollTo(ListenNoteSection.editorScrollID, anchor: .top)
                     }
                 }
                 noteScrollSettleTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 250_000_000)
-                    guard !Task.isCancelled, isVisible, !isSearching, !isListScrolling, !isEditingListenNote else { return }
+                    guard !Task.isCancelled, intent == followState.readingIntent, generation == liveVisibility.generation,
+                          liveVisibility.isVisible, !search.showResults, !isListScrolling, !isEditingListenNote else { return }
                     withAnimation {
                         scroll.scrollTo(ListenNoteSection.editorScrollID, anchor: .top)
                     }
@@ -1003,23 +1168,28 @@ private struct EpisodeCaptionsPane: View {
                 guard let targetID else { return }
                 scrollToNodeID = nil
                 let anchor = reading?.captionAnchor(for: targetID) ?? targetID
+                let intent = followState.readingIntent
+                let generation = liveVisibility.generation
                 DispatchQueue.main.async {
-                    withAnimation {
-                        scroll.scrollTo(anchor, anchor: .center)
-                    }
+                    guard intent == followState.readingIntent, liveVisibility.isVisible,
+                          generation == liveVisibility.generation, search.isStepping else { return }
+                    scroll.scrollTo(anchor, anchor: .center)
                 }
             }
             .onChange(of: scrollToParagraphIndex) { _, index in
                 guard let index else { return }
                 scrollToParagraphIndex = nil
+                let intent = followState.readingIntent
+                let generation = liveVisibility.generation
                 DispatchQueue.main.async {
-                    withAnimation {
-                        scroll.scrollTo("paragraph-\(index)", anchor: .center)
-                    }
+                    guard intent == followState.readingIntent, liveVisibility.isVisible,
+                          generation == liveVisibility.generation, search.isStepping else { return }
+                    scroll.scrollTo("paragraph-\(index)", anchor: .center)
                 }
             }
             .onChange(of: isEditingListenNote) { _, isEditing in
                 guard isEditing else { return }
+                followState.userDidScroll()
                 scroll.scrollTo(ListenNoteSection.editorScrollID, anchor: .top)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
@@ -1040,13 +1210,21 @@ private struct EpisodeCaptionsPane: View {
     @ViewBuilder
     private var captionToolbar: some View {
         VStack(spacing: 0) {
-            if searchBarExpanded || !searchQuery.isEmpty {
-                HStack(spacing: 10) {
+            if search.expanded {
+                HStack(spacing: 4) {
+                    Button(action: onScrollToListenNote) {
+                        Image(systemName: "square.and.pencil").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("跳到听后感")
+                    .accessibilityIdentifier("player.captions.scrollToListenNote")
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 14))
                             .foregroundStyle(WarmPaperColor.inkSecondary)
-                        TextField(episode.isTextReading ? "在本篇正文中搜词" : "在本集字幕中搜词", text: $searchQuery)
+                        TextField(episode.isTextReading ? "在本篇正文中搜词" : "在本集字幕中搜词", text: Binding(get: { searchQuery }, set: {
+                            search.edit($0)
+                            followState.userDidScroll()
+                        }))
                             .font(.subheadline)
                             .foregroundStyle(WarmPaperColor.inkPrimary)
                             .textInputAutocapitalization(.never)
@@ -1062,7 +1240,8 @@ private struct EpisodeCaptionsPane: View {
                             .accessibilityIdentifier("player.captions.search")
                         if !searchQuery.isEmpty {
                             Button {
-                                searchQuery = ""
+                                search.edit("")
+                                followState.userDidScroll()
                                 searchFieldFocused = true
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
@@ -1081,13 +1260,12 @@ private struct EpisodeCaptionsPane: View {
                     .background(WarmPaperColor.bgSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                     Button("取消") {
-                        searchQuery = ""
+                        search.cancel()
                         pendingSearchFocus = false
                         searchFieldFocused = false
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            searchBarExpanded = false
-                        }
+                        followState.readingIntent += 1
                     }
+                    .accessibilityIdentifier("player.captions.search.cancel")
                     .font(.subheadline)
                     .fixedSize()
                     .warmPaperControlTarget()
@@ -1099,7 +1277,7 @@ private struct EpisodeCaptionsPane: View {
             } else {
                 HStack(spacing: 8) {
                     if showsSearchBar && !typeSize.isAccessibilitySize {
-                        Text(episode.isTextReading ? "正文" : "本集译稿")
+                        Text(words.toolbar)
                             .font(WarmPaperFont.meta())
                             .foregroundStyle(WarmPaperColor.inkSecondary)
                             .lineLimit(1)
@@ -1131,7 +1309,7 @@ private struct EpisodeCaptionsPane: View {
                         Button {
                             pendingSearchFocus = true
                             withAnimation(.easeInOut(duration: 0.16)) {
-                                searchBarExpanded = true
+                                search.expanded = true
                             }
                         } label: {
                             Image(systemName: "magnifyingglass")
@@ -1152,10 +1330,12 @@ private struct EpisodeCaptionsPane: View {
     }
 
     private func searchResultsSection(reading: PlayerReading) -> some View {
-        let hits = searchHits
+        let hits = search.hits
         return LazyVStack(alignment: .leading, spacing: 10) {
 
-            if hits.isEmpty {
+            if search.pending || completedKey != searchKey {
+                Text("正在搜索…")
+            } else if hits.isEmpty {
                 Text(
                     episode.isTextReading
                         ? "本篇正文中未找到「\(EpisodeTranscriptSearch.normalizedQuery(searchQuery))」。"
@@ -1172,7 +1352,8 @@ private struct EpisodeCaptionsPane: View {
                     .accessibilityIdentifier("player.captions.search.count")
                 ForEach(hits) { hit in
                     Button {
-                        searchBarExpanded = false
+                        guard completedKey == searchKey else { return }
+                        searchFieldFocused = false
                         onSelectSearchHit(hit)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -1182,22 +1363,26 @@ private struct EpisodeCaptionsPane: View {
                                         .font(WarmPaperFont.timecode())
                                         .foregroundStyle(WarmPaperColor.accentPrimary)
                                 } else {
-                                    Text(episode.isTextReading ? "正文" : "译稿")
+                                    Text(words.noun)
                                         .font(.caption.weight(.medium))
                                         .foregroundStyle(WarmPaperColor.inkSecondary)
                                 }
                                 Spacer(minLength: 0)
                             }
-                            Text(hit.text)
+                            if hit.canSeek && (captionJumpBlocked || !pageReady || !canSeekEpisodeRuntime) {
+                                Text(episode.unavailableReasonLabel ?? captionJumpBlockedReason ?? "本集暂不支持跳听")
+                                    .font(.footnote)
+                                    .foregroundStyle(WarmPaperColor.inkSecondary)
+                            }
+                            highlighted(hit.text)
                                 .font(.subheadline)
                                 .foregroundStyle(WarmPaperColor.inkPrimary)
                                 .lineSpacing(4)
                                 .multilineTextAlignment(.leading)
                             if let secondary = hit.secondaryText {
-                                Text(secondary)
+                                highlighted(secondary)
                                     .font(.footnote)
                                     .foregroundStyle(WarmPaperColor.inkSecondary)
-                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                                     .multilineTextAlignment(.leading)
                             }
                         }
@@ -1214,6 +1399,7 @@ private struct EpisodeCaptionsPane: View {
                                     || !episode.isPlayableNow
                                     || player.errorText != nil
                                     || !player.isCurrent(episode)
+                                    || !pageReady || !canSeekEpisodeRuntime
                             )
                     )
                     .opacity(
@@ -1224,6 +1410,7 @@ private struct EpisodeCaptionsPane: View {
                                         && episode.isPlayableNow
                                         && player.errorText == nil
                                         && player.isCurrent(episode)
+                                        && pageReady && canSeekEpisodeRuntime
                                 )
                         ) ? 1 : 0.35
                     )
@@ -1268,7 +1455,7 @@ private struct EpisodeCaptionsPane: View {
                     Button {
                         onJumpPick(pick, reading)
                     } label: {
-                        WarmPaperTimedRow(seconds: pick.tStart, emphasized: true) {
+                        WarmPaperTimedRow(seconds: pick.tStart, hasHours: hasHours, emphasized: true) {
                             Text(pick.node.viewpointText)
                                 .font(.subheadline)
                                 .foregroundStyle(WarmPaperColor.inkPrimary)
@@ -1342,7 +1529,8 @@ private struct EpisodeCaptionsPane: View {
             hasLines: hasLines,
             canSeekLines: linesSeekable && !captionJumpBlocked,
             hasSeekableTranscript: reading.hasSeekableTranscript,
-            isTextReading: episode.isTextReading
+            isTextReading: episode.isTextReading,
+            isChineseOriginal: episode.declaresChineseOriginal
         ), !dismissedCaptionTip {
             HStack(spacing: 8) {
                 Text(hintText)
@@ -1426,12 +1614,13 @@ private struct EpisodeCaptionsPane: View {
 
         if hasLines {
             if hasNodes {
-                Text(episode.isTextReading ? "全文" : "中文译稿")
+                Text(words.heading)
                     .font(WarmPaperFont.sectionHeader())
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .padding(.top, 10)
             }
-            ForEach(Array(reading.lines.enumerated()), id: \.offset) { index, line in
+            ForEach(reading.lines.indices, id: \.self) { index in
+                let line = reading.lines[index]
                 let anchor = "paragraph-\(index)"
                 let isActive = currentID == anchor
                 if linesSeekable, let seconds = line.seekSeconds {
@@ -1440,8 +1629,8 @@ private struct EpisodeCaptionsPane: View {
                         guard !captionJumpBlocked else { return }
                         onJumpLine(line, reading)
                     } label: {
-                        WarmPaperTimedRow(seconds: seconds, emphasized: isActive) {
-                            Text(line.displayText)
+                        WarmPaperTimedRow(seconds: seconds, hasHours: hasHours, emphasized: isActive) {
+                            passage(line.displayText, anchor: anchor)
                                 .font(WarmPaperFont.readingBody())
                                 .foregroundStyle(WarmPaperColor.inkPrimary)
                                 .lineSpacing(6)
@@ -1470,6 +1659,20 @@ private struct EpisodeCaptionsPane: View {
                     .accessibilityIdentifier("player.reading.paragraph.\(index)")
                     .accessibilityValue(isActive ? "当前段" : "")
                     .accessibilityHint(captionJumpHint)
+                } else if search.hasQuery {
+                    passage(line.displayText, anchor: anchor)
+                        .font(WarmPaperFont.readingBody())
+                        .foregroundStyle(WarmPaperColor.inkPrimary)
+                        .lineSpacing(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                        .onLongPressGesture(minimumDuration: 0.45) {
+                            onOpenLineSheet(index, line, reading)
+                        }
+                        .id("paragraph-\(index)")
+                        .accessibilityIdentifier("player.reading.paragraph.\(index)")
+                        .accessibilityHint("长按打开句级底栏")
                 } else {
                     Text(line.displayText)
                         .font(WarmPaperFont.readingBody())
@@ -1508,13 +1711,13 @@ private struct EpisodeCaptionsPane: View {
 
     @ViewBuilder
     private func nodeRowLabel(node: ListenViewpoint, isActive: Bool) -> some View {
-        let label = Text(node.viewpointText)
+        let label = passage(node.viewpointText, anchor: node.id)
             .font(WarmPaperFont.readingBody())
             .foregroundStyle(WarmPaperColor.inkPrimary)
             .lineSpacing(6)
             .multilineTextAlignment(.leading)
         if let seconds = node.tStart, seconds.isFinite, seconds >= 0 {
-            WarmPaperTimedRow(seconds: seconds, emphasized: isActive) { label }
+            WarmPaperTimedRow(seconds: seconds, hasHours: hasHours, emphasized: isActive) { label }
         } else {
             label.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1523,9 +1726,10 @@ private struct EpisodeCaptionsPane: View {
     // 「回到当前」只滚动正文，不改变收听位置。
     @ViewBuilder
     private func floatingReturnBar(scroll: ScrollViewProxy) -> some View {
-        if !isSearching, let activeID = activeCaptionID,
+        if !search.showResults, !isEditingListenNote, pendingSentenceQuote == nil, let activeID = activeCaptionID,
            followState.showsBackToCurrentButton(activeID: activeID) {
             Button {
+                search.outlined = false
                 followState.returnToCurrent()
                 withAnimation {
                     scroll.scrollTo(activeID, anchor: .center)

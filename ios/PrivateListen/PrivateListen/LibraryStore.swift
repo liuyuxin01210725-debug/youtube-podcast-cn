@@ -66,6 +66,7 @@ final class LibraryStore: ObservableObject {
         let localCopy: Bool
         let revision: MediaRevision
         let declaredArtwork: String?
+        let original: EpisodeRecord?
     }
 
     private struct VerificationSignature: Equatable {
@@ -96,6 +97,7 @@ final class LibraryStore: ObservableObject {
         let revisionFiles: Set<String>
         let artworkFile: String?
         let previousAudioCheck: PreviousAudioCheck?
+        let originalVerified: Bool
         let verifiedPreviousAudio: Bool
     }
 
@@ -779,6 +781,7 @@ final class LibraryStore: ObservableObject {
         if episode.unavailableReason != nil || episode.mediaRevision == nil {
             return true
         }
+        if episode.declaresChineseOriginal && !episode.originalVerified { return false }
         if previousAudioChecks[episode.mediaKey] != nil { return false }
         guard let spec = revisionSpecsByKey[episode.mediaKey] else {
             return true
@@ -874,7 +877,7 @@ final class LibraryStore: ObservableObject {
 
     private func scheduleBackgroundVerification(root: URL, episodes: [Episode]) {
         let pending = episodes.filter { episode in
-            episode.unavailableReason == nil
+            episode.unavailableReason == nil && !episode.downloading
                 && episode.mediaRevision != nil
                 && revisionSpecsByKey[episode.mediaKey] != nil
                 && !isEpisodeVerified(episode)
@@ -957,11 +960,13 @@ final class LibraryStore: ObservableObject {
         }
         let old = episodes[index]
         let changed = old.unavailableReason != outcome.unavailableReason
+            || old.originalVerified != outcome.originalVerified
             || old.revisionFiles != outcome.revisionFiles
             || old.artworkFile != outcome.artworkFile
 
         var updated = old
         updated.unavailableReason = outcome.unavailableReason
+        updated.originalVerified = outcome.originalVerified
         updated.revisionFiles = outcome.revisionFiles
         updated.artworkFile = outcome.artworkFile
 
@@ -1025,6 +1030,31 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    nonisolated private static func originalMatches(_ record: EpisodeRecord, folder: URL, verified: Set<String>) -> Bool {
+        guard let revision = record.mediaRevision, let id = record.id, revision.isValid(for: id),
+              verified == Set(revision.files.keys), verified.isSuperset(of: Episode.originalFiles),
+              let data = try? Data(contentsOf: LibrarySnapshot.path("episode.json", in: folder)),
+              let object = try? JSONDecoder.privateListen().decode(EpisodeRecord.self, from: data),
+              object.id == id, record.sourceJobId == id, object.sourceJobId == id,
+              object.title == record.title, object.show == record.show, object.createdAt == record.createdAt,
+              object.artwork == record.artwork, object.artworkKind == record.artworkKind,
+              record.youtubeId == nil, object.youtubeId == nil, record.manifest == nil, object.manifest == nil,
+              record.pendingUnits == nil, object.pendingUnits == nil,
+              verified == Episode.originalFiles.union(record.artwork.map { [$0] } ?? []),
+              object.durationSec == record.durationSec, object.guests == record.guests, object.file == "output.mp3",
+              object.audioKind == "original_zh", object.language == "zh", object.transcriptStatus == "machine_transcribed",
+              !object.declaresPendingTranscript, object.contentType == nil, object.mediaRevision == nil,
+              let raw = try? Data(contentsOf: LibrarySnapshot.path("render-identity.json", in: folder)),
+              let render = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
+              render["render_mode"] as? String == "original_zh", render["audio_kind"] as? String == "original_zh",
+              render["asr_language"] as? String == "zh",
+              render["audio_sha256"] as? String == revision.files["output.mp3"],
+              render["document_sha256"] as? String == revision.files["document.json"],
+              render["source_identity_sha256"] as? String == revision.files["source-identity.json"],
+              let sides = render["sidecar_sha256"] as? [String: String] else { return false }
+        return sides == revision.files.filter { Episode.originalFiles.subtracting(MediaRevision.requiredFiles).contains($0.key) }
+    }
+
     nonisolated private static func performVerification(
         episodeID: String,
         mediaKey: String,
@@ -1057,6 +1087,8 @@ final class LibraryStore: ObservableObject {
         let unavailableReason: Episode.UnavailableReason?
         if !verified.contains("output.mp3") {
             unavailableReason = .audio
+        } else if let record = spec.original, !originalMatches(record, folder: spec.folder, verified: verified) {
+            unavailableReason = .revision
         } else if !MediaRevision.requiredFiles.isSubset(of: verified) {
             unavailableReason = .revision
         } else {
@@ -1079,6 +1111,7 @@ final class LibraryStore: ObservableObject {
             revisionFiles: verified,
             artworkFile: artworkFile,
             previousAudioCheck: previousAudioCheck,
+            originalVerified: spec.original != nil && unavailableReason == nil,
             verifiedPreviousAudio: verifiedPreviousAudio
         )
     }
@@ -1322,8 +1355,17 @@ final class LibraryStore: ObservableObject {
             var revisionFiles: Set<String>?
             let declaredArtwork = EpisodeArtwork.file(record.artwork, kind: record.artworkKind)
             var artworkFile = declaredArtwork
+            let original = record.audioKind == "original_zh"
+            var originalVerified = false
             var resolvedFolder: URL?
             do {
+                if original || record.transcriptStatus == "machine_transcribed" {
+                    guard original, record.id == id, EpisodeID.isSafe(id), record.file == "output.mp3",
+                          record.language == "zh", record.transcriptStatus == "machine_transcribed",
+                          !record.declaresPendingTranscript, record.contentType == nil,
+                          let d = record.durationSec, d.isFinite, d > 0, let revision, revision.isValid(for: id),
+                          Episode.originalFiles.isSubset(of: revision.files.keys) else { throw LibrarySnapshotError.invalidCatalog }
+                }
                 guard !snapshot.invalidRevisionIDs.contains(id) else { throw LibrarySnapshotError.invalidCatalog }
                 let folder = try LibrarySnapshot.path(revision?.path ?? "episodes/\(id)", in: root, directory: true)
                 resolvedFolder = folder
@@ -1337,10 +1379,17 @@ final class LibraryStore: ObservableObject {
                         mode: effectiveMode
                     )
                     revisionFiles = verified
-                    if !verified.contains("output.mp3") {
+                    if original, !localCopy, revision.files.keys.contains(where: {
+                        CloudFile.isWaiting(folder.appendingPathComponent($0))
+                    }) {
+                        downloading = true
+                    } else if !verified.contains("output.mp3") {
                         unavailableReason = .audio
                     } else if !MediaRevision.requiredFiles.isSubset(of: verified) {
                         unavailableReason = .revision
+                    } else if original, case .full = effectiveMode {
+                        originalVerified = originalMatches(record, folder: folder, verified: verified)
+                        if !originalVerified { throw LibrarySnapshotError.incompleteRevision }
                     }
                 } else if !LocalAudio.isPlayable(audioURL) {
                     if !localCopy && (CloudFile.isWaiting(audioURL) || CloudFile.isWaiting(folder)) {
@@ -1403,6 +1452,8 @@ final class LibraryStore: ObservableObject {
                 unavailableReason: unavailableReason,
                 legacyCompanions: companions,
                 audioKind: record.audioKind,
+                language: record.language, transcriptStatus: record.transcriptStatus, contentType: record.contentType,
+                originalVerified: originalVerified,
                 hasChineseRenderSidecar: hasChineseRenderSidecar
             )
             if unavailableReason == nil, let revision, let resolvedFolder, episode.mediaRevision != nil {
@@ -1411,7 +1462,7 @@ final class LibraryStore: ObservableObject {
                     folder: resolvedFolder,
                     localCopy: localCopy,
                     revision: revision,
-                    declaredArtwork: declaredArtwork
+                    declaredArtwork: declaredArtwork, original: original ? record : nil
                 )
             }
             return episode
@@ -1467,6 +1518,7 @@ struct EpisodeRecord: Decodable {
     var artworkKind: String?
     var language: String?
     var audioKind: String?
+    var contentType: String?
     var transcriptStatus: String?
     var status: String?
     var transcript: String?

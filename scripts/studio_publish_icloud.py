@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import studio_original_pending as original_pending
+import studio_original_zh as zh
 from library_write_guard import (
     CatalogBaseline,
     CatalogWriteGuardError,
@@ -893,6 +894,10 @@ def _record_identity(item: dict) -> str | None:
     return next((item[key] for key in ('id', 'episode_id', 'source_job_id') if item.get(key) is not None), None)
 
 
+class OriginalRollbackError(PublishError):
+    """Keep the recovery snapshot when the new catalog cannot be rolled back."""
+
+
 def _write_snapshot(
     listing: Path,
     prior: dict,
@@ -902,6 +907,7 @@ def _write_snapshot(
     baseline: CatalogBaseline | None = None,
     allowed_temp_names: frozenset[str] = frozenset(),
     v2_write: bool = False,
+    original_commit: bool = False,
     tx_id: str | None = None,
     request_digest: str | None = None,
 ):
@@ -986,8 +992,21 @@ def _write_snapshot(
             allowed_temp_names=allowed_temp_names,
             sync_dir=_sync_dir,
         )
-    except CatalogWriteGuardError as error:
-        raise PublishError(str(error)) from None
+    except BaseException as error:
+        if original_commit:
+            try:
+                if listing.is_file() and _read_library_bytes(listing) == payload_bytes:
+                    if old_index is None:
+                        listing.unlink()
+                        _sync_dir(listing.parent)
+                    else:
+                        zh.write(listing, old_index)
+                        zh.check(_read_library_bytes(listing) == old_index, '索引回滚失败')
+            except Exception as rollback:
+                raise OriginalRollbackError('索引回滚失败，已保留快照') from rollback
+        if isinstance(error, CatalogWriteGuardError):
+            raise PublishError(str(error)) from None
+        raise
     return payload
 
 
@@ -1050,9 +1069,47 @@ def _compute_text_script_sha256(segments: list[dict]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+
+def _original_signal(row):
+    return (row.get('kind') == 'original_zh_audio' or row.get('content_type') == 'podcast_original_zh'
+            or row.get('audio_kind') == 'original_zh' or row.get('render_mode') == 'original_zh'
+            or 'asr_fingerprint' in row or row.get('transcript_status') == 'machine_transcribed')
+
+
+def _pending_signal(row):
+    return (row.get('audio_kind') == 'original_audio' or row.get('transcript_status') == 'asr_unreviewed'
+            or row.get('status') == 'pending_review' or row.get('transcript') == 'transcript.pending.json')
+
+
+def _original_job(job):
+    if (job.parent.name == 'ready' or (job.parent.name == 'jobs'
+            and (job.parent.parent / '.p0-lite-isolated').exists()) or any((job / n).exists() or (job / n).is_symlink()
+            for n in (zh.PREP, zh.PACKAGE, 'prepared.json', 'asr-manifest.json', 'package-preflight.json'))):
+        return True
+    for name in (*RENDER_FILES, 'metadata.json', 'episode.json'):
+        path = job / name
+        # Legacy refresh treats a linked metadata file as absent. Never follow it.
+        if name == 'metadata.json' and path.is_symlink():
+            continue
+        if path.exists() or path.is_symlink():
+            try:
+                if _original_signal(zh.load(path)):
+                    return True
+            except (ValueError, OSError, TypeError):
+                if path.is_symlink() or not path.is_file() or re.search(
+                        b'original_zh|asr_fingerprint|machine_transcribed', path.read_bytes()):
+                    return True
+    return False
+
+
+def _validate_original_zh_render(folder, anchor, job, duration):
+    try:
+        return zh.validate_render(folder, anchor, job, duration)
+    except Exception as exc:
+        raise PublishError(f'原声凭证校验失败：{exc}') from exc
+
+
 def _classify_render_mode(document: dict, source_identity: dict, receipt: dict, task_dir: Path) -> str:
-    """Three-state routing: strict bilateral+document match for text_local_tts,
-    fail-closed BLOCK on any mixed/conflicting signals, otherwise 100% podcast path."""
     has_text_source = source_identity.get('kind') == 'text_snapshot'
     has_text_doc = (
         document.get('source_kind') == 'text_snapshot'
@@ -1064,6 +1121,20 @@ def _classify_render_mode(document: dict, source_identity: dict, receipt: dict, 
         or receipt.get('backend') == 'macos-say-local'
     )
     any_text_signal = has_text_source or has_text_doc or has_text_receipt
+    if _original_job(task_dir) or any(map(_original_signal, (document, source_identity, receipt))):
+        if (any_text_signal or source_identity.get('kind') != 'original_zh_audio'
+                or document.get('content_type') != 'podcast_original_zh'
+                or document.get('audio_kind') != 'original_zh' or document.get('language') != 'zh'
+                or document.get('timeline_basis') != zh.TIMELINE
+                or document.get('transcript_status') != 'machine_transcribed'
+                or receipt.get('render_mode') != 'original_zh' or receipt.get('audio_kind') != 'original_zh'
+                or receipt.get('asr_model') != zh.WHISPER_ZH_MODEL or receipt.get('asr_revision') != zh.WHISPER_ZH_REVISION
+                or receipt.get('asr_language') != 'zh' or not _is_hex64(receipt.get('asr_fingerprint'))
+                or any(k in receipt for k in ('edge_input_version','edge_input','request_id','sdk_receipts',
+                                              'timeline','voice','backend','measured_segments'))
+                or (task_dir / 'transcript.pending.json').exists() or (task_dir / 'episode.json').exists()):
+            raise PublishError('原声凭证缺失或混用')
+        return 'original_zh'
     if not any_text_signal:
         return 'podcast'
 
@@ -1119,13 +1190,13 @@ def _probe_audio_metrics(mp3_path: Path) -> dict:
     return {'duration_sec': duration_sec, 'sample_rate': sample_rate, 'channels': channels}
 
 
-def _detect_audio_max_volume_db(mp3_path: Path) -> float:
+def _detect_audio_max_volume_db(mp3_path: Path, *, timeout=120) -> float:
     ffmpeg = shutil.which('ffmpeg')
     if not ffmpeg:
         raise PublishError('本机缺少 ffmpeg，无法核验成片非静音')
     result = subprocess.run(
         [ffmpeg, '-v', 'info', '-i', str(mp3_path), '-af', 'volumedetect', '-f', 'null', '-'],
-        capture_output=True, text=True, timeout=120, check=False,
+        capture_output=True, text=True, timeout=timeout, check=False,
     )
     if result.returncode != 0:
         raise PublishError('ffmpeg 音量检测失败，禁止发布')
@@ -1398,6 +1469,8 @@ def _validate_render(folder: Path, config: dict, duration_sec: float | None, *, 
     except (ValueError, OSError, TypeError, KeyError, AttributeError, RecursionError):
         raise PublishError('新版音频、译稿或合成时轴无法核验') from None
     mode = _classify_render_mode(document, identity, receipt, anchor_dir if anchor_dir is not None else folder)
+    if mode == 'original_zh':
+        return _validate_original_zh_render(folder, anchor_dir or folder, anchor_dir or folder, duration_sec)
     if mode == 'text_local_tts':
         return _validate_text_local_tts_render(
             folder,
@@ -1491,12 +1564,18 @@ def segment_integrity(src, job, *, ffprobe, stream, source_hash):
     item = {'code': 'segment_integrity'}
     receipt_path = job / 'render-identity.json'
     if not receipt_path.exists() and not receipt_path.is_symlink():
+        if _original_job(job):
+            return {**item, 'severity': 'BLOCK', 'reason': '缺少原声凭证'}
         return {**item, 'severity': 'REVIEW', 'reason': '缺少逐段 SDK 请求收据，待核'}
     try:
         config_path = job / 'config.json'
         config = (decode_json_object(original_pending.read_bytes(config_path))
                   if config_path.exists() or config_path.is_symlink() else {})
         render_result = _validate_render(job, config, None, require_segments=True)
+        if isinstance(render_result, dict) and render_result.get('mode') == 'original_zh':
+            if src != job / AUDIO_NAME or source_hash != render_result['audio_sha256']:
+                raise PublishError('原声成片未绑定')
+            return {**item, **render_result, 'severity': 'CLEAR', 'reason': '成片与机转句轴一致，仍需人耳'}
         if isinstance(render_result, dict) and render_result.get('mode') == 'text_local_tts':
             if src != job / AUDIO_NAME or render_result['audio_sha256'] != source_hash:
                 raise PublishError('文本合成凭证未绑定本次所检成片')
@@ -1534,12 +1613,12 @@ def segment_integrity(src, job, *, ffprobe, stream, source_hash):
         return {**item, 'severity': 'BLOCK', 'reason': reason}
 
 
-def _validate_revision_audio(path):
+def _validate_revision_audio(path, *, timeout=120):
     try:
         result = subprocess.run(
             ['ffmpeg', '-v', 'error', '-xerror', '-f', 'mp3', '-i', str(path),
              '-map', '0:a:0', '-f', 'null', '-'],
-            capture_output=True, timeout=120, check=False,
+            capture_output=True, timeout=timeout, check=False,
         )
         if result.returncode == 0:
             return
@@ -1591,11 +1670,14 @@ def _publish_revision(
     stage,
     *,
     old_index,
+    checked=None,
     baseline: CatalogBaseline | None = None,
     allowed_temp_names: frozenset[str] = frozenset(),
 ):
     ident = record['id']
     files = _revision_files(stage)
+    if checked is not None and checked != files:
+        raise PublishError('最终文件已被替换')
     revision = original_pending.digest(original_pending.json_bytes(files))
     parent = library / 'objects'
     if parent.resolve() != parent:
@@ -1604,51 +1686,80 @@ def _publish_revision(
     final = parent / revision
     if final.is_symlink() or (final.exists() and (not final.is_dir() or _revision_files(final) != files)):
         raise PublishError('已有修订对象与发布内容不一致')
-    if not final.exists():
-        for name in files:
-            with original_pending.open_regular(stage / name) as asset:
-                os.fsync(asset.fileno())
-        _sync_dir(stage)
-        stage.rename(final)
-    for folder in (parent, library):
-        _sync_dir(folder)
-    listing = library / 'library.json'
-    if not (listing.exists() or listing.is_symlink()):
-        actual = None
-    else:
-        try:
-            actual = _read_library_bytes(listing)
-        except (OSError, original_pending.IntakeError):
-            raise PublishError('无法读取现有资料库索引') from None
-    if actual != old_index:
-        raise PublishError('资料库索引已变化，请重新核对再发布')
-    old_record = records.get(ident, {})
-    # Keep unrelated extensions. Listening marks are bound to the old media.
-    inherited = {key: value for key, value in old_record.items()
-                 if key not in ('resume_seconds', 'resume_sec', 'position_seconds', 'playback_progress',
-                                'artwork', 'artwork_kind')}
-    if current is None or ident not in records:
-        previous_path = ''
-    elif final == current:
-        previous_path = old_record['media_revision']['previous_path']
-    else:
-        previous_path = current.relative_to(library).as_posix()
-    row = {**inherited, **record, 'media_revision': {
-        'sha256': revision, 'path': final.relative_to(library).as_posix(), 'files': files,
-        'previous_path': previous_path,
-        'resume_policy': 'reset_unmapped',
-    }}
-    _write_snapshot(
-        listing,
-        prior,
-        {**records, ident: row},
-        old_index=old_index,
-        baseline=baseline,
-        allowed_temp_names=allowed_temp_names,
-        v2_write=True,
-    )
-    return final, row
+    created = not final.exists()
+    try:
+        if not final.exists():
+            for name in files:
+                with original_pending.open_regular(stage / name) as asset:
+                    os.fsync(asset.fileno())
+            _sync_dir(stage)
+            stage.rename(final)
+        for folder in (parent, library):
+            _sync_dir(folder)
+        listing = library / 'library.json'
+        if not (listing.exists() or listing.is_symlink()):
+            actual = None
+        else:
+            try:
+                actual = _read_library_bytes(listing)
+            except (OSError, original_pending.IntakeError):
+                raise PublishError('无法读取现有资料库索引') from None
+        if actual != old_index:
+            raise PublishError('资料库索引已变化，请重新核对再发布')
+        old_record = records.get(ident, {})
+        # Keep unrelated extensions. Listening marks are bound to the old media.
+        inherited = {key: value for key, value in old_record.items()
+                     if key not in ('resume_seconds', 'resume_sec', 'position_seconds', 'playback_progress',
+                                    'artwork', 'artwork_kind')}
+        if checked:
+            for key in ('content_type','title_status','youtube_id','source_url','status','transcript',
+                        'media_revision','progress','finished','replaySeconds','resume_policy','source_kind',
+                        'source_title','thumbnail_url','transcript_segments','asr_status','media_key'):
+                inherited.pop(key, None)
+        if current is None or ident not in records:
+            previous_path = ''
+        elif final == current:
+            previous_path = old_record['media_revision']['previous_path']
+        else:
+            previous_path = current.relative_to(library).as_posix()
+        row = {**inherited, **record, 'media_revision': {
+            'sha256': revision, 'path': final.relative_to(library).as_posix(), 'files': files,
+            'previous_path': previous_path,
+            'resume_policy': 'reset_unmapped',
+        }}
+        if checked is not None:
+            forbidden = {'content_type', 'youtube_id', 'status', 'transcript', 'title_status'}
+            zh.check(not forbidden.intersection(row) and _original_signal(row) and not _pending_signal(row)
+                     and _revision_files(final) == checked, '提交前原声身份或文件变化')
+        _write_snapshot(
+            listing,
+            prior,
+            {**records, ident: row},
+            old_index=old_index,
+            baseline=baseline,
+            allowed_temp_names=allowed_temp_names,
+            v2_write=True,
+            original_commit=checked is not None,
+        )
+        return final, row
 
+    except BaseException:
+        if checked and created and final.is_dir() and not stage.exists():
+            listing = library / 'library.json'
+            actual = _read_library_bytes(listing) if listing.exists() else None
+            unreferenced = actual == old_index
+            if not unreferenced and actual:
+                try:
+                    _, concurrent = decode_catalog_bytes(actual, id_pattern=_JOB_ID)
+                    relative = final.relative_to(library).as_posix()
+                    unreferenced = all(relative not in (rev.get('path'), rev.get('previous_path'))
+                                       for item in concurrent.values() for rev in [item.get('media_revision', {})])
+                except (CatalogWriteGuardError, ValueError, AttributeError):
+                    # A malformed concurrent index cannot prove this object is unused.
+                    unreferenced = False
+            if unreferenced and _revision_files(final) == checked:
+                shutil.rmtree(final)
+        raise
 
 
 def _require_audio_preflight(src, job):
@@ -1711,7 +1822,27 @@ def _record_untranslated_first_publish(job: Path) -> None:
     print('私人听：已显式允许英文首发标题。', file=sys.stderr)
 
 
-def publish_job(job_dir, library_root=None, *, allow_untranslated_title: bool | None = None) -> dict:
+
+def publish_job(job_dir, library_root=None, *, allow_untranslated_title: bool | None = None, no_device=False) -> dict:
+    job = Path(job_dir).expanduser()
+    if not (_original_job(job.absolute()) or _original_job(job.resolve())):
+        return _publish(job_dir, library_root, allow_untranslated_title=allow_untranslated_title)
+    try:
+        zh.check(no_device is True and library_root and not allow_untranslated_title and job.is_absolute(),
+                 '原声仅允许 --library-root R/library --no-device')
+        library = Path(library_root)
+        zh.check(job == zh.canonical(job) and job.parent.name == 'ready'
+                 and library == job.parents[1] / 'library' and library == zh.canonical(library), '隔离路径')
+        with zh.locked(job.parents[1] / 'jobs' / job.name):
+            permit = zh.permit(job, library)
+            return _publish(job, library, allow_untranslated_title=False, permit=permit)
+    except PublishError:
+        raise
+    except Exception as error:
+        raise PublishError(f'原声发布失败：{error}') from error
+
+
+def _publish(job_dir, library_root, *, allow_untranslated_title, permit=None):
     """Publish a staged render. A same-ID revision only switches the catalog."""
     job = Path(job_dir).expanduser().resolve()
     if not job.is_dir() or job.is_symlink():
@@ -1733,6 +1864,9 @@ def publish_job(job_dir, library_root=None, *, allow_untranslated_title: bool | 
     except OSError as error:
         raise PublishError(f'无法创建 iCloud 资料库：{error}') from error
     preflight = _require_audio_preflight(src, job)
+    if permit:
+        zh.clear(preflight, job)
+        zh.check(permit == zh.permit(job, library), '预检后代次已变化')
     receipt_sha = next((row.get('receipt_sha256') for row in (preflight or {}).get('findings', ())
                         if row.get('code') == 'segment_integrity'), None)
     try:
@@ -1741,10 +1875,14 @@ def publish_job(job_dir, library_root=None, *, allow_untranslated_title: bool | 
             try:
                 episode_dir, record, used_untranslated_escape = _publish_job_locked(
                     job, src, library, snap=snap, receipt_sha=receipt_sha,
-                    allow_untranslated_title=allow_untranslated_title,
+                    allow_untranslated_title=allow_untranslated_title, permit=permit,
                 )
-            finally:
+            except OriginalRollbackError:
+                raise
+            except BaseException:
                 _discard_library_snapshot(snap)
+                raise
+            _discard_library_snapshot(snap)
     except (OSError, original_pending.IntakeError) as error:
         raise PublishError(f'写入节目清单失败：{error}') from error
     if used_untranslated_escape:
@@ -1782,7 +1920,49 @@ def _has_seekable_published_transcript(
     return True
 
 
-def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untranslated_title=None):
+
+def _verify_original_baseline(library, records, job):
+    for ident, row in records.items():
+        folder = _current_episode_dir(library, ident, row)
+        episode = zh.load(folder / 'episode.json')
+        zh.check(episode.get('id') == ident, '旧集编号')
+        for name in (AUDIO_NAME, row.get('file'), row.get('artwork'), row.get('transcript'),
+                     episode.get('artwork'), episode.get('transcript')):
+            if name:
+                zh.check(Path(name).name == name, '旧集附件路径')
+                zh.regular(folder / name)
+        if row.get('manifest'):
+            name = row['manifest']
+            zh.check(Path(name).name == name and episode.get('manifest') == name, '旧清单路径')
+            manifest = zh.load(folder / name)
+            hashes = manifest['sha256']
+            zh.check(manifest['episode_id'] == ident and {AUDIO_NAME, 'episode.json'} <= hashes.keys()
+                     and all(Path(n).name == n and zh.sha(folder / n) == h for n, h in hashes.items()),
+                     '旧清单损坏')
+        rev = row.get('media_revision')
+        if rev:
+            files = _revision_files(folder)
+            zh.check(files == rev['files'] and original_pending.digest(original_pending.json_bytes(files)) == rev['sha256'],
+                     '旧修订损坏')
+        if ident != job.name:
+            continue
+        src, doc, render = [zh.load(folder / n) for n in (zh.SRC, zh.DOC, zh.RENDER)]
+        zh.check(rev and zh.ASSETS <= files.keys() and all(map(_original_signal, (row, episode, src, doc, render)))
+                 and not any(map(_pending_signal, (row, episode, src, doc, render)))
+                 and not (folder / 'transcript.pending.json').exists()
+                 and all(obj.get('audio_kind') == 'original_zh' and obj.get('language') == 'zh'
+                         and obj.get('transcript_status') == 'machine_transcribed' and 'content_type' not in obj
+                         for obj in (row,episode)), '同编号原声身份不一致')
+        incoming = zh.load(job / zh.SRC)
+        zh.check(all(src[k] == incoming[k] for k in ('source_sha256','source_url','show'))
+                 and row['show'] == episode['show'] == src['show'], '来源变化请换编号')
+        tr = zh.validate_anchors(folder, ident, files[AUDIO_NAME], zh.probe(folder/AUDIO_NAME)[0])
+        zh.check(doc == zh.document(tr) and render['document_sha256'] == files[zh.DOC]
+                 and render['source_identity_sha256'] == files[zh.SRC] and render['audio_sha256'] == files[AUDIO_NAME]
+                 and render['sidecar_sha256'] == {n:files[n] for n in zh.SIDES}, '旧原声凭证不符')
+
+
+def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untranslated_title=None, permit=None):
     job_id = job.name
     listing = library / 'library.json'
     baseline = _read_library_baseline(listing)
@@ -1796,6 +1976,12 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
     old_record = records.get(job_id, {})
     has_revision = 'media_revision' in old_record
     current = _current_episode_dir(library, job_id, old_record)
+    if permit:
+        if job_id not in records and (current.exists() or current.is_symlink()):
+            raise PublishError('同编号孤立目录')
+        _verify_original_baseline(library, records, job)
+    elif _original_signal(old_record) or _original_job(current):
+        raise PublishError('原声同编号禁止跨类型覆盖')
     current_transcript = current / TRANSCRIPT_FILE
     current_has_transcript = current_transcript.is_file() and not current_transcript.is_symlink()
     if has_revision:
@@ -1853,7 +2039,10 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
             if (job / 'config.json').exists() and not isinstance(config, dict):
                 raise PublishError('任务配置无效')
             _validate_render(stage, config or {}, record['duration_sec'], anchor_dir=job)
-            _validate_revision_audio(stage / AUDIO_NAME)
+            if permit:
+                _validate_revision_audio(stage / AUDIO_NAME, timeout=max(120, math.ceil(record['duration_sec']/20)))
+            else:
+                _validate_revision_audio(stage / AUDIO_NAME)
 
         new_audio_sha = original_pending.file_digest(stage / AUDIO_NAME)
         current_audio_sha = None
@@ -2343,7 +2532,20 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                 and staged_receipt.get('backend') == 'macos-say-local'
             ):
                 record = {**record, 'content_type': 'article_listen'}
+        if permit:
+            meta = zh.load(job / zh.META)
+            zh.check(record['title'] == meta['title'], '标题变化')
+            record.pop('youtube_id', None)
+            record.update({k: meta[k] for k in ('show','guests','audio_kind','language','transcript_status')})
         atomic_write_json(stage / 'episode.json', record)
+        checked = None
+        if permit:
+            zh.check(permit == zh.permit(job, library) and zh.load(stage / 'episode.json') == record, '提交代次/节目不符')
+            result = _validate_original_zh_render(stage, stage, job, record['duration_sec'])
+            checked = _revision_files(stage)
+            expected = zh.ASSETS | ({record['artwork']} if 'artwork' in record else set())
+            zh.check(checked.keys() == expected and result['receipt_sha256'] == receipt_sha and
+                     all(checked[n] == zh.sha(job/n) for n in zh.ASSETS - {'episode.json'}), '最终文件不一致')
         if has_render or (existing and has_revision):
             episode_dir, row = _publish_revision(
                 library,
@@ -2352,6 +2554,7 @@ def _publish_job_locked(job, src, library, *, snap, receipt_sha=None, allow_untr
                 records,
                 record,
                 stage,
+                checked=checked,
                 old_index=old_index,
                 baseline=baseline,
                 allowed_temp_names=frozenset({stage.name}),
@@ -2464,6 +2667,7 @@ def main(argv: list[str] | None = None) -> int:
         description='把已完成的工作室任务发布到 iCloud 私人听资料库', allow_abbrev=False,
     )
     parser.add_argument('--job-dir', required=True, type=Path)
+    parser.add_argument('--library-root', type=Path)
     parser.add_argument('--library', type=Path, default=None, help='覆盖资料库根目录，默认 iCloud Drive 里的「中文播客私人库」')
     parser.add_argument('--refresh-title', action='store_true', help='发布前刷新视频标题和节目名，不重新合成音频')
     parser.add_argument('--allow-untranslated-title', action='store_true', default=None,
@@ -2474,17 +2678,27 @@ def main(argv: list[str] | None = None) -> int:
     if job.resolve().name == original_pending.EPISODE_ID:
         print('私人听：发布失败：已选中文原音节目编号不能作为工作室任务发布', file=sys.stderr)
         return 1
+    original = _original_job(job.absolute()) or _original_job(job.resolve())
+    if args.library_root and not original:
+        print('--library-root 仅适用于隔离原声发布', file=sys.stderr)
+        return 1
+    if original and (not args.library_root or args.library or not args.no_device or args.refresh_title
+                     or args.allow_untranslated_title):
+        print('原声仅允许 --library-root R/library --no-device', file=sys.stderr)
+        return 1
     try:
         if args.refresh_title and job.is_dir():
             ensure_publishable_title(job, fetch=True, allow_ytdlp=True, force_translate=True)
             status = _metadata_dict(job).get('title_status')
             if status == 'untranslated':
                 print('私人听：此操作没有标题翻译额度，标题暂用英文主题和原节目名。', file=sys.stderr)
-        result = publish_job(job, library_root=args.library, allow_untranslated_title=args.allow_untranslated_title)
+        result = publish_job(job, library_root=args.library_root or args.library,
+                             allow_untranslated_title=args.allow_untranslated_title,
+                             **({'no_device': True} if original else {}))
     except Exception as error:
         message = str(error) or type(error).__name__
         print(f'私人听：发布失败：{message}', file=sys.stderr)
-        if job.is_dir():
+        if not original and job.is_dir():
             try:
                 record_status(job, ok=False, error=message[:500])
             except OSError:

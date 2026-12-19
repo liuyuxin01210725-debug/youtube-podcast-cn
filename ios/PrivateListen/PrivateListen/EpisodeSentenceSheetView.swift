@@ -36,7 +36,7 @@ struct EpisodeSentenceSheetView: View {
                         }
                     }
 
-                    if showingOriginal {
+                    if showingOriginal && !target.isChineseOriginal {
                         Divider()
                         originalSection
                     }
@@ -140,6 +140,7 @@ struct EpisodeSentenceSheetView: View {
             .accessibilityIdentifier("player.sentence.action.copy")
 
         case .viewOriginal:
+            if !target.isChineseOriginal {
             Button {
                 withAnimation(.easeInOut(duration: 0.18)) {
                     showingOriginal.toggle()
@@ -160,6 +161,7 @@ struct EpisodeSentenceSheetView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("player.sentence.action.original")
+            }
         }
     }
 

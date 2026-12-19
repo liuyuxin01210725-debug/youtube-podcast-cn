@@ -93,10 +93,10 @@ def probe(path: Path, ffprobe: str):
     return {'duration_sec': duration, 'format': fmt, 'stream': streams[0]}
 
 
-def decode_check(path: Path, ffmpeg: str):
+def decode_check(path: Path, ffmpeg: str, *, timeout=180):
     result = run_cmd(
         [ffmpeg, '-v', 'error', '-xerror', '-i', str(path), '-map', '0:a:0', '-f', 'null', '-'],
-        timeout=180,
+        timeout=timeout,
     )
     err = (result.stderr or '').strip()
     if result.returncode != 0:
@@ -121,19 +121,21 @@ def parse_silence(stderr: str, duration_sec: float):
     return periods
 
 
-def detect_silence(path: Path, ffmpeg: str, *, noise_db: float, duration_sec: float, min_sec: float):
+def detect_silence(path: Path, ffmpeg: str, *, noise_db: float, duration_sec: float, min_sec: float, strict_original_zh=False, timeout=180):
     result = run_cmd(
         [
             ffmpeg, '-i', str(path), '-af',
             f'silencedetect=noise={noise_db}dB:d={min_sec}',
             '-f', 'null', '-',
         ],
-        timeout=180,
+        timeout=timeout,
     )
+    if strict_original_zh and result.returncode:
+        raise PreflightError("静音检测失败")
     return parse_silence(result.stderr or '', duration_sec)
 
 
-def detect_levels(path: Path, ffmpeg: str):
+def detect_levels(path: Path, ffmpeg: str, *, strict_original_zh=False, timeout=180):
     """Peak in dBFS (astats) and integrated loudness in LUFS (ebur128)."""
     result = run_cmd(
         [
@@ -141,7 +143,7 @@ def detect_levels(path: Path, ffmpeg: str):
             'astats=metadata=1:reset=0,ebur128=framelog=quiet',
             '-f', 'null', '-',
         ],
-        timeout=180,
+        timeout=timeout,
     )
     text = (result.stderr or '') + (result.stdout or '')
     peak = None
@@ -163,7 +165,9 @@ def detect_levels(path: Path, ffmpeg: str):
     integrated = None
     matches = re.findall(r'\bI:\s*(\S+)\s*LUFS', text)
     parsed = [v for v in (_num(x) for x in matches) if v is not None]
-    if parsed:
+    if strict_original_zh and matches:
+        integrated = _num(matches[-1])
+    elif parsed:
         integrated = parsed[-1]
     return {
         'peak_dbfs': peak,
@@ -313,12 +317,24 @@ def run_preflight(
         findings.append({'code': 'missing', 'severity': 'BLOCK', 'reason': '源音频不存在，按失败硬拦'})
         return _finish(source, output_dir, verdict='BLOCK', findings=findings, cfg=cfg, info={})
 
+    strict = False
+    if studio_job is not None:
+        from studio_publish_icloud import _original_job
+        strict = _original_job(Path(studio_job))
+    def scan(fn, *args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except subprocess.TimeoutExpired:
+            budget = max(180, math.ceil(probed['duration_sec']/30))
+            if not strict or budget == 180:
+                raise
+            return fn(*args, timeout=budget, **kwargs)
     source_hash = sha256_file(source)
     info = {'source': str(source), 'source_sha256': source_hash}
     try:
         probed = probe(source, ffprobe)
-        decode_check(source, ffmpeg)
-    except PreflightError as exc:
+        scan(decode_check, source, ffmpeg)
+    except (PreflightError, subprocess.TimeoutExpired) as exc:
         findings.append({'code': 'decode', 'severity': 'BLOCK', 'reason': str(exc)})
         return _finish(source, output_dir, verdict='BLOCK', findings=findings, cfg=cfg, info=info)
 
@@ -326,10 +342,18 @@ def run_preflight(
     info['duration_sec'] = duration
     info['duration_unit'] = 'sec'
 
-    silences = detect_silence(
-        source, ffmpeg, noise_db=cfg['silence_noise_db'],
-        duration_sec=duration, min_sec=cfg['silence_duration_sec'],
-    )
+    options = {'strict_original_zh': True} if strict else {}
+    try:
+        silences = scan(detect_silence, source, ffmpeg, noise_db=cfg['silence_noise_db'],
+                        duration_sec=duration, min_sec=cfg['silence_duration_sec'], **options)
+        levels = scan(detect_levels, source, ffmpeg, **options)
+        if strict and (levels.get('raw_ok') is not True or not all(
+                type(levels.get(k)) in (int, float) and math.isfinite(levels[k])
+                for k in ('peak_dbfs', 'integrated_lufs'))):
+            raise PreflightError('原声峰值或响度未核验')
+    except (PreflightError, subprocess.TimeoutExpired) as exc:
+        findings.append({'code': 'tooling', 'severity': 'BLOCK', 'reason': str(exc)})
+        return _finish(source, output_dir, verdict='BLOCK', findings=findings, cfg=cfg, info=info)
     long = [s for s in silences if s['duration_sec'] > cfg['silence_duration_sec'] + 1e-9]
     if long:
         findings.append({
@@ -342,7 +366,6 @@ def run_preflight(
             'periods': long,
         })
 
-    levels = detect_levels(source, ffmpeg)
     info['levels'] = levels
     peak = levels.get('peak_dbfs')
     if peak is not None and peak >= cfg['clip_peak_dbfs']:

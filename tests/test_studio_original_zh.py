@@ -1,0 +1,202 @@
+import array
+from pathlib import Path
+import sys
+import uuid
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"scripts"))
+import studio_original_zh as z
+
+TEXT = ["我们先沿河走到了第一座桥", "随后在车站核对了末班时间"]
+H = z.digest("\n".join(TEXT).encode())
+
+
+def packet():
+    return dict(schema_version=1, work_id="demo", schema_id="general", mode="deep",
+                transcript_hash=H, summary_line="沿河步行后在车站确认返程安排",
+                review_meta=dict(provider="offline-reviewed", reviewed_at="2026-12-19T12:00:00+08:00", note="逐项核过引文"),
+                claims=[dict(id=str(i), text=text, span=text, status="confirmed", t_start=999)
+                        for i,text in enumerate(TEXT)])
+
+
+def tr():
+    return z.transcript(dict(audio_sha256="a"*64, timeline=z.TIMELINE, segments=z.normalize([
+        dict(zh=TEXT[0],start=2,end=5), dict(zh=TEXT[1],start=9,end=13)],13)), "a"*64,13)
+
+
+@pytest.mark.parametrize("bad", ["hash","placeholder","empty","mode","failed","duplicate","missing","short","extra","one","confidence","date"])
+def test_bad_review(bad):
+    p = packet()
+    if bad=="hash":
+        p["transcript_hash"] = H[:16]+"0"*48
+    elif bad=="placeholder":
+        p["summary_line"] += "mock"
+    elif bad=="empty":
+        p["claims"] = []
+    elif bad=="mode":
+        p["mode"] = "manual"
+    elif bad=="failed":
+        p["status"] = "failed"
+    elif bad=="duplicate":
+        p["claims"][1]["id"] = "0"
+    elif bad in ("missing","short"):
+        p["quotes"] = [dict(p["claims"][0], id="bad", span="没有这一句在正文中" if bad=="missing" else "我们")]
+    elif bad=="extra":
+        p["error"] = False
+    elif bad=="one":
+        p["claims"].pop()
+    elif bad=="confidence":
+        p["claims"][0]["confidence"] = True
+    else:
+        p["review_meta"]["reviewed_at"] = "2026-01-01"
+    with pytest.raises(ValueError):
+        z.review(p,"demo",tr(),13,"b"*64)
+
+
+def test_standard_and_short():
+    p = packet()
+    p["transcript_hash"] = H[:16]
+    p["review_meta"]["transcript_body_sha256"] = H
+    standard,index = z.review(p,"demo",tr(),13,"b"*64)
+    assert standard["transcript_hash"]==H and index["viewpoints"][0]["t_start"]==2
+    assert z.review(standard,"demo",tr(),13,"c"*64)[1]==index
+
+
+def test_valleys_and_skips():
+    tone = array.array("h",[5000])*16000
+    quiet = array.array("h",[0])*16000
+    with pytest.raises(ValueError):
+        z.find_silence_valley_chunks(quiet)
+    chunks = z.find_silence_valley_chunks(tone*3+quiet+tone*4+quiet+tone*2,2,4,5,50,.6)
+    assert chunks[0]["reason"]=="valley" and 3<chunks[0]["end"]/16000<4
+    assert all(a["end"]==b["start"] for a,b in zip(chunks,chunks[1:]))
+    assert chunks[-1]["end"]==11*16000
+    assert z.find_silence_valley_chunks(tone*7,2,3,4)[0]["reason"]=="fallback_min_energy"
+    assert len(z.find_silence_valley_chunks(tone*4,2,3,4))==1
+    assert len(z.find_silence_valley_chunks(tone+quiet+tone+quiet+tone,silence_skip_sec=.6)[0]["active"])==3
+
+
+def test_prompt_and_echo():
+    m = dict(show="臺灣新聞",guests=["嘉宾"],title="我们先沿河走到了第一座桥")
+    p = z.build_initial_prompt(m,"广告\nhttps://example.com\n"+"测试"*100,str,300)
+    assert p["tokens"]<=149 and p["clipped"] and "广告" not in p["prompt"]
+    kept,diag = z.filter_echo_segments([dict(text=v,start=0,end=1) for v in
+                                         [z.PREFIX,z.PREFIX+TEXT[0],TEXT[0],TEXT[0]]],z.PREFIX+TEXT[0])
+    assert len(kept)==3 and diag[-1]["repeat"] and diag[-1]["suspected"]
+    with pytest.raises(ValueError):
+        z.build_initial_prompt(m,"",str,8)
+
+
+def test_words_and_rounding():
+    words = [dict(word="句"*62+"。",start=i*2,end=i*2+1) for i in range(2)]
+    kept,_ = z.filter_echo_segments([dict(text="".join(w["word"] for w in words),words=words,start=0,end=3)],"")
+    assert [w["start"] for w in kept]==[0,2]
+    with pytest.raises(ValueError):
+        z.normalize([dict(zh="句",start=.0001,end=.0002)],1)
+
+
+def make_job(root,monkeypatch,reuse=False):
+    root = root.resolve()
+    z.write(root/".p0-lite-isolated",dict(root=str(root),run_id=uuid.uuid4().hex))
+    for name in ("ready","jobs","library"):
+        (root/name).mkdir()
+    j = root/"jobs/demo"
+    src = root/"tone.mp3"
+    z.tool("ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=440:duration=13","-b:a","96k",src)
+    calls = []
+    def infer(data,prompt):
+        calls.append(prompt)
+        return [dict(text=TEXT[0],start=2,end=5),dict(text=TEXT[1],start=9,end=13)]
+    monkeypatch.setattr(z,"engine",lambda:(str,448,infer,{},lambda:0))
+    z.write(root/"review.json",packet())
+    args = ["run","--job-dir",str(j),"--source-audio",str(src),"--episode-id","demo",
+            "--source-url","https://example.com/demo","--title","沿河走到车站","--show","步行记录"]
+    assert z.main(args+(["--reuse-mp3"] if reuse else []))==2
+    return j,calls
+
+
+def bind(j):
+    return z.main(["package","--job-dir",str(j),"--extract-input",str(j.parents[1]/"review.json")])
+
+
+def test_cache_and_revocation(tmp_path,monkeypatch):
+    j,calls = make_job(tmp_path,monkeypatch)
+    args = ["asr","--job-dir",str(j)]
+    assert z.main(args)==0 and len(calls)==1
+    next(j.glob("chunks/*/*.json")).write_bytes(b"bad")
+    assert z.main(args)==0 and len(calls)==2
+    assert bind(j)==0
+    b = j.parents[1]/"ready/demo"
+    assert z.main(args+["--sample-only"])==0 and b.exists() and len(calls)==3
+    assert z.main(["package","--job-dir",str(j)])==2 and not b.exists()
+    assert z.main(args+["--smooth-ms","70"])==0 and len(calls)==4 and z.sha(j/z.TR)
+
+
+def test_secondary_window_and_equal_platforms():
+    tone = array.array("h",[5000])*16000
+    quiet = array.array("h",[0])*16000
+    chunks = z.find_silence_valley_chunks(tone*4+quiet+tone*5,2,3,6)
+    assert chunks[0]["reason"] == "valley"
+    assert 4 < chunks[0]["end"]/16000 < 5
+    chunks = z.find_silence_valley_chunks(tone*2+quiet+tone+quiet+tone*6,1,6,7)
+    assert 4 < chunks[0]["end"]/16000 < 5
+    assert chunks[-1]["end"] == 11*16000
+
+
+def test_ambiguous_span_diagnostic(tmp_path):
+    lines = [*TEXT, TEXT[0]]
+    tr3 = z.transcript(dict(timeline=z.TIMELINE,audio_sha256="a"*64,
+        segments=z.normalize([dict(zh=t,start=i*4,end=i*4+4) for i,t in enumerate(lines)],12)),"a"*64,12)
+    p = packet()
+    p["transcript_hash"] = tr3["transcript_hash_sha256"]
+    path = tmp_path.resolve()/"matches.json"
+    with pytest.raises(ValueError,match="逐条"):
+        z.review(p,"demo",tr3,12,"b"*64,path)
+    assert [r["count"] for r in z.load(path)["matches"]] == [2,1]
+
+
+def test_asr_resume_rechecks_model_prompt_and_source(tmp_path,monkeypatch):
+    j,calls = make_job(tmp_path,monkeypatch)
+    before = (j/z.TR).read_bytes()
+    args = ["asr","--job-dir",str(j)]
+    monkeypatch.setattr(z,"CONVERTER","next")
+    assert z.main(args)==0 and len(calls)==2
+    assert (j/z.TR).read_bytes()==before
+    z.write(j/"notes.txt","两个专名".encode())
+    assert z.main(args)==1 and len(calls)==2
+    assert not (j/"asr-manifest.json").exists()
+    z.write(j/"notes.txt",b"")
+    monkeypatch.setattr(z,"PREFIX","请记录这段访谈。")
+    assert z.main(args)==0 and len(calls)==3 and calls[-1]!=calls[-2]
+    assert (j/z.TR).read_bytes()==before
+    (j.parents[1]/"tone.mp3").write_bytes(b"changed")
+    assert bind(j)==1 and not (j.parents[1]/"ready/demo").exists()
+
+
+def test_failure_after_rename_revokes_everything(tmp_path,monkeypatch):
+    j,_ = make_job(tmp_path,monkeypatch)
+    assert bind(j)==0
+    real = z.write
+    def fail_ready(path,obj):
+        if path.name=="current.json" and obj["status"]=="ready":
+            raise OSError("late write")
+        real(path,obj)
+    monkeypatch.setattr(z,"write",fail_ready)
+    assert bind(j)==1
+    assert z.load(j/"current.json")["status"]=="building"
+    assert not (j.parents[1]/"ready/demo").exists()
+    assert not list(j.parents[1].glob(".stage-*"))
+
+
+def test_raw_times_survive_separate_active_intervals(tmp_path,monkeypatch):
+    j,_ = make_job(tmp_path,monkeypatch)
+    monkeypatch.setattr(z,"find_silence_valley_chunks",lambda samples,**kw:[
+        dict(start=0,end=len(samples),reason="tail",skipped=[[32000,80000],[112000,160000]],
+             active=[[0,32000],[80000,112000],[160000,len(samples)]])])
+    def infer(data,prompt):
+        return [dict(start=0,end=2,text="走向河岸",words=[dict(start=0,end=1,word="河岸")])]
+    monkeypatch.setattr(z,"engine",lambda:(str,448,infer,{},lambda:0))
+    assert z.main(["asr","--job-dir",str(j)])==0
+    assert [l["t_start"] for l in z.load(j/z.TR)["segments"]]==[0,5,10]
+    assert [r["segments"][0]["words"][0]["start"] for r in z.load(j/"asr-raw.json")["chunks"][0]]==[0,0,0]

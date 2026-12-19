@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ListenAlongSection: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let episode: Episode
     @ObservedObject var player: PlayerModel
     let reading: PlayerReading?
@@ -77,6 +78,7 @@ struct ListenAlongSection: View {
                         captureFocused = true
                     }
                     .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                    .lineLimit(1).minimumScaleFactor(0.85)
                     .foregroundStyle(WarmPaperColor.accentPrimary)
                     .buttonStyle(.plain)
                     .disabled(captureBlocked)
@@ -114,9 +116,11 @@ struct ListenAlongSection: View {
     private var captureBox: some View {
         let position = capturedPosition ?? (player.current.isFinite ? max(0, player.current) : 0)
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
+            let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 12))
+            actions {
                 Text("记在 \(listenClock(position))")
                     .font(.caption.monospacedDigit())
+                    .fixedSize()
                     .foregroundStyle(.secondary)
                 if saveFailed {
                     Text("保存失败")
@@ -171,6 +175,7 @@ struct ListenAlongSection: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(listenClock(note.positionSec))
                             .font(WarmPaperFont.timecode())
+                            .fixedSize()
                             .foregroundStyle(WarmPaperColor.accentPrimary)
                         Text(note.text)
                             .font(.system(size: 15))

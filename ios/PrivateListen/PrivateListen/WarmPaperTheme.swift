@@ -94,7 +94,9 @@ enum WarmPaperFont {
 struct WarmPaperTimedRow<Content: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption) private var clockWidth: CGFloat = 56
+    @ScaledMetric(relativeTo: .caption) private var hourWidth: CGFloat = 68
     let seconds: Double
+    var hasHours = false
     var emphasized = false
     @ViewBuilder let content: () -> Content
 
@@ -104,11 +106,16 @@ struct WarmPaperTimedRow<Content: View>: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
         layout {
-            Text(listenClock(seconds))
-                .font(WarmPaperFont.timecode())
-                .foregroundStyle(emphasized ? WarmPaperColor.accentPrimary : WarmPaperColor.inkSecondary)
-                .fixedSize()
-                .frame(minWidth: stacked ? nil : clockWidth, alignment: .leading)
+            ZStack(alignment: .leading) {
+                if !stacked {
+                    Text(hasHours ? "0:00:00" : "00:00").hidden().accessibilityHidden(true)
+                }
+                Text(listenClock(seconds))
+            }
+            .font(WarmPaperFont.timecode())
+            .foregroundStyle(emphasized ? WarmPaperColor.accentPrimary : WarmPaperColor.inkSecondary)
+            .fixedSize()
+            .frame(minWidth: stacked ? nil : (hasHours ? hourWidth : clockWidth), alignment: .leading)
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

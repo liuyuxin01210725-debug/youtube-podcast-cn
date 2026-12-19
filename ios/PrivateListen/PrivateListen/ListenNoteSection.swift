@@ -1,5 +1,39 @@
 import SwiftUI
 
+@MainActor
+final class ListenNoteDraft: ObservableObject {
+    @Published var quote: EpisodeSentenceQuoteDraft?
+    @Published var draftText: String = ""
+    @Published var tags: [String] = []
+    @Published var loadedEpisodeId: String?
+    @Published var commitTask: Task<Void, Never>?
+    @Published var saveFailed: Bool = false
+    @Published var editedDraft: Bool = false
+    @Published var sentenceThought: String = ""
+
+    func leave(store: ListenNoteStore) {
+        commitTask?.cancel()
+        commitTask = nil
+        guard let id = loadedEpisodeId, editedDraft, !store.isReadOnly else { return }
+        saveFailed = !store.saveDraft(episodeId: id, text: draftText, tags: tags)
+        editedDraft = saveFailed
+    }
+
+    func saveQuote(_ quote: EpisodeSentenceQuoteDraft, save: (String) -> Bool) -> Bool {
+        guard let merged = ListenNoteSentenceDraftPolicy.mergedDraft(
+            existing: draftText, quote: quote, thought: sentenceThought
+        ) else { return false }
+        commitTask?.cancel()
+        saveFailed = !save(merged)
+        guard !saveFailed else { return false }
+        editedDraft = false
+        draftText = merged
+        sentenceThought = ""
+        return true
+    }
+}
+
+
 /// 播放页「听后感」：输入极简（单一多行框）；价值在写完后的下游动作卡。
 struct ListenNoteSection: View {
     static let editorScrollID = "listenNoteEditor"
@@ -16,19 +50,36 @@ struct ListenNoteSection: View {
     let isFinished: Bool
     var isTextReading: Bool = false
     var recordsOnOpen = true
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ObservedObject var draft: ListenNoteDraft
     @Binding var isEditing: Bool
     @Binding var pendingSentenceQuote: EpisodeSentenceQuoteDraft?
     @EnvironmentObject private var listenNotes: ListenNoteStore
     @EnvironmentObject private var library: LibraryStore
 
-    @State private var draftText: String = ""
-    @State private var tags: [String] = []
-    @State private var loadedEpisodeId: String?
-    @State private var commitTask: Task<Void, Never>?
+    private var draftText: String {
+        get { draft.draftText }
+        nonmutating set { draft.draftText = newValue }
+    }
+    private var tags: [String] {
+        get { draft.tags }
+        nonmutating set { draft.tags = newValue }
+    }
+    private var loadedEpisodeId: String? {
+        get { draft.loadedEpisodeId }
+        nonmutating set { draft.loadedEpisodeId = newValue }
+    }
+    private var commitTask: Task<Void, Never>? {
+        get { draft.commitTask }
+        nonmutating set { draft.commitTask = newValue }
+    }
     @State private var savedFlash = false
     /// 第七十五关：清除成功后的闪示显示「已清除」，保存成功仍显示「已保存至本机」。
     @State private var flashCleared = false
-    @State private var saveFailed = false
+    private var saveFailed: Bool {
+        get { draft.saveFailed }
+        nonmutating set { draft.saveFailed = newValue }
+    }
     /// 第七十七关：最近一次失败是清除（显示「听后感清除失败」），否则是保存（「听后感保存失败」）。
     @State private var clearFailed = false
     @State private var confirmClear = false
@@ -36,10 +87,16 @@ struct ListenNoteSection: View {
     @State private var insightSaved = false
     @State private var libraryHit: ListenNoteDownstream.LibraryHit?
     @State private var libraryChecked = false
-    @State private var editedDraft = false
+    private var editedDraft: Bool {
+        get { draft.editedDraft }
+        nonmutating set { draft.editedDraft = newValue }
+    }
     /// Bumped on load / episode switch so the editor reveals the end of a long note.
     @State private var revealEndToken = 0
-    @State private var sentenceThought: String = ""
+    private var sentenceThought: String {
+        get { draft.sentenceThought }
+        nonmutating set { draft.sentenceThought = newValue }
+    }
     @FocusState private var sentenceThoughtFocused: Bool
 
     init(
@@ -47,6 +104,7 @@ struct ListenNoteSection: View {
         isFinished: Bool,
         isTextReading: Bool = false,
         recordsOnOpen: Bool = true,
+        draft: ListenNoteDraft,
         isEditing: Binding<Bool>,
         pendingSentenceQuote: Binding<EpisodeSentenceQuoteDraft?> = .constant(nil)
     ) {
@@ -54,6 +112,7 @@ struct ListenNoteSection: View {
         self.isFinished = isFinished
         self.isTextReading = isTextReading
         self.recordsOnOpen = recordsOnOpen
+        self.draft = draft
         self._isEditing = isEditing
         self._pendingSentenceQuote = pendingSentenceQuote
         self._hideDownstream = State(initialValue: Self.defaultHideDownstream(isTextReading: isTextReading))
@@ -177,24 +236,19 @@ struct ListenNoteSection: View {
             loadFromStore()
             savedFlash = false
             hideDownstream = Self.defaultHideDownstream(isTextReading: isTextReading)
-            sentenceThought = ""
             sentenceThoughtFocused = false
         }
         .onChange(of: pendingSentenceQuote?.id) { _, newID in
-            sentenceThought = ""
+            if newID == nil { sentenceThought = "" }
             sentenceThoughtFocused = newID != nil
         }
         .onChange(of: draftText) { _, _ in scheduleCommit() }
         .onChange(of: listenNotes.isReadOnly) { _, isReadOnly in
             commitTask?.cancel()
-            if !isReadOnly {
+            if !isReadOnly && !editedDraft && pendingSentenceQuote == nil {
                 loadedEpisodeId = nil
                 loadFromStore()
             }
-        }
-        .onDisappear {
-            commitTask?.cancel()
-            _ = commit()
         }
         .onAppear {
             if recordsOnOpen, listenNotes.shouldShowFinishedPrompt(episodeId: episodeId, isFinished: isFinished) {
@@ -215,6 +269,7 @@ struct ListenNoteSection: View {
                 }
                 saveFailed = false
                 clearFailed = false
+                editedDraft = false
                 draftText = ""
                 tags = []
                 libraryHit = nil
@@ -233,7 +288,8 @@ struct ListenNoteSection: View {
 
     private func sentenceDraftCard(_ quote: EpisodeSentenceQuoteDraft) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+            let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
+            actions {
                 Text("对这句留一句")
                     .font(.subheadline.weight(.semibold))
                 Spacer(minLength: 0)
@@ -267,7 +323,7 @@ struct ListenNoteSection: View {
             .padding(8)
             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-            TextField("写下这句让你想到什么（可留空仅保留引用）", text: $sentenceThought, axis: .vertical)
+            TextField("写下这句让你想到什么（可留空仅保留引用）", text: $draft.sentenceThought, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...5)
                 .focused($sentenceThoughtFocused)
@@ -285,21 +341,17 @@ struct ListenNoteSection: View {
     }
 
     private func saveSentenceQuoteDraft(_ quote: EpisodeSentenceQuoteDraft) {
-        guard let merged = ListenNoteSentenceDraftPolicy.mergedDraft(
-            existing: draftText,
-            quote: quote,
-            thought: sentenceThought
-        ) else {
-            return
-        }
-        draftText = merged
-        editedDraft = true
-        revealEndToken += 1
-        commitNow(flash: true)
+        guard loadedEpisodeId == episodeId, !listenNotes.isReadOnly, pendingSentenceQuote?.id == quote.id else { return }
+        clearFailed = false
+        guard draft.saveQuote(quote, save: { text in
+            listenNotes.saveDraft(episodeId: episodeId, text: text, tags: tags)
+        }) else { return }
         if !saveFailed {
-            sentenceThought = ""
+            revealEndToken += 1
             sentenceThoughtFocused = false
             pendingSentenceQuote = nil
+            flashSaved(cleared: false)
+            refreshDownstream(writeInsightIfNeeded: true)
         }
     }
 
@@ -514,6 +566,7 @@ struct ListenNoteSection: View {
 
     private func loadFromStore() {
         guard loadedEpisodeId != episodeId else { return }
+        if loadedEpisodeId != nil { draft.leave(store: listenNotes) }
         loadedEpisodeId = episodeId
         editedDraft = false
         saveFailed = false
@@ -568,6 +621,7 @@ struct ListenNoteSection: View {
         let saved = listenNotes.saveDraft(episodeId: loadedEpisodeId, text: draftText, tags: tags)
         saveFailed = !saved
         clearFailed = false
+        if saved { editedDraft = false }
         return saved
     }
 

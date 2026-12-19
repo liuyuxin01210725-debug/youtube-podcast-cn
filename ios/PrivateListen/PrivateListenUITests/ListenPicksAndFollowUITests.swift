@@ -234,6 +234,8 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         try waitForAdvance(clockLabel, from: beforeWait, timeout: 6)
         XCTAssertTrue(backButton.exists)
 
+        sleep(10)
+        XCTAssertTrue(backButton.exists)
         // 切到导读页：播放器折叠成一条且不断流，再切回字幕页保持位置与按钮
         app.buttons["player.tabs.guide"].tap()
         XCTAssertTrue(app.buttons["player.chrome.expand"].waitForExistence(timeout: 5))
@@ -317,6 +319,18 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [landedPaused], timeout: 8), .completed)
 
+        XCTAssertEqual(searchField.value as? String, "中段精选")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        let position = app.descendants(matching: .any)["player.captions.search.position"]
+        XCTAssertTrue(position.waitForExistence(timeout: 4))
+        let prior = position.label
+        app.buttons["player.captions.search.next"].tap()
+        app.buttons["player.captions.search.prev"].tap()
+        XCTAssertEqual(position.label, prior)
+        XCTAssertTrue((39...42).contains(try seconds(clockLabel)))
+        app.buttons["player.tabs.guide"].tap()
+        app.buttons["player.tabs.captions"].tap()
+        XCTAssertEqual(searchField.value as? String, "中段精选")
         // 句级底栏「从这里播放」：通过真实用户长按正文段路径打开
         let paragraphC = app.buttons["player.reading.paragraph.8"]
         XCTAssertTrue(paragraphC.waitForExistence(timeout: 5))
@@ -331,6 +345,12 @@ final class ListenPicksAndFollowUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [started], timeout: 8), .completed)
 
+        let slider = app.descendants(matching: .any)["player.timeline.slider"]
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+            .press(forDuration: 0.2, thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)))
+        XCTAssertTrue(position.exists)
+        XCTAssertEqual(searchField.value as? String, "中段精选")
+        app.buttons["player.captions.search.cancel"].tap()
         // 撤掉「先听这几段」卡片，并在重启后仍保持撤掉
         let dismiss = app.buttons["player.picks.dismiss"]
         revealPicks(dismiss, in: app)

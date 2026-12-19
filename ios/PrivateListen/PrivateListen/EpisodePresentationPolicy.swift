@@ -177,6 +177,14 @@ struct EpisodeSentenceTapGuard: Equatable {
 }
 
 /// 打开句级底栏时捕获的不可变快照；钉住所选句，不随播放推进改换目标。
+struct CaptionWords {
+    let text: Bool
+    let original: Bool
+    var toolbar: String { text ? "正文" : original ? "原声文稿" : "本集译稿" }
+    var noun: String { text ? "正文" : original ? "文稿" : "译稿" }
+    var heading: String { text ? "全文" : original ? "原声文稿" : "中文译稿" }
+}
+
 struct EpisodeSentenceTarget: Identifiable, Equatable {
     let id: String
     let sentenceID: String
@@ -185,6 +193,7 @@ struct EpisodeSentenceTarget: Identifiable, Equatable {
     let originalText: String?
     let canPlayFromHere: Bool
     let isTextReading: Bool
+    let isChineseOriginal: Bool
 
     init(
         sentenceID: String,
@@ -192,13 +201,15 @@ struct EpisodeSentenceTarget: Identifiable, Equatable {
         timeSeconds: Double?,
         originalText: String?,
         canPlayFromHere: Bool,
-        isTextReading: Bool = false
+        isTextReading: Bool = false,
+        isChineseOriginal: Bool = false
     ) {
         self.id = "\(sentenceID)-\(timeSeconds.map { String(Int($0.rounded())) } ?? "na")"
         self.sentenceID = sentenceID
         self.text = text
         self.timeSeconds = timeSeconds
-        self.originalText = originalText
+        self.originalText = isChineseOriginal ? nil : originalText
+        self.isChineseOriginal = isChineseOriginal
         self.canPlayFromHere = canPlayFromHere
         self.isTextReading = isTextReading
     }
@@ -207,7 +218,7 @@ struct EpisodeSentenceTarget: Identifiable, Equatable {
         if let timeSeconds, timeSeconds.isFinite, timeSeconds >= 0 {
             return listenClock(timeSeconds)
         }
-        return isTextReading ? "正文句" : "译稿句"
+        return CaptionWords(text: isTextReading, original: isChineseOriginal).noun + "句"
     }
 }
 
@@ -236,7 +247,7 @@ enum EpisodeSentenceSheetPolicy {
         if !target.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             actions.append(.copy)
         }
-        actions.append(.viewOriginal)
+        if !target.isChineseOriginal { actions.append(.viewOriginal) }
         return actions
     }
 }
@@ -394,7 +405,109 @@ struct EpisodeSearchHit: Equatable, Identifiable {
     let canSeek: Bool
 }
 
+struct EpisodeSearchStepperState {
+    enum Mode { case idle, results, steppingInBody }
+    var expanded = false
+    var query = ""
+    var mode: Mode = .idle
+    var pending = false
+    var hits: [EpisodeSearchHit] = []
+    var selected: Int?
+    var outlined = false
+    var serial = 0
+    var hasQuery: Bool { !EpisodeTranscriptSearch.normalizedQuery(query).isEmpty }
+    var showResults: Bool { expanded && hasQuery && mode == .results }
+    var isStepping: Bool { expanded && hasQuery && mode == .steppingInBody && current != nil }
+    var current: EpisodeSearchHit? {
+        guard let selected, hits.indices.contains(selected) else { return nil }
+        return hits[selected]
+    }
+
+    mutating func edit(_ value: String) {
+        serial += 1
+        query = value
+        expanded = true
+        hits.removeAll()
+        selected = nil
+        outlined = false
+        pending = hasQuery
+        mode = hasQuery ? .results : .idle
+    }
+
+    mutating func cancel() {
+        edit("")
+        expanded = false
+    }
+
+    mutating func select(_ id: String) {
+        guard let index = hits.firstIndex(where: { $0.id == id }) else { return }
+        selected = index
+        outlined = true
+        mode = .steppingInBody
+    }
+
+    mutating func step(_ delta: Int) -> EpisodeSearchHit? {
+        guard isStepping, let index = selected else { return nil }
+        selected = (index + hits.count + delta) % hits.count
+        outlined = true
+        return current
+    }
+
+    mutating func accept(_ results: [EpisodeSearchHit], request: Int) {
+        guard request == serial, hasQuery else { return }
+        let keep = current?.id
+        hits = results
+        pending = false
+        selected = results.firstIndex { $0.id == keep }
+        if selected == nil { mode = .results; outlined = false }
+    }
+}
+
+struct CaptionSearchSnapshot: Sendable {
+    let nodes: [ListenViewpoint]
+    let lines: [PlayerReading.Line]
+    let paragraphByNodeID: [String: Int]
+    let seekLines: Bool
+}
+
+struct CaptionSearchKey: Equatable {
+    let serial: Int
+    let mediaKey: String
+    let url: URL
+    let version: Int
+    let query: String
+    let locale: String
+    let canSeekNodes: Bool
+    let canSeekLines: Bool
+    let blocked: Bool
+}
+
 enum EpisodeTranscriptSearch {
+    static func ranges(in text: String, query: String) -> [Range<String.Index>] {
+        var found: [Range<String.Index>] = []
+        for token in tokens(from: query) {
+            var start = text.startIndex
+            while start < text.endIndex,
+                  let match = String(text[start...]).localizedStandardRange(of: token) {
+                let tail = String(text[start...])
+                let a = text.index(start, offsetBy: tail.distance(from: tail.startIndex, to: match.lowerBound))
+                let b = text.index(start, offsetBy: tail.distance(from: tail.startIndex, to: match.upperBound))
+                guard a < b else { break }
+                found.append(a..<b)
+                start = text.index(after: a)
+            }
+        }
+        var merged: [Range<String.Index>] = []
+        for range in found.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let previous = merged.last, previous.upperBound >= range.lowerBound {
+                merged[merged.count - 1] = previous.lowerBound..<max(previous.upperBound, range.upperBound)
+            } else {
+                merged.append(range)
+            }
+        }
+        return merged
+    }
+
     static func normalizedQuery(_ raw: String) -> String {
         raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -419,7 +532,8 @@ enum EpisodeTranscriptSearch {
 
         var hits: [EpisodeSearchHit] = []
 
-        for node in nodes {
+        for (offset, node) in nodes.enumerated() {
+            if offset % 64 == 0 && Task.isCancelled { return [] }
             let mainText = node.viewpointText.trimmingCharacters(in: .whitespacesAndNewlines)
             let spanText = node.span?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let mainMatches = matchesAll(terms, in: mainText)
@@ -448,6 +562,7 @@ enum EpisodeTranscriptSearch {
         }
 
         for (index, line) in lines.enumerated() {
+            if index % 64 == 0 && Task.isCancelled { return [] }
             let display = line.displayText.trimmingCharacters(in: .whitespacesAndNewlines)
             let original = line.originalText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let displayMatches = matchesAll(terms, in: display)
@@ -633,10 +748,11 @@ enum EpisodeCaptionsHintPolicy {
         hasLines: Bool,
         canSeekLines: Bool,
         hasSeekableTranscript: Bool,
-        isTextReading: Bool = false
+        isTextReading: Bool = false,
+        isChineseOriginal: Bool = false
     ) -> String? {
         guard hasNodes || hasLines else { return nil }
-        let bodyNoun = isTextReading ? "正文" : "译稿"
+        let bodyNoun = CaptionWords(text: isTextReading, original: isChineseOriginal).noun
 
         if !hasNodes && canSeekLines {
             return "点一句\(bodyNoun)跳转（暂停时仅定位不出声）；长按任意一句打开句级底栏"

@@ -48,6 +48,22 @@ struct Episode: Identifiable, Hashable {
     }
     var legacyCompanions: LegacyCompanions? = nil
     var audioKind: String? = nil
+    var language: String? = nil
+    var transcriptStatus: String? = nil
+    var contentType: String? = nil
+    var originalVerified = false
+    static let originalFiles: Set<String> = [
+        "output.mp3", "episode.json", "render-identity.json", "document.json", "source-identity.json",
+        "transcript_zh.json", "extract.json", "extract.live.json", "point-listen.json"
+    ]
+    var declaresChineseOriginal: Bool { audioKind == "original_zh" }
+    var isChineseOriginal: Bool {
+        declaresChineseOriginal && originalVerified && language == "zh" && transcriptStatus == "machine_transcribed"
+            && contentType == nil && pendingTranscript == nil && unavailableReason == nil && !downloading
+            && mediaRevision != nil && revisionFiles?.isSuperset(of: Self.originalFiles) == true
+            && durationSec.map { $0.isFinite && $0 > 0 } == true && audioURL.lastPathComponent == "output.mp3"
+    }
+
     var hasChineseRenderSidecar: Bool = false
 
     func publishedAsset(_ name: String) -> URL? {
@@ -93,11 +109,11 @@ struct Episode: Identifiable, Hashable {
     }
 
     var isTextReading: Bool {
-        EpisodeTitleParser.isTextReading(title: title, explicitShow: show)
+        !declaresChineseOriginal && (contentType == "article_listen" || EpisodeTitleParser.isTextReading(title: title, explicitShow: show))
     }
 
     var isPlayableNow: Bool {
-        unavailableReason == nil && !downloading && LocalAudio.isPlayable(audioURL)
+        (!declaresChineseOriginal || isChineseOriginal) && unavailableReason == nil && !downloading && LocalAudio.isPlayable(audioURL)
     }
 
     /// Effective lens ids: JSON first, else catalog match on owned content.

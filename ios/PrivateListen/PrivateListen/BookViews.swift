@@ -89,8 +89,8 @@ struct BookChapterView: View {
                         Text("\(Int(player.current)) / \(Int(player.duration)) 秒").monospacedDigit()
                         Slider(value: Binding(get: { min(player.duration, max(0, player.current)) }, set: { player.seek(to: $0) }), in: 0...max(1, player.duration))
                             .accessibilityLabel("书章播放进度")
-                        Picker("语速", selection: Binding(get: { player.speed }, set: { player.setSpeed($0) })) {
-                            ForEach(ListenSpeed.allCases) { Text($0.label).tag($0) }
+                        Picker("语速", selection: Binding(get: { player.speed.bookSpeed }, set: { player.setSpeed($0) })) {
+                            ForEach(ListenSpeed.bookSegmentedCases) { Text($0.label).tag($0) }
                         }.pickerStyle(.segmented)
                     }
                 } else { Text("本章还没有审核后的真实音频；不会自动扣费补合成。").foregroundStyle(.secondary) }

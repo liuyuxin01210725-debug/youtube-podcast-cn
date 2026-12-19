@@ -1611,13 +1611,16 @@ class CaptionsSearchHitUnplayableGateEightyFifth(unittest.TestCase):
         body = src[start:src.index("\n    }\n", start)]
         self.assertNotIn("guard let reading, hit.canSeek, node.tStart != nil else { return }", body)
         self.assertIn("if hit.canSeek, let reading, node.tStart != nil {", body)
-        self.assertIn("jumpNode(node, in: reading, ignoreScrollLock: false)", body)
-        self.assertIn("scrollToNodeID = node.id", body)
-        # 不可跳时也会清搜词并滚到节点
-        node = body[body.index("case .node(let node):"): body.index("case .line(let index, let line):")]
-        self.assertIn("dismissKeyboard()", node)
-        self.assertIn('searchQuery = ""', node)
+        self.assertIn("search.select(hit.id)", body)
+        self.assertNotIn("search.cancel()", body)
+        self.assertNotIn('searchQuery = ""', body)
+        self.assertIn("dismissKeyboard()", body[:body.rindex("switch hit.kind")])
+        node, line = body.rsplit("case .line(let index, let line):", 1)
+        self.assertIn("jumpNode(node, in: reading, ignoreScrollLock: false, source: .search)", node)
         self.assertIn("scrollToNodeID = node.id", node)
+        self.assertIn("if hit.canSeek, let reading", line)
+        self.assertIn("jumpLine(line, in: reading, ignoreScrollLock: false, source: .search)", line)
+        self.assertIn("scrollToParagraphIndex = index", line)
 
     def test_seekable_hit_disabled_when_unplayable(self) -> None:
         src = self.PLAYER.read_text(encoding="utf-8")
@@ -1719,7 +1722,7 @@ class ChromeTransportA11yWhenDisabledEightyEighth(unittest.TestCase):
         src = self.CHROME.read_text(encoding="utf-8")
         self.assertIn(
             "    private var transportDisabled: Bool {\n"
-            "        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode)\n"
+            "        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode) || !pageReady || !episode.isPlayableNow\n"
             "    }",
             src,
         )
@@ -1727,7 +1730,7 @@ class ChromeTransportA11yWhenDisabledEightyEighth(unittest.TestCase):
     def test_play_buttons_still_use_shared_label(self) -> None:
         src = self.CHROME.read_text(encoding="utf-8")
         self.assertEqual(src.count(".accessibilityLabel(transportAccessibilityLabel)"), 2)
-        self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
+        self.assertEqual(src.count(".disabled(transportDisabled)"), 6)
 
     def test_skip_labels_wired(self) -> None:
         # 第九十一关起：快进退标签经 skipAccessibilityLabel；此处只锁仍有后退/前进文案入口。
@@ -1851,7 +1854,7 @@ class ChromeSkipA11yWhenDisabledNinetyFirst(unittest.TestCase):
 
     def test_disabled_wiring_unchanged(self) -> None:
         src = self.CHROME.read_text(encoding="utf-8")
-        self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
+        self.assertEqual(src.count(".disabled(transportDisabled)"), 6)
 
 class ChromeScrubberDisabledOnErrorNinetyThird(unittest.TestCase):
     """第九十三关（点了没反应）：展开态进度条在 errorText 时也要禁用。
@@ -1893,10 +1896,10 @@ class ChromeScrubberDisabledOnErrorNinetyThird(unittest.TestCase):
 
     def test_transport_disabled_wiring_unchanged(self) -> None:
         src = self.CHROME.read_text(encoding="utf-8")
-        self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
+        self.assertEqual(src.count(".disabled(transportDisabled)"), 6)
         self.assertIn(
             "    private var transportDisabled: Bool {\n"
-            "        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode)\n"
+            "        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode) || !pageReady || !episode.isPlayableNow\n"
             "    }",
             src,
         )
@@ -2649,7 +2652,7 @@ class ChromeTransportBlockedWhenPlayerNotCurrentHundredThirteenth(unittest.TestC
 
     def test_all_transport_controls_use_transport_disabled(self) -> None:
         src = self._src()
-        self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
+        self.assertEqual(src.count(".disabled(transportDisabled)"), 6)
         self.assertIn("disabled: transportDisabled,", src)
 
     def test_scrubber_opacity_direction_unchanged(self) -> None:
@@ -2765,14 +2768,18 @@ class ChromeDisplayNotStaleWhenPlayerNotCurrentHundredFifteenth(unittest.TestCas
         self.assertIn("player.isCurrent(episode) && player.duration > 1", upper_body)
         self.assertIn("max(episode.durationSec ?? 0, 1)", upper_body)
 
-    def test_scrubber_opacity_and_speed_button_unchanged(self) -> None:
+    def test_scrubber_opacity_and_speed_menu_guarded(self) -> None:
         src = self._src()
         self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
         self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
         speed_start = src.index("// 槽位 5：单一倍速文字入口")
         speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
-        self.assertNotIn(".disabled(", speed_block)
-        self.assertNotIn("isCurrent", speed_block)
+        self.assertIn("Menu {", speed_block)
+        self.assertIn(".disabled(transportDisabled)", speed_block)
+        self.assertIn(".opacity(transportDisabled ? 0.35 : 1)", speed_block)
+        self.assertEqual(speed_block.count("guard valid(target)"), 2)
+        self.assertIn("player.accepts(target, page: page)", src)
+        self.assertIn(".id(target)", speed_block)
 
     def test_old_stale_player_reads_are_caught(self) -> None:
         """证明能抓旧行为：旧写法直接把上一集的 isPlaying / current / duration 画进顶栏。"""
@@ -2832,14 +2839,18 @@ class ChromeTransportA11yMatchesIconHundredSixteenth(unittest.TestCase):
         self.assertNotIn('player.isPlaying ? "暂停" : "播放"', body)
         self.assertNotIn("player.isPlaying", body)
 
-    def test_scrubber_opacity_and_speed_button_unchanged(self) -> None:
+    def test_scrubber_opacity_and_speed_menu_guarded(self) -> None:
         src = self._src()
         self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
         self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
         speed_start = src.index("// 槽位 5：单一倍速文字入口")
         speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
-        self.assertNotIn(".disabled(", speed_block)
-        self.assertNotIn("isCurrent", speed_block)
+        self.assertIn("Menu {", speed_block)
+        self.assertIn(".disabled(transportDisabled)", speed_block)
+        self.assertIn(".opacity(transportDisabled ? 0.35 : 1)", speed_block)
+        self.assertEqual(speed_block.count("guard valid(target)"), 2)
+        self.assertIn("player.accepts(target, page: page)", src)
+        self.assertIn(".id(target)", speed_block)
 
 
 class ChromeTransportButtonsOpacityWhenDisabledHundredSeventeenth(unittest.TestCase):
@@ -2861,10 +2872,10 @@ class ChromeTransportButtonsOpacityWhenDisabledHundredSeventeenth(unittest.TestC
         start = src.index(start_marker)
         return src[start:src.index(end_marker, start)]
 
-    def test_all_five_transport_buttons_dim_when_disabled(self) -> None:
+    def test_all_six_transport_buttons_dim_when_disabled(self) -> None:
         src = self._src()
-        self.assertEqual(src.count(".disabled(transportDisabled)"), 5)
-        self.assertEqual(src.count(".opacity(transportDisabled ? 0.35 : 1)"), 5)
+        self.assertEqual(src.count(".disabled(transportDisabled)"), 6)
+        self.assertEqual(src.count(".opacity(transportDisabled ? 0.35 : 1)"), 6)
 
     def test_each_collapsed_and_expanded_button_dims_when_disabled(self) -> None:
         collapsed = self._section("    private var collapsedBar: some View {", "    // MARK: - 展开态控制区")
@@ -2872,14 +2883,14 @@ class ChromeTransportButtonsOpacityWhenDisabledHundredSeventeenth(unittest.TestC
         self.assertEqual(collapsed.count(".opacity(transportDisabled ? 0.35 : 1)"), 2)
 
         expanded = self._section("    private var expandedControls: some View {", "    @ViewBuilder\n    private var markFinishedSlot:")
-        self.assertEqual(expanded.count(".disabled(transportDisabled)"), 3)
-        self.assertEqual(expanded.count(".opacity(transportDisabled ? 0.35 : 1)"), 3)
+        self.assertEqual(expanded.count(".disabled(transportDisabled)"), 4)
+        self.assertEqual(expanded.count(".opacity(transportDisabled ? 0.35 : 1)"), 4)
 
     def test_opacity_direction_is_dim_when_disabled(self) -> None:
         src = self._src()
         matches = re.findall(r"\.opacity\(transportDisabled\s*\?\s*([0-9.]+)\s*:\s*([0-9.]+)\)", src)
-        # 5 个播控按钮（0.35 : 1）+ 1 个进度条（0.4 : 1）= 6 处
-        self.assertEqual(len(matches), 6)
+        # 6 个播控按钮（0.35 : 1）+ 1 个进度条（0.4 : 1）= 7 处
+        self.assertEqual(len(matches), 7)
         for when_disabled, when_enabled in matches:
             self.assertLess(
                 float(when_disabled),
@@ -2896,15 +2907,18 @@ class ChromeTransportButtonsOpacityWhenDisabledHundredSeventeenth(unittest.TestC
         )
         self.assertIsNone(old_pattern.search(src))
 
-    def test_scrubber_opacity_and_speed_button_unchanged(self) -> None:
+    def test_scrubber_opacity_and_speed_menu_guarded(self) -> None:
         src = self._src()
         self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
         self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
         speed_start = src.index("// 槽位 5：单一倍速文字入口")
         speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
-        self.assertNotIn(".disabled(", speed_block)
-        self.assertNotIn(".opacity(", speed_block)
-        self.assertNotIn("isCurrent", speed_block)
+        self.assertIn("Menu {", speed_block)
+        self.assertIn(".disabled(transportDisabled)", speed_block)
+        self.assertIn(".opacity(transportDisabled ? 0.35 : 1)", speed_block)
+        self.assertEqual(speed_block.count("guard valid(target)"), 2)
+        self.assertIn("player.accepts(target, page: page)", src)
+        self.assertIn(".id(target)", speed_block)
 
 
 class ChromeErrorNotStaleWhenPlayerNotCurrentHundredEighteenth(unittest.TestCase):
@@ -2951,22 +2965,25 @@ class ChromeErrorNotStaleWhenPlayerNotCurrentHundredEighteenth(unittest.TestCase
         src = self._src()
         self.assertNotIn("?? player.errorText", src)
 
-    def test_transport_disabled_opacity_and_speed_button_unchanged(self) -> None:
+    def test_transport_disabled_opacity_and_speed_menu_guarded(self) -> None:
         src = self._src()
         disabled_body = self._prop_body("    private var transportDisabled: Bool {")
         self.assertIn(
             "player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode)",
             disabled_body,
         )
-        self.assertEqual(src.count(".opacity(transportDisabled ? 0.35 : 1)"), 5)
+        self.assertEqual(src.count(".opacity(transportDisabled ? 0.35 : 1)"), 6)
         self.assertIn(".opacity(transportDisabled ? 0.4 : 1)", src)
         self.assertNotIn(".opacity(transportDisabled ? 1 : 0.35)", src)
         self.assertNotIn(".opacity(transportDisabled ? 1 : 0.4)", src)
         speed_start = src.index("// 槽位 5：单一倍速文字入口")
         speed_block = src[speed_start:src.index('.accessibilityIdentifier("player.speed")', speed_start) + 45]
-        self.assertNotIn(".disabled(", speed_block)
-        self.assertNotIn(".opacity(", speed_block)
-        self.assertNotIn("isCurrent", speed_block)
+        self.assertIn("Menu {", speed_block)
+        self.assertIn(".disabled(transportDisabled)", speed_block)
+        self.assertIn(".opacity(transportDisabled ? 0.35 : 1)", speed_block)
+        self.assertEqual(speed_block.count("guard valid(target)"), 2)
+        self.assertIn("player.accepts(target, page: page)", src)
+        self.assertIn(".id(target)", speed_block)
 
 
 class CaptionJumpBlockedReasonNotStaleWhenPlayerNotCurrentHundredNineteenth(unittest.TestCase):

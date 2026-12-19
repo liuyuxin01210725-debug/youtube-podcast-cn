@@ -133,7 +133,7 @@ enum ListenPicks {
             }
 
             let primaryReason = primaryReasonLabel(for: match)
-            let evidenceSuffix = hasValidSpan ? " · 有译稿依据" : " · 已校验成片段"
+            let evidenceSuffix = hasValidSpan ? (episode.declaresChineseOriginal ? " · 有文稿依据" : " · 有译稿依据") : " · 已校验成片段"
             let pick = ListenPick(
                 id: row.id,
                 node: row,

@@ -26,6 +26,8 @@ final class WarmPaperJourneyUITests: XCTestCase {
         XCTAssertTrue(continueCards.firstMatch.waitForExistence(timeout: 8), "Continue-listening card should be on the library home")
         saveShot("02-continue-card")
 
+        let id = try isolatedEpisode("CORE_UX_SEGMENTED_ID", expected: "point-listen-isolated")
+        XCTAssertEqual(continueCards.firstMatch.identifier, "library.continue.open." + id)
         continueCards.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["正在播放"].waitForExistence(timeout: 10), "Player should open from continue card")
         _ = app.otherElements["player.chrome.expanded"].waitForExistence(timeout: 6)

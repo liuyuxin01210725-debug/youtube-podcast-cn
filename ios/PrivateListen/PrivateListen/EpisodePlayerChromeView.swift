@@ -22,6 +22,15 @@ struct EpisodePlayerChromeView: View {
     let onJumpNode: (ListenViewpoint, PlayerReading) -> Void
     let onOpenNodeSheet: (ListenViewpoint, PlayerReading) -> Void
     let onRetry: () -> Void
+    @Binding var page: Int
+    @Binding var pageReady: Bool
+    let onScrubSeek: (Double) -> Void
+    @State private var dragTarget: PlayerModel.MediaSnapshot?
+
+    private func valid(_ target: PlayerModel.MediaSnapshot) -> Bool {
+        pageReady && !transportDisabled && player.isCurrent(episode) && episode.isPlayableNow
+            && player.accepts(target, page: page)
+    }
 
     @State private var dragging = false
     @State private var scrub = 0.0
@@ -108,7 +117,7 @@ struct EpisodePlayerChromeView: View {
 
     private var subtitleLine: String {
         var parts: [String] = []
-        if let show = displayParts.show {
+        if let show = displayParts.show, show != "未分类" {
             parts.append(show)
         }
         if let shortDate = EpisodeDisplayFormatter.shortDateLabel(episode.createdAt) {
@@ -195,11 +204,14 @@ struct EpisodePlayerChromeView: View {
                     disabled: transportDisabled,
                     onEditingChanged: { editing in
                         if editing {
+                            dragTarget = player.snapshot(episode, page: page)
                             scrub = player.current
                             dragging = true
                         } else {
                             dragging = false
-                            player.seek(to: scrub)
+                            guard let target = dragTarget else { return }
+                            dragTarget = nil
+                            if valid(target) { onScrubSeek(scrub) }
                         }
                     }
                 )
@@ -273,16 +285,20 @@ struct EpisodePlayerChromeView: View {
                 .accessibilityLabel(skipAccessibilityLabel("前进 15 秒"))
 
                 // 槽位 5：单一倍速文字入口
-                Button {
-                    let all = ListenSpeed.allCases
-                    if let idx = all.firstIndex(of: player.speed) {
-                        let next = all[(idx + 1) % all.count]
-                        player.setSpeed(next)
-                    } else {
-                        player.setSpeed(.one)
+                let target = player.snapshot(episode, page: page)
+                let selected = player.isCurrent(episode) ? player.speed : player.expectedSpeed(episode)
+                Menu {
+                    ForEach(ListenSpeed.allCases) { choice in
+                        Button {
+                            guard valid(target) else { return }
+                            player.setSpeed(choice, target: target, page: page)
+                        } label: {
+                            if choice == selected { Label(choice.label, systemImage: "checkmark") }
+                            else { Text(choice.label) }
+                        }
                     }
                 } label: {
-                    Text(player.speed.label)
+                    Text(selected.label)
                         .font(.subheadline.weight(.medium).monospacedDigit())
                         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                         .foregroundStyle(WarmPaperColor.accentPrimary)
@@ -290,9 +306,18 @@ struct EpisodePlayerChromeView: View {
                         .minimumScaleFactor(0.85)
                         .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .trailing)
                         .contentShape(Rectangle())
+                } primaryAction: {
+                    guard valid(target) else { return }
+                    player.setSpeed(player.speed.next, target: target, page: page)
                 }
+                .id(target)
                 .buttonStyle(.plain)
-                .accessibilityLabel("倍速 \(player.speed.label)")
+                .disabled(transportDisabled)
+                .opacity(transportDisabled ? 0.35 : 1)
+                .accessibilityLabel(transportDisabled
+                    ? (episode.unavailableReasonLabel ?? currentPlayerError ?? "本集正在准备")
+                    : "倍速 \(selected.label)")
+                .accessibilityHint(transportDisabled ? "" : "轻点切换、长按直选")
                 .accessibilityIdentifier("player.speed")
             }
 
@@ -408,7 +433,7 @@ struct EpisodePlayerChromeView: View {
     /// 都作用在播放器当前加载的内容上，会控制上一集（或没有内容时点了没反应），旧只看 errorText / unavailableReason。
     /// 新：与字幕正文（第一百零九关）、导读要点（第一百一十二关）同口径，播放器当前集不是本集时也禁用置灰。
     private var transportDisabled: Bool {
-        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode)
+        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode) || !pageReady || !episode.isPlayableNow
     }
 
     /// 第八十八关：播控禁用时读屏改读既有错误/不可用原因，避免仍说「播放」像还能点。

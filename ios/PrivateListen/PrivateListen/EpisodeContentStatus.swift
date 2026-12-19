@@ -5,6 +5,8 @@ enum HumanReviewState: Equatable {
 }
 
 enum EpisodeContentKind: Equatable {
+    case chineseOriginal
+    case verifying
     case chineseMaster
     case pendingSample
     case pendingSampleInvalid
@@ -65,6 +67,10 @@ struct EpisodeContentStatus: Equatable {
                 listBadgeLabel: nil
             )
         }
+        if episode.declaresChineseOriginal && !episode.originalVerified && episode.unavailableReason == nil {
+            return EpisodeContentStatus(kind: .verifying, humanReview: review, primaryLabel: "正在核验",
+                                        reviewLabel: reviewText, detailLabel: reviewText, listBadgeLabel: nil)
+        }
         if episode.unavailableReason == .audio || !episode.isPlayableNow {
             return EpisodeContentStatus(
                 kind: .unavailableAudio,
@@ -84,6 +90,10 @@ struct EpisodeContentStatus: Equatable {
                 detailLabel: "中文原音 · 机器转写 · \(reviewText)",
                 listBadgeLabel: "试听稿"
             )
+        }
+        if episode.isChineseOriginal {
+            return EpisodeContentStatus(kind: .chineseOriginal, humanReview: review, primaryLabel: "中文原声",
+                                        reviewLabel: reviewText, detailLabel: "机器转写 · 尚未人工核对", listBadgeLabel: nil)
         }
         let hasCompleteRevision = episode.mediaRevision != nil
             && (episode.revisionFiles?.isSuperset(of: MediaRevision.requiredFiles) == true)

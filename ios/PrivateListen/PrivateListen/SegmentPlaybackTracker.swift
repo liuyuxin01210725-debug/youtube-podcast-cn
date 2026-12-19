@@ -67,7 +67,35 @@ struct SegmentScrollFollowState: Equatable {
     var visibleNodeIDs: Set<String> = []
     var lastAutoScrolledID: String? = nil
 
+    var seekSerial = 0
+    var readingIntent = 0
+    var pendingLanding: Int?
+    var scrollToken = 0
+    var needsAlignment = false
+
+    mutating func beginSeek() -> (serial: Int, intent: Int) {
+        seekSerial += 1
+        pendingLanding = seekSerial
+        needsAlignment = false
+        return (seekSerial, readingIntent)
+    }
+
+    mutating func finish(_ ticket: (serial: Int, intent: Int), success: Bool) -> Bool {
+        guard ticket.serial == pendingLanding else { return false }
+        pendingLanding = nil
+        return success && readingIntent == ticket.intent
+    }
+
+    mutating func resumeFollowingAfterUserSeek(atAnchor anchor: String?) {
+        isFollowing = true
+        lastAutoScrolledID = anchor
+        needsAlignment = anchor == nil
+        scrollToken += 1
+    }
+
     mutating func userDidScroll() {
+        readingIntent += 1
+        needsAlignment = false
         isFollowing = false
     }
 
@@ -80,15 +108,21 @@ struct SegmentScrollFollowState: Equatable {
     }
 
     mutating func returnToCurrent() {
+        readingIntent += 1
+        needsAlignment = false
         isFollowing = true
         lastAutoScrolledID = nil
     }
 
     mutating func markAutoScrolled(_ id: String?) {
         lastAutoScrolledID = id
+        needsAlignment = false
     }
 
     mutating func resetForNewEpisode() {
+        readingIntent += 1
+        pendingLanding = nil
+        needsAlignment = false
         isFollowing = true
         visibleNodeIDs.removeAll()
         lastAutoScrolledID = nil

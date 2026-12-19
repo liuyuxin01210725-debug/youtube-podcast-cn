@@ -45,12 +45,36 @@ final class PlayerModel: ObservableObject {
         let onLanding: ((Double?) -> Void)?
     }
     private var pendingSeek: PendingSeek?
+    private var activeLanding: ((Double?) -> Void)?
+
+    private func cancelLanding() {
+        let callback = pendingSeek?.onLanding ?? activeLanding
+        pendingSeek = nil
+        activeLanding = nil
+        callback?(nil)
+    }
     private var playWhenReady = false
     private var reachedEnd = false
     private var openGeneration = 0
     private var resumeSeekID = 0
     private var resumeSeekInFlight = false
-    private let speeds = PlaybackSpeeds()
+    private let speeds: PlaybackSpeeds
+    private var noteDrafts: [String: ListenNoteDraft] = [:]
+
+    func noteDraft(for id: String) -> ListenNoteDraft {
+        if let draft = noteDrafts[id] { return draft }
+        let draft = ListenNoteDraft()
+        noteDrafts[id] = draft
+        return draft
+    }
+
+    func leaveDraft(for id: String, store: ListenNoteStore) {
+        guard let draft = noteDrafts[id] else { return }
+        draft.leave(store: store)
+        if !draft.editedDraft && draft.quote == nil && !draft.saveFailed {
+            noteDrafts.removeValue(forKey: id)
+        }
+    }
     private var pausedAt: ContinuousClock.Instant?
     private var nowArtwork: MPMediaItemArtwork?
     private var artist = "声间"
@@ -74,7 +98,8 @@ final class PlayerModel: ObservableObject {
     }
     #endif
 
-    init() {
+    init(speeds: PlaybackSpeeds = PlaybackSpeeds()) {
+        self.speeds = speeds
         speed = speeds.value(for: nil)
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .spokenAudio)
@@ -96,6 +121,7 @@ final class PlayerModel: ObservableObject {
     }
 
     func open(_ episode: Episode, resumeAt: Double, force: Bool = false, autoplay: Bool = true) {
+        guard !episode.declaresChineseOriginal || episode.isChineseOriginal else { return }
         let title = episode.listenerTitle
         openMedia(episode: episode, book: nil, mediaTitle: title, mediaArtist: Self.showName(in: title), url: episode.audioURL, artwork: ArtworkImage.nowPlayingItem(for: episode), mediaDuration: episode.durationSec ?? 0, resumeAt: resumeAt, force: force, autoplay: autoplay)
     }
@@ -127,6 +153,7 @@ final class PlayerModel: ObservableObject {
         }
         player.pause()
         isPlaying = false
+        cancelLanding()
         openGeneration += 1
         let generation = openGeneration
         pendingResume = nil
@@ -139,7 +166,7 @@ final class PlayerModel: ObservableObject {
         podcastProgress.reset()
         clearClipPlayback(restoreListenMarkWrites: true)
         pausedAt = nil
-        speed = speeds.value(for: episode?.mediaKey, legacyID: episode?.id)
+        speed = episode.map(expectedSpeed) ?? speeds.value(for: nil).bookSpeed
         currentEpisode = episode
         currentBookReference = book
         bookObservedClock = nil
@@ -181,8 +208,7 @@ final class PlayerModel: ObservableObject {
                 guard let self, self.openGeneration == generation else { return }
                 if status == .failed {
                     self.pendingResume = nil
-                    self.pendingSeek?.onLanding?(nil)
-                    self.pendingSeek = nil
+                    self.cancelLanding()
                     self.playWhenReady = false
                     self.errorText = "这段音频打不开。"
                     self.isPlaying = false
@@ -467,6 +493,7 @@ final class PlayerModel: ObservableObject {
             onLanding?(nil)
             return
         }
+        cancelLanding()
         pausedAt = nil
         if clearClip {
             clearClipPlayback(restoreListenMarkWrites: true)
@@ -498,6 +525,7 @@ final class PlayerModel: ObservableObject {
             return
         }
         pendingSeek = nil
+        activeLanding = onLanding
         resumeSeekInFlight = true
         let seekID = resumeSeekID
         let generation = openGeneration
@@ -508,6 +536,7 @@ final class PlayerModel: ObservableObject {
         ) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self, self.openGeneration == generation, self.resumeSeekID == seekID else { return }
+                self.activeLanding = nil
                 self.resumeSeekInFlight = false
                 let landed = PlayerPlaybackPolicy.sanitizedSeekLanding(rawClock: self.player.currentTime().seconds)
                 let tolerance = waitForPlaybackAdvance || !clearClip || self.currentBookReference != nil ? 1.0 : 0.1
@@ -565,9 +594,35 @@ final class PlayerModel: ObservableObject {
         }
     }
 
+    struct MediaSnapshot: Hashable {
+        let mediaKey: String
+        let audioURL: URL
+        let openGeneration: Int
+        let page: Int
+    }
+
+    func snapshot(_ episode: Episode, page: Int) -> MediaSnapshot {
+        MediaSnapshot(mediaKey: episode.mediaKey, audioURL: episode.audioURL, openGeneration: openGeneration, page: page)
+    }
+
+    func expectedSpeed(_ episode: Episode) -> ListenSpeed {
+        speeds.value(for: episode.mediaKey, legacyID: episode.id, show: episode.show)
+    }
+
+    func accepts(_ target: MediaSnapshot, page: Int) -> Bool {
+        guard let episode = currentEpisode, target == snapshot(episode, page: page),
+              errorText == nil, episode.isPlayableNow, player.currentItem != nil else { return false }
+        return true
+    }
+
+    func setSpeed(_ newSpeed: ListenSpeed, target: MediaSnapshot, page: Int) {
+        guard accepts(target, page: page) else { return }
+        setSpeed(newSpeed)
+    }
+
     func setSpeed(_ newSpeed: ListenSpeed) {
         speed = newSpeed
-        speeds.set(newSpeed, for: currentEpisode?.mediaKey)
+        speeds.set(newSpeed, for: currentEpisode?.mediaKey, show: currentEpisode?.show)
         if isPlaying {
             player.playImmediately(atRate: newSpeed.rate)
         }
