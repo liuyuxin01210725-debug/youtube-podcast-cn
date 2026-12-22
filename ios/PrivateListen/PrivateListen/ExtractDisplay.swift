@@ -156,13 +156,26 @@ enum ExtractDisplay {
         }
     }
 
+    private static let leadingLiveDedupeTagRegex = try! NSRegularExpression(
+        pattern: #"^(?i)【\s*真抽\s*[·・•]\s*live\s*[·・•]\s*非\s*mock\s*[·・•]\s*已去重\s*】\s*"#,
+        options: []
+    )
+
     static func guideHeadlineSummary(_ packet: ExtractionPacket) -> String? {
         guard !isPlaceholderDeep(packet),
               packet.mode != .light,
               packet.status == .ready,
-              let raw = packet.summaryLine?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else { return nil }
-        return raw
+              let trimmed = packet.summaryLine?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+
+        let fullRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+        guard let match = leadingLiveDedupeTagRegex.firstMatch(in: trimmed, options: [], range: fullRange),
+              let matchRange = Range(match.range, in: trimmed) else {
+            return trimmed
+        }
+
+        let stripped = trimmed[matchRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return stripped.isEmpty ? nil : stripped
     }
 
     /// 磁盘上只剩占位 mock 时给界面看的失败壳。不带那四条，调用方也不必把它写回文件。

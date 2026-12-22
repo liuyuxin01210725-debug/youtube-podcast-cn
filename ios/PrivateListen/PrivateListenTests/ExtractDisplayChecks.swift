@@ -307,6 +307,120 @@ struct ExtractDisplayChecks {
         placeholderSummary.summaryLine = "占位夹具的摘要"
         check("S8 有非空摘要的占位深包不作导读", ExtractDisplay.guideHeadlineSummary(placeholderSummary) == nil)
 
+        func checkHeadline(_ name: String, _ input: String, _ expected: String?) {
+            var sample = ready
+            sample.summaryLine = input
+            check("导读 " + name, ExtractDisplay.guideHeadlineSummary(sample) == expected)
+        }
+
+        // 正式库样本的输入与预期分别保留，8f3f2353 和 2e66a90d 的输入末尾各有一个空格。
+        checkHeadline(
+            "0cd98c96",
+            "【真抽·live·非mock·已去重】18观点 · The $10B AI Assistant Challenging Meta's",
+            "18观点 · The $10B AI Assistant Challenging Meta's"
+        )
+        checkHeadline(
+            "8f3f2353",
+            "【真抽·live·非mock·已去重】16观点、2方法 · Airtable’s Founder Is Building AI Teams ",
+            "16观点、2方法 · Airtable’s Founder Is Building AI Teams"
+        )
+        checkHeadline(
+            "682cc2b2",
+            "【真抽·live·非mock·已去重】18观点 · AI Cracked Riemann. But Can It Really In",
+            "18观点 · AI Cracked Riemann. But Can It Really In"
+        )
+        checkHeadline(
+            "1b0ac73e",
+            "【真抽·live·非mock·已去重】18观点 · The Poetry of Zheng Xiaoqiong: A Convers",
+            "18观点 · The Poetry of Zheng Xiaoqiong: A Convers"
+        )
+        checkHeadline(
+            "c8fdf0d5",
+            "【真抽·live·非mock·已去重】18观点 · Free Food: The Rise, Fall, and Return of",
+            "18观点 · Free Food: The Rise, Fall, and Return of"
+        )
+        checkHeadline(
+            "aab9f676",
+            "【真抽·live·非mock·已去重】9观点、1方法、5实体 · Ep 38. 3D Printed Fabrics and Accessorie",
+            "9观点、1方法、5实体 · Ep 38. 3D Printed Fabrics and Accessorie"
+        )
+        checkHeadline(
+            "8c8ef8be",
+            "【真抽·live·非mock·已去重】10观点、3方法、3实体 · 走进 AI 训练数据市场",
+            "10观点、3方法、3实体 · 走进 AI 训练数据市场"
+        )
+        checkHeadline(
+            "1f5925a1",
+            "【真抽·live·非mock·已去重】10观点、2方法、2实体 · How I AI · Gemini 4 Neon 在 25 项基准中胜过 GPT",
+            "10观点、2方法、2实体 · How I AI · Gemini 4 Neon 在 25 项基准中胜过 GPT"
+        )
+        checkHeadline(
+            "bd687d40",
+            "【真抽·live·非mock·已去重】6观点、5实体 · Physical AI · 第017期 · 小鹏人形一月当展厅导览；模型超过人类",
+            "6观点、5实体 · Physical AI · 第017期 · 小鹏人形一月当展厅导览；模型超过人类"
+        )
+        checkHeadline(
+            "2f136d90",
+            "【真抽·live·非mock·已去重】16观点、2方法 · Is the SaaSpocalypse Real? With Basecamp",
+            "16观点、2方法 · Is the SaaSpocalypse Real? With Basecamp"
+        )
+        checkHeadline(
+            "3d4a74aa",
+            "【真抽·live·非mock·已去重】8观点、2方法、8实体 · Anne-Lise Saive: Why Smell Remembers Wha",
+            "8观点、2方法、8实体 · Anne-Lise Saive: Why Smell Remembers Wha"
+        )
+        checkHeadline(
+            "2e66a90d",
+            "【真抽·live·非mock·已去重】5观点、7方法、6实体 · Corporate Athletes: Durable Competitive ",
+            "5观点、7方法、6实体 · Corporate Athletes: Durable Competitive"
+        )
+        checkHeadline(
+            "3b56a0bd",
+            "【真抽·live·非mock·已去重】16观点、1方法、1实体 · 植物是否有智能",
+            "16观点、1方法、1实体 · 植物是否有智能"
+        )
+        checkHeadline(
+            "a8657744",
+            "【真抽·live·非mock·已去重】18观点 · Gemini Robotics 2：一个大脑，任意身体",
+            "18观点 · Gemini Robotics 2：一个大脑，任意身体"
+        )
+        checkHeadline(
+            "3d16a3b2",
+            "【真抽·live·非mock·已去重】15观点、3实体 · 记忆如何塑造哀伤、成瘾与身份",
+            "15观点、3实体 · 记忆如何塑造哀伤、成瘾与身份"
+        )
+
+        checkHeadline("空格与非 mock", "【真抽 · live · 非 mock · 已去重】18观点 · 标题", "18观点 · 标题")
+        checkHeadline("首尾空白与混合大小写", " \n【 真抽 · Live · 非 Mock · 已去重 】\t 18观点 · 标题 \n", "18观点 · 标题")
+        checkHeadline("片假名中点", "【真抽・live・非mock・已去重】18观点 · 标题", "18观点 · 标题")
+        checkHeadline("实心圆点与全大写", "【真抽•LIVE•非MOCK•已去重】正文", "正文")
+
+        checkHeadline("仅标记", "【真抽·live·非mock·已去重】", nil)
+        checkHeadline("仅变体标记加空白", "【真抽 · live · 非 mock · 已去重】   \t\n", nil)
+
+        let longSummary = "人生星图首期私人单集（限本人收听）：按时间线完整回看 2026 年 4 月至 12 月 26 段本人原话，呈现「质疑深耕、分心症与自由底线」和「愿意做二十年发芽发酵事业」并存的真实张力，不给线性鸡汤结论，并以一道 AI 反共识追问收尾。"
+        checkHeadline("中文长导读", longSummary, longSummary)
+        checkHeadline("其他全角前缀", "【注】本集为加更节目", "【注】本集为加更节目")
+        let devTitle = "[Dev]olution · #31 Russ Miles·Agent责任与认知债务"
+        checkHeadline("半角前缀构造反例", devTitle, devTitle)
+        let passSummary = "【Pass-S/I·脊柱5+库存13】15观点、2方法、1实体 · 发芽是种子自身的早期代谢与萌发"
+        checkHeadline("保留 Pass-S/I", passSummary, passSummary)
+        checkHeadline("正文含全角方括号", "本期聚焦【核心观点】与【落地方法】", "本期聚焦【核心观点】与【落地方法】")
+        let embedded = "说明：历史记录曾含【真抽·live·非mock·已去重】字样"
+        checkHeadline("正文中间的标记", embedded, embedded)
+
+        checkHeadline("两段式近似标记", "【真抽·live】抽取失败", "【真抽·live】抽取失败")
+        checkHeadline("未去重", "【真抽·live·非mock·未去重】正文", "【真抽·live·非mock·未去重】正文")
+        checkHeadline("半角近似标记", "[真抽·live·非mock·已去重]正文", "[真抽·live·非mock·已去重]正文")
+        checkHeadline("保留紧随的普通标记", "【真抽·live·非mock·已去重】【注】正文", "【注】正文")
+        checkHeadline(
+            "仅剥离首个标记",
+            "【真抽·live·非mock·已去重】【真抽·live·非mock·已去重】正文",
+            "【真抽·live·非mock·已去重】正文"
+        )
+        let secondLine = "说明\n【真抽·live·非mock·已去重】正文"
+        checkHeadline("第二行的标记", secondLine, secondLine)
+
         if !failures.isEmpty {
             fputs("\(failures.count) failed: \(failures.joined(separator: ", "))\n", stderr)
             exit(1)
