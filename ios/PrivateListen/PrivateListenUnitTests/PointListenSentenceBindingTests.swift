@@ -585,6 +585,53 @@ extension PointListenSentenceBindingTests {
         XCTAssertEqual(player.itemAudioVersion, ReadingAssetVersions(episode).audioVersion)
     }
 
+    @MainActor
+    func testGuideRetriesChangedLiveExtractAndCommitsStableSnapshot() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        var attempts = 0
+        var display = GuideDisplayState.unverified
+        let snapshot = GuideDisplaySnapshot(rows: [], jumpableCount: 0)
+        let result: GuideDisplaySnapshot? = await verifyGuideUntilStable(isCurrent: { attempts < 3 }) {
+            XCTAssertEqual(display, .unverified)
+            attempts += 1
+            let before = ReadingAssetVersions(fixture.episode)
+            if attempts == 1 {
+                do { try fixture.write(["status": "queued"], to: "extract.live.json") }
+                catch { XCTFail("写入测试提炼包失败 \(error)") }
+            }
+            guard before == ReadingAssetVersions(fixture.episode) else { return nil }
+            return snapshot
+        }
+        if let result { display = .ready(result) }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(display, .ready(snapshot))
+    }
+
+    @MainActor
+    func testGuideDoesNotRetryCancelledOrObsoleteVerification() async {
+        for cause in ["cancel", "generation", "source"] {
+            var attempts = 0
+            let task = Task { @MainActor () -> Bool? in
+                var generation = 1
+                var source = "A"
+                return await verifyGuideUntilStable(isCurrent: { generation == 1 && source == "A" }) {
+                    attempts += 1
+                    if attempts > 1 { return true }
+                    switch cause {
+                    case "cancel": withUnsafeCurrentTask { $0?.cancel() }
+                    case "generation": generation += 1
+                    default: source = "B"
+                    }
+                    return nil
+                }
+            }
+            let result = await task.value
+            XCTAssertNil(result, cause)
+            XCTAssertEqual(attempts, 1, cause)
+        }
+    }
+
     func testCancellationReachesDetachedRead() async {
         let worker = Task {
             await runCancellableDetached(priority: .utility) {

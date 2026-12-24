@@ -350,6 +350,109 @@ extension SeekHighlightPrecisionTests {
     }
 
     @MainActor
+    func testAudioReplacementPreservesPausedBackwardSeek() async throws {
+        try await checkAudioReplacement(pauseAndSeek: true)
+    }
+
+    @MainActor
+    func testAudioReplacementResumesPlayingAtCurrentPosition() async throws {
+        try await checkAudioReplacement(pauseAndSeek: false)
+    }
+
+    @MainActor
+    private func checkAudioReplacement(pauseAndSeek: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mp3")
+        let data = try Data(contentsOf: Self.rawMP3FixtureURL())
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let episode = Episode(id: "replace", title: "替换", guests: [], lensIds: [],
+                              createdAt: .distantPast, audioURL: url, downloading: false)
+        let player = PlayerModel()
+        defer { player.pause() }
+        var writes = 0
+        player.onProgress = { _, _, _, _ in writes += 1; return true }
+        player.open(episode, resumeAt: 42)
+        try await waitUntil(timeout: 10) { player.pointListenProbeClock.playing && player.debugAllowsCheckpoint }
+        if pauseAndSeek {
+            player.pause()
+            player.seek(to: 18, autoplay: false, waitForPlaybackAdvance: true)
+            try await waitUntil(timeout: 5) { player.debugPositionTrusted }
+            XCTAssertEqual(player.current, 18, accuracy: 0.05)
+        }
+        let position = player.current
+        let oldItem = try XCTUnwrap(player.pointListenTransportState.item)
+        try data.write(to: url, options: .atomic)
+        XCTAssertNotEqual(player.itemAudioVersion, ReadingAssetVersions(episode).audioVersion)
+        let before = writes
+        let replacement = try XCTUnwrap(player.pauseForAudioReplacement(of: episode))
+        player.open(episode, resumeAt: 42, force: true, autoplay: true, replacement: replacement)
+        XCTAssertFalse(oldItem === player.pointListenTransportState.item)
+        XCTAssertEqual(player.current, position)
+        XCTAssertEqual(writes, before)
+        try await waitUntil(timeout: 10) {
+            player.debugPositionTrusted && (pauseAndSeek || player.pointListenProbeClock.playing)
+        }
+        XCTAssertEqual(player.isPlaying, !pauseAndSeek)
+        XCTAssertEqual(player.pointListenProbeClock.playing, !pauseAndSeek)
+        XCTAssertEqual(player.pointListenProbeClock.seconds, position, accuracy: pauseAndSeek ? 0.05 : 0.5)
+        if pauseAndSeek { XCTAssertEqual(writes, before) }
+    }
+
+    @MainActor
+    func testAudioReplacementKeepsPendingPlayButRespectsAutoplayGate() async throws {
+        let (player, episode) = try await pausedFixture()
+        defer { player.pause() }
+        var other = episode
+        other.id = "other"
+        player.open(episode, resumeAt: 36, force: true)
+        XCTAssertFalse(player.isPlaying)
+        XCTAssertNil(player.pauseForAudioReplacement(of: other))
+        let replacement = try XCTUnwrap(player.pauseForAudioReplacement(of: episode))
+        XCTAssertTrue(replacement.wantsPlayback)
+        player.open(episode, resumeAt: 0, force: true, autoplay: false, replacement: replacement)
+        try await waitUntil(timeout: 5) { player.debugPositionTrusted }
+        XCTAssertEqual(player.current, 36, accuracy: 0.05)
+        XCTAssertFalse(player.isPlaying)
+    }
+
+    @MainActor
+    func testCancelledTouchCannotRestartUntilLiftThenCommitsOnce() async throws {
+        let (player, episode) = try await pausedFixture()
+        defer { player.pause() }
+        var state = PlayerScrubState()
+        var begins = 0
+        var commits: [Double] = []
+        func move(_ seconds: Double) {
+            switch state.touch.change(disabled: false) {
+            case .begin:
+                begins += 1
+                state.begin(target: player.snapshot(episode, page: 1), seconds: player.current)
+            case .move: break
+            case .ignore: return
+            }
+            state.scrub = seconds
+        }
+        func lift() {
+            guard state.touch.end(disabled: false) else { state.cancelScrub(); return }
+            state.finish(valid: { player.accepts($0, page: 1) }) { commits.append($0) }
+        }
+        move(72)
+        move(45)
+        state.cancelScrub() // 禁用或切页，手指仍按住。
+        move(18)
+        lift()
+        XCTAssertEqual(begins, 1)
+        XCTAssertEqual(state.scrub, 45)
+        XCTAssertTrue(commits.isEmpty)
+        XCTAssertNil(state.dragTarget)
+        move(20)
+        move(24)
+        lift()
+        XCTAssertEqual(begins, 2)
+        XCTAssertEqual(commits, [24])
+    }
+
+    @MainActor
     func testScrubRejectsStaleTargetsAndRecoversAfterCancellation() async throws {
         let (player, a) = try await pausedFixture()
         defer { player.pause() }

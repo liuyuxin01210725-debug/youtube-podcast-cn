@@ -145,7 +145,24 @@ final class PlayerModel: ObservableObject {
         open(failed, resumeAt: resumeAt(failed), force: true, autoplay: false)
     }
 
-    func open(_ episode: Episode, resumeAt: Double, force: Bool = false, autoplay: Bool = true) {
+    struct AudioReplacement {
+        let resumeAt: Double
+        let wantsPlayback: Bool
+    }
+
+    func pauseForAudioReplacement(of episode: Episode) -> AudioReplacement? {
+        guard isCurrent(episode) else { return nil }
+        let replacement = AudioReplacement(resumeAt: current, wantsPlayback: isPlaying || player.rate > 0 || playWhenReady)
+        // 旧音频的暂停和强制重开都可能尝试 checkpoint，先撤销写入资格。
+        resetPodcastProgress(for: episode)
+        cancelLanding()
+        pause()
+        return replacement
+    }
+
+    func open(_ episode: Episode, resumeAt: Double, force: Bool = false, autoplay: Bool = true,
+              replacement: AudioReplacement? = nil) {
+        guard replacement == nil || isCurrent(episode) else { return }
         if episode.unavailableReason != nil,
            episode.declaresChineseOriginal || (currentEpisode?.declaresChineseOriginal == true && currentID == episode.id) {
             // A declaration/path failure may leave audioURL at the library root.
@@ -156,7 +173,9 @@ final class PlayerModel: ObservableObject {
             return
         }
         let title = episode.listenerTitle
-        openMedia(episode: episode, book: nil, mediaTitle: title, mediaArtist: Self.showName(in: title), url: episode.audioURL, artwork: ArtworkImage.nowPlayingItem(for: episode), mediaDuration: episode.durationSec ?? 0, resumeAt: resumeAt, force: force, autoplay: autoplay)
+        openMedia(episode: episode, book: nil, mediaTitle: title, mediaArtist: Self.showName(in: title), url: episode.audioURL, artwork: ArtworkImage.nowPlayingItem(for: episode), mediaDuration: episode.durationSec ?? 0,
+                  resumeAt: replacement?.resumeAt ?? resumeAt, force: force,
+                  autoplay: autoplay && (replacement?.wantsPlayback ?? true))
     }
 
     func openBook(reference: BookPlaybackReference, title: String, bookTitle: String, url: URL, duration: Double, resumeAt: Double) {

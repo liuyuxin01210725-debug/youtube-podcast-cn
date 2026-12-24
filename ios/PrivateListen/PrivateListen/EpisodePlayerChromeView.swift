@@ -473,7 +473,34 @@ struct EpisodePlayerChromeView: View {
     }
 }
 
+enum ScrubberTouch {
+    case idle, dragging, cancelled
+
+    enum Change { case begin, move, ignore }
+
+    mutating func change(disabled: Bool) -> Change {
+        if disabled { self = .cancelled }
+        switch self {
+        case .idle:
+            self = .dragging
+            return .begin
+        case .dragging: return .move
+        case .cancelled: return .ignore
+        }
+    }
+
+    mutating func cancel() {
+        if self == .dragging { self = .cancelled }
+    }
+
+    mutating func end(disabled: Bool) -> Bool {
+        defer { self = .idle }
+        return self == .dragging && !disabled
+    }
+}
+
 struct PlayerScrubState {
+    var touch = ScrubberTouch.idle
     private(set) var dragging = false
     var scrub = 0.0
     private(set) var dragTarget: PlayerModel.MediaSnapshot?
@@ -490,6 +517,7 @@ struct PlayerScrubState {
     }
 
     mutating func cancelScrub() {
+        touch.cancel()
         dragging = false
         dragTarget = nil
     }
@@ -534,6 +562,7 @@ private struct PlayerProgressSection: View {
     var body: some View {
         VStack(spacing: 4) {
             WarmPaperScrubber(
+                touch: $state.touch,
                 value: Binding(
                     get: { min(max(0, displayedCurrent), sliderUpper) },
                     set: { state.scrub = $0 }
@@ -576,6 +605,7 @@ private struct PlayerProgressSection: View {
 
 /// 3pt 暖灰细轨道 + 砖红已播段 + 14pt 轻影白圆滑块
 private struct WarmPaperScrubber: View {
+    @Binding var touch: ScrubberTouch
     @Binding var value: Double
     let upperBound: Double
     let disabled: Bool
@@ -583,11 +613,9 @@ private struct WarmPaperScrubber: View {
 
     var onCancel: (() -> Void)? = nil
     @GestureState private var isTouching = false
-    @State private var isDragging = false
 
     private func cancelDrag() {
-        guard isDragging else { return }
-        isDragging = false
+        guard touch == .dragging else { return }
         onCancel?()
     }
 
@@ -618,26 +646,31 @@ private struct WarmPaperScrubber: View {
                 DragGesture(minimumDistance: 0)
                     .updating($isTouching) { _, touching, _ in touching = true }
                     .onChanged { gesture in
-                        guard !disabled else { return }
-                        if !isDragging {
-                            isDragging = true
-                            onEditingChanged(true)
+                        switch touch.change(disabled: disabled) {
+                        case .begin: onEditingChanged(true)
+                        case .move: break
+                        case .ignore: return
                         }
                         let ratio = min(1, max(0, gesture.location.x / width))
                         value = upperBound * ratio
                     }
                     .onEnded { gesture in
-                        guard !disabled, isDragging else { cancelDrag(); return }
+                        guard touch.end(disabled: disabled) else { onCancel?(); return }
                         let ratio = min(1, max(0, gesture.location.x / width))
                         value = upperBound * ratio
-                        isDragging = false
                         onEditingChanged(false)
                     }
             )
         }
         .frame(height: 24)
         .onChange(of: disabled) { _, disabled in if disabled { cancelDrag() } }
-        .onChange(of: isTouching) { _, touching in if !touching { cancelDrag() } }
+        .onChange(of: isTouching, initial: true) { _, touching in
+            // 系统中断可能没有 onEnded。两条结束路径均释放本次触摸，重复释放无副作用。
+            if !touching {
+                cancelDrag()
+                touch = .idle
+            }
+        }
         .onDisappear(perform: cancelDrag)
     }
 }

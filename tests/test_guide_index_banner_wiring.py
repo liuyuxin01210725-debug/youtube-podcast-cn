@@ -68,8 +68,12 @@ class GuideIndexBannerWiring(unittest.TestCase):
         self.assertIn("onCancel: cancelScrub", progress)
         self.assertIn(".onDisappear(perform: cancelScrub)", progress)
         scrubber = chrome.split("private struct WarmPaperScrubber:", 1)[1].split("struct EpisodeTabBar:", 1)[0]
-        self.assertIn("guard !disabled, isDragging else { cancelDrag(); return }", scrubber)
-        self.assertIn("if !touching { cancelDrag() }", scrubber)
+        self.assertIn("touch: $state.touch", progress)
+        self.assertIn("touch.cancel()", chrome.split("struct PlayerScrubState {", 1)[1].split("private struct PlayerProgressSection:", 1)[0])
+        self.assertIn("switch touch.change(disabled: disabled)", scrubber)
+        self.assertIn("case .ignore: return", scrubber)
+        self.assertIn("guard touch.end(disabled: disabled) else { onCancel?(); return }", scrubber)
+        self.assertRegex(scrubber, r"if !touching \{\s+cancelDrag\(\)\s+touch = \.idle")
         self.assertIn("if disabled { cancelDrag() }", scrubber)
         self.assertIn(".onDisappear(perform: cancelDrag)", scrubber)
         self.assertEqual(scrubber.count("onEditingChanged(false)"), 1)
@@ -2514,10 +2518,15 @@ class CaptionsTapJumpBlockedWhenPlayerNotCurrentHundredNinth(unittest.TestCase):
     def test_open_episode_defers_player_open_until_verified(self) -> None:
         """依据：未校验时 openEpisode 不立刻 player.open，而是等 verifyEpisodeNow。"""
         src = self._src()
-        start = src.index("    private func openEpisode(force: Bool = false) {")
+        start = src.index("    private func openEpisode(force: Bool = false, replacingAudio: Bool = false) {")
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("if current.unavailableReason != nil || library.isEpisodeVerified(current) {", body)
         self.assertIn("let verified = await library.verifyEpisodeNow(current)", body)
+        self.assertEqual(src.count("openEpisode(force: true, replacingAudio: true)"), 1)
+        self.assertLess(body.index("page += 1"), body.index("player.pauseForAudioReplacement(of: current)"))
+        self.assertEqual(body.count("replacement: replacement"), 2)
+        for target in ("episode", "verified"):
+            self.assertIn(f"autoplay: !library.isFinished({target}) && !isPassiveOpen", body)
 
     def test_seek_paths_require_player_current(self) -> None:
         src = self._src()

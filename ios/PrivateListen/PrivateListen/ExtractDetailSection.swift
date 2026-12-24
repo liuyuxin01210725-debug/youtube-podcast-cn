@@ -37,6 +37,24 @@ struct ExtractDetailSection: View {
     }
 }
 
+/// 提炼包文件变动不一定改变选中的 packet，不能只等 .task(id:) 重启。
+@MainActor
+func verifyGuideUntilStable<T>(isCurrent: () -> Bool, attempt: () async -> T?) async -> T? {
+    var delay = 100
+    while !Task.isCancelled, isCurrent() {
+        let result = await attempt()
+        guard !Task.isCancelled, isCurrent() else { return nil }
+        if let result { return result }
+        do {
+            try await Task.sleep(for: .milliseconds(delay))
+        } catch {
+            return nil
+        }
+        delay = min(delay * 2, 2000)
+    }
+    return nil
+}
+
 private struct PointListenTimeline: View {
     let episode: Episode
     let packet: ExtractionPacket
@@ -318,7 +336,7 @@ private struct PointListenTimeline: View {
         currentSource = expectedSource
         displayState = .unverified
         let previousAudio = audio
-        let result = await runCancellableDetached(priority: .utility) { () -> Verification? in
+        let verifyAssets: @Sendable () async -> Verification? = {
             let episode = expectedSource.episode
             let packet = expectedSource.packet
             let before = ReadingAssetVersions(episode)
@@ -363,6 +381,11 @@ private struct PointListenTimeline: View {
             result.display = expectedSource.snapshot(index: loadedIndex, audio: result.audio, transcript: result.transcript)
             guard before == ReadingAssetVersions(episode) else { return nil }
             return result
+        }
+        let result = await verifyGuideUntilStable(isCurrent: {
+            gen == verifyGeneration && currentSource == expectedSource
+        }) {
+            await runCancellableDetached(priority: .utility, operation: verifyAssets)
         }
         guard !Task.isCancelled, gen == verifyGeneration, currentSource == expectedSource,
               let result, let display = result.display else { return }

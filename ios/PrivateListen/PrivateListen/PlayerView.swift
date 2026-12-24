@@ -872,8 +872,7 @@ struct PlayerView: View {
             }
             if pageReady, player.isCurrent(episode), versions.audioVersion != openedAudioVersion {
                 availability.isPlayable = false
-                player.pause()
-                openEpisode(force: true)
+                openEpisode(force: true, replacingAudio: true)
             }
             guard pageReady, player.isCurrent(episode), versions.audioVersion == openedAudioVersion else {
                 try? await Task.sleep(for: .milliseconds(150))
@@ -908,13 +907,15 @@ struct PlayerView: View {
         }
     }
 
-    private func openEpisode(force: Bool = false) {
+    private func openEpisode(force: Bool = false, replacingAudio: Bool = false) {
         openVerifyTask?.cancel()
         openVerifyTask = nil
         page += 1
         pageReady = false
         let generation = page
         let current = episode
+        // 先让旧页的 seek 回调失效，再取消旧音频的播放和定位。
+        let replacement = replacingAudio ? player.pauseForAudioReplacement(of: current) : nil
         if current.unavailableReason != nil || library.isEpisodeVerified(current) {
             guard !current.declaresChineseOriginal || current.isChineseOriginal else { return }
             pageReady = true
@@ -922,7 +923,8 @@ struct PlayerView: View {
                 current,
                 resumeAt: library.resumeSeconds(for: current),
                 force: force,
-                autoplay: !library.isFinished(episode) && !isPassiveOpen
+                autoplay: !library.isFinished(episode) && !isPassiveOpen,
+                replacement: replacement
             )
             openedAudioVersion = player.itemAudioVersion
             return
@@ -936,7 +938,8 @@ struct PlayerView: View {
                 verified,
                 resumeAt: library.resumeSeconds(for: verified),
                 force: force || verified.unavailableReason != nil,
-                autoplay: !library.isFinished(verified) && !isPassiveOpen
+                autoplay: !library.isFinished(verified) && !isPassiveOpen,
+                replacement: replacement
             )
             openedAudioVersion = player.itemAudioVersion
         }
