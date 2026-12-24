@@ -36,12 +36,44 @@ LATER_FAIL_OLD = "本集索引或成片尚无法核实，跳转已停用。"
 
 
 def verify_body(src: str) -> str:
-    start = src.index("private func verify() async {")
+    start = src.index("private func verify(_ expectedSource: Source) async {")
     end = src.index("\n    }\n", start)
     return src[start:end]
 
 
 class GuideIndexBannerWiring(unittest.TestCase):
+    def test_render_paths_use_memory_and_actions_recheck_the_file(self):
+        chrome = (APP / "EpisodePlayerChromeView.swift").read_text()
+        player = PLAYER.read_text()
+        for src, allowed in ((chrome, ["private func valid("]), (player, ["private func performPolicySeek(", "private func watchReading("])):
+            for name in allowed:
+                start = src.index(name)
+                end = src.index("\n    }", start)
+                self.assertIn("episode.isPlayableNow", src[start:end])
+                src = src[:start] + src[end:]
+            self.assertNotIn("episode.isPlayableNow", src)
+            self.assertNotIn("audio.isCurrent", src)
+        along = (APP / "ListenAlongSection.swift").read_text()
+        self.assertIn("if isVisible {", along)
+        self.assertIn("ListenAlongCaptureButton(clock: player.clock", along)
+        self.assertIn("isAudioPlayable: availability.isPlayable", player)
+        self.assertNotIn("episode.isPlayableNow", DETAIL.read_text())
+
+    def test_scrub_cancels_on_disable_interruption_or_media_change(self):
+        chrome = (APP / "EpisodePlayerChromeView.swift").read_text()
+        progress = chrome.split("private struct PlayerProgressSection:", 1)[1].split("private struct WarmPaperScrubber:", 1)[0]
+        for key in ("episode.mediaKey", "page", "transportDisabled"):
+            self.assertIn(".onChange(of: " + key + ")", progress)
+        self.assertIn("if disabled { cancelScrub() }", progress)
+        self.assertIn("onCancel: cancelScrub", progress)
+        self.assertIn(".onDisappear(perform: cancelScrub)", progress)
+        scrubber = chrome.split("private struct WarmPaperScrubber:", 1)[1].split("struct EpisodeTabBar:", 1)[0]
+        self.assertIn("guard !disabled, isDragging else { cancelDrag(); return }", scrubber)
+        self.assertIn("if !touching { cancelDrag() }", scrubber)
+        self.assertIn("if disabled { cancelDrag() }", scrubber)
+        self.assertIn(".onDisappear(perform: cancelDrag)", scrubber)
+        self.assertEqual(scrubber.count("onEditingChanged(false)"), 1)
+
     def test_banner_constants(self) -> None:
         src = BANNER.read_text(encoding="utf-8")
         self.assertIn(
@@ -97,7 +129,18 @@ class GuideIndexBannerWiring(unittest.TestCase):
         src = DETAIL.read_text(encoding="utf-8")
         start = src.index("private func timelineItem(")
         body = src[start:src.index("\n    }\n", start)]
-        self.assertIn("let reason = refusal(row)", body)
+        self.assertIn("let reason = item.refusalReason", body)
+        self.assertIn("if let label = item.timeLabel", body)
+        self.assertIn("Text(label)", body)
+        hot = src[src.index("private struct PointListenTimeline"):src.index("private struct Source:")]
+        for call in ("refusal(", "PointListening.guideRows", "PointListening.jumpableCount", "assetVersion(", "transcriptVersion("):
+            self.assertNotIn(call, hot)
+        self.assertIn("LazyVStack(alignment: .leading, spacing: 0)", hot)
+        self.assertIn("PointListening.buildGuideSnapshot(", src)
+        factory = POINT_LISTENING.read_text().split("static func buildGuideSnapshot(", 1)[1]
+        self.assertIn("PointListening.refusal(", factory)
+        self.assertIn("guideRows(", factory)
+        self.assertIn("jumpableCount(", factory)
         self.assertIn("} else if let reason, packet.status != .stale, verificationError == nil {", body)
         self.assertIn(".disabled(reason != nil || playbackJumpBlocked)", body)
         self.assertIn("Text(reason)", body)
@@ -165,7 +208,7 @@ class GuideRowLabelPlainWordsFiftieth(unittest.TestCase):
     def test_display_site_unchanged(self) -> None:
         # 小标签仍只在导读页条目上方由 refusal 决定（四十九已核）；本关不动显示位置。
         src = DETAIL.read_text(encoding="utf-8")
-        self.assertIn("let reason = refusal(row)", src)
+        self.assertIn("let reason = item.refusalReason", src)
 
 
 class GuideBannerEpisodeUnavailableFiftyFirst(unittest.TestCase):
@@ -183,7 +226,7 @@ class GuideBannerEpisodeUnavailableFiftyFirst(unittest.TestCase):
     def test_index_url_nil_when_episode_unavailable(self) -> None:
         # 现象来源：本集不可用时 indexURL 为 nil → readIndex 得 absent。
         src = DETAIL.read_text(encoding="utf-8")
-        start = src.index("private var indexURL: URL? {")
+        start = src.index("var indexURL: URL? {")
         body = src[start:src.index("\n    }\n", start)]
         self.assertIn("guard episode.unavailableReason == nil else { return nil }", body)
 
@@ -265,7 +308,8 @@ class UnavailableReasonPlainWordsFiftyThird(unittest.TestCase):
         chrome = (APP / "EpisodePlayerChromeView.swift").read_text(encoding="utf-8")
         self.assertIn("episode.unavailableReasonLabel ?? currentPlayerError", chrome)
         detail = DETAIL.read_text(encoding="utf-8")
-        self.assertIn("return unavailable.label(isTextReading: episode.isTextReading)", detail)
+        self.assertIn("unavailableReasonLabel: episode.unavailableReasonLabel", detail)
+        self.assertIn("let reason = unavailableReasonLabel ?? PointListening.refusal(", POINT_LISTENING.read_text())
 
     def test_consistent_with_fifty_first_top(self) -> None:
         top = "本集暂时无法播放"
@@ -1337,7 +1381,7 @@ class PlayerMenuReplayFromStartDisabledSeventyNinth(unittest.TestCase):
             r'Button\("从头播放"\) \{[\s\S]*?\}\s*'
             r"\.disabled\(\s*"
             r"episode\.unavailableReason != nil\s*"
-            r"\|\| !episode\.isPlayableNow\s*"
+            r"\|\| !availability\.isPlayable\s*"
             r"\|\| player\.errorText != nil\s*"
             r"\|\| !player\.isCurrent\(episode\)\s*"
             r"\)",
@@ -1445,8 +1489,8 @@ class SentencePlayFromHereDisabledEightyFirst(unittest.TestCase):
             r"EpisodeSentenceSheetView\(\s*"
             r"target: target,\s*"
             r"canWriteListenNote: !listenNotes\.isReadOnly,\s*"
-            r"canPlayFromHere: episode\.unavailableReason == nil\s*"
-            r"&& episode\.isPlayableNow\s*"
+            r"canPlayFromHere: readingBindingValid && episode\.unavailableReason == nil\s*"
+            r"&& availability\.isPlayable\s*"
             r"&& player\.errorText == nil\s*"
             r"&& player\.isCurrent\(episode\),\s*"
             # 第一百二十二关起：仅 player.isCurrent(episode) 时采信 player.errorText，避免把上一集错误念进本集句级底栏。
@@ -1480,8 +1524,9 @@ class GuideSeekFeedback(unittest.TestCase):
         self.assertEqual(row.count("Button {"), 2)
         seek, star = row.split("Button {")[1:]
         self.assertIn("jump(row)", seek)
-        self.assertIn("Text(listenClock(start))", seek)
-        self.assertIn("Text(displayTitle)", seek)
+        self.assertIn("if let label = item.timeLabel", seek)
+        self.assertIn("Text(label)", seek)
+        self.assertIn("Text(item.displayTitle)", seek)
         self.assertIn(".contentShape(Rectangle())", seek)
         self.assertNotIn("▶", seek)
         self.assertNotIn('"play.', seek)
@@ -1532,7 +1577,7 @@ class ReturnBackDisabledWhenUnplayableEightyThird(unittest.TestCase):
         self.assertIn("Button(action: onReturnBack)", btn)
         self.assertIn(".disabled(", btn)
         self.assertIn("episode.unavailableReason != nil", btn)
-        self.assertIn("!episode.isPlayableNow", btn)
+        self.assertIn("!availability.isPlayable", btn)
         self.assertIn("player.errorText != nil", btn)
         self.assertIn("!player.isCurrent(episode)", btn)
         self.assertIn(".opacity(", btn)
@@ -1576,7 +1621,8 @@ class ListenAlongJumpDisabledEightyFourth(unittest.TestCase):
         src = self.ALONG.read_text(encoding="utf-8")
         self.assertIn("private var canJumpPlayback: Bool {", src)
         self.assertIn("episode.unavailableReason == nil", src)
-        self.assertIn("episode.isPlayableNow", src)
+        self.assertIn("&& isAudioPlayable", src)
+        self.assertNotIn("episode.isPlayableNow", src)
         self.assertIn("player.errorText == nil", src)
         self.assertIn("player.isCurrent(episode)", src)
         self.assertIn("private var jumpBlockedReason: String? {", src)
@@ -1641,7 +1687,7 @@ class CaptionsSearchHitUnplayableGateEightyFifth(unittest.TestCase):
         self.assertIn("onSelectSearchHit(hit)", body)
         self.assertIn("hit.canSeek", body)
         self.assertIn("episode.unavailableReason != nil", body)
-        self.assertIn("!episode.isPlayableNow", body)
+        self.assertIn("!availability.isPlayable", body)
         self.assertIn("player.errorText != nil", body)
         self.assertIn("!player.isCurrent(episode)", body)
         self.assertIn(".disabled(", body)
@@ -1685,7 +1731,7 @@ class ListenPicksDisabledWhenUnplayableEightySixth(unittest.TestCase):
         self.assertIn("onJumpPick(pick, reading)", body)
         self.assertIn(".disabled(", body)
         self.assertIn("episode.unavailableReason != nil", body)
-        self.assertIn("!episode.isPlayableNow", body)
+        self.assertIn("!availability.isPlayable", body)
         self.assertIn("player.errorText != nil", body)
         self.assertIn("!player.isCurrent(episode)", body)
         self.assertIn(".opacity(", body)
@@ -1734,7 +1780,7 @@ class ChromeTransportA11yWhenDisabledEightyEighth(unittest.TestCase):
         src = self.CHROME.read_text(encoding="utf-8")
         self.assertIn(
             "    private var transportDisabled: Bool {\n"
-            "        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode) || !pageReady || !episode.isPlayableNow\n"
+            "        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode) || !pageReady || !availability.isPlayable\n"
             "    }",
             src,
         )
@@ -1911,7 +1957,7 @@ class ChromeScrubberDisabledOnErrorNinetyThird(unittest.TestCase):
         self.assertEqual(src.count(".disabled(transportDisabled)"), 6)
         self.assertIn(
             "    private var transportDisabled: Bool {\n"
-            "        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode) || !pageReady || !episode.isPlayableNow\n"
+            "        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode) || !pageReady || !availability.isPlayable\n"
             "    }",
             src,
         )
@@ -2625,7 +2671,11 @@ class GuidePointJumpBlockedWhenPlayerNotCurrentHundredTwelfth(unittest.TestCase)
         start = player.index("                    ExtractDetailSection(\n                        episode: episode,")
         self.assertIn("onJumpViewpoint: onJumpViewpoint", player[start:start + 300])
         start = player.index("                EpisodeGuidePane(\n                    episode: episode,")
-        self.assertIn("performPolicySeek(to: seconds, intent: .tapJump", player[start:start + 400])
+        guide = player[start:player.index("\n                )", start)]
+        self.assertIn("canJump: readingBindingValid && availability.canSeekEpisodeRuntime", guide)
+        self.assertIn("guard readingBindingValid, let seconds = viewpoint.tStart", guide)
+        self.assertIn("performPolicySeek(to: seconds, intent: .tapJump", guide)
+        self.assertIn("|| !canJump", self._src())
 
     def test_probe_path_without_closure_opens_itself(self) -> None:
         """依据：不传 onJumpViewpoint 的探针路径走 jumpContinue；它在不在本集时自己 open。"""
@@ -2704,7 +2754,7 @@ class ListenAlongCaptureBlockedWhenPlayerNotCurrentHundredFourteenth(unittest.Te
 
     def _capture_button(self) -> str:
         src = self._src()
-        start = src.index("let currentSec = player.current.isFinite")
+        start = src.index("let currentSec = clock.seconds.isFinite")
         return src[start:src.index('.accessibilityIdentifier("player.listenAlong.capture")', start) + 60]
 
     def test_capture_blocked_checks_player_not_current(self) -> None:
@@ -2762,7 +2812,12 @@ class ChromeDisplayNotStaleWhenPlayerNotCurrentHundredFifteenth(unittest.TestCas
         src = self._src()
         body = self._prop_body("    private var displayedCurrent: Double {")
         self.assertIn("guard player.isCurrent(episode) else { return 0 }", body)
-        self.assertIn("return dragging ? scrub : player.current", body)
+        self.assertIn("return state.displayedCurrent(clock: clock)", body)
+        section = src.split("private struct PlayerProgressSection: View", 1)[1].split("private struct WarmPaperScrubber", 1)[0]
+        self.assertIn("@ObservedObject var clock: PlaybackClock", section)
+        self.assertIn("return dragging ? scrub : clock.seconds", src.split("struct PlayerScrubState {", 1)[1].split("private struct PlayerProgressSection", 1)[0])
+        self.assertIn("onCancel: cancelScrub", section)
+        self.assertIn(".onChange(of: transportDisabled)", section)
         self.assertIn("get: { min(max(0, displayedCurrent), sliderUpper) }", src)
         self.assertIn("Text(listenClock(displayedCurrent))", src)
         self.assertNotIn("get: { min(max(0, dragging ? scrub : player.current), sliderUpper) }", src)

@@ -1,3 +1,4 @@
+import Combine
 import AVFoundation
 import CoreMedia
 import XCTest
@@ -250,3 +251,142 @@ final class SeekHighlightPrecisionTests: XCTestCase {
         return outURL
     }
 }
+
+#if DEBUG
+extension SeekHighlightPrecisionTests {
+    @MainActor
+    private func pausedFixture() async throws -> (PlayerModel, Episode) {
+        let episode = Episode(id: "scrub-A", title: "回拨", guests: [], lensIds: [],
+                              createdAt: .distantPast, audioURL: Self.rawMP3FixtureURL(), downloading: false)
+        let player = PlayerModel()
+        player.open(episode, resumeAt: 0, autoplay: false)
+        try await waitUntil(timeout: 10) {
+            player.pointListenTransportState.item?.status == .readyToPlay && player.duration > 85
+        }
+        XCTAssertFalse(player.isPlaying)
+        XCTAssertEqual(player.debugAVPlayerSeekCount, 0)
+        return (player, episode)
+    }
+
+    @MainActor
+    func testClockOnlyTicksDoNotInvalidateTransportOrSkipProgressGate() async throws {
+        let (player, _) = try await pausedFixture()
+        defer { player.pause() }
+        player.applyObservedTimeUpdate(seconds: 0, itemDuration: 90, isPlaying: true)
+        var changes = 0
+        var ticks = 0
+        let model = player.objectWillChange.sink { changes += 1 }
+        let clock = player.clock.objectWillChange.sink { ticks += 1 }
+        defer { model.cancel(); clock.cancel() }
+        for i in 1...100 {
+            let t = Double(i <= 50 ? i : 100 - i) / 10
+            player.applyObservedTimeUpdate(seconds: t, itemDuration: 90, isPlaying: true)
+            XCTAssertEqual(player.current, t)
+        }
+        XCTAssertEqual(ticks, 100)
+        XCTAssertEqual(changes, 0)
+        XCTAssertTrue(player.debugAllowsCheckpoint)
+        player.applyObservedTimeUpdate(seconds: 0, itemDuration: 91, isPlaying: true)
+        XCTAssertEqual(changes, 1)
+        player.applyObservedTimeUpdate(seconds: 0, itemDuration: 91, isPlaying: false)
+        XCTAssertEqual(changes, 2)
+        XCTAssertEqual(ticks, 100)
+    }
+
+    @MainActor
+    func testScrubIgnoresClockUntilReleaseAndCommitsOnce() async throws {
+        let (player, episode) = try await pausedFixture()
+        defer { player.pause() }
+        var state = PlayerScrubState()
+        state.begin(target: player.snapshot(episode, page: 1), seconds: player.current)
+        for (i, value) in [72.0, 45, 18, 22, 31.5].enumerated() {
+            state.scrub = value
+            player.applyObservedTimeUpdate(seconds: Double(i + 1), itemDuration: 90, isPlaying: true)
+            XCTAssertEqual(state.displayedCurrent(clock: player.clock), value)
+            XCTAssertEqual(player.debugAVPlayerSeekCount, 0)
+        }
+        var landing: Double?
+        state.finish(valid: { player.accepts($0, page: 1) }) {
+            player.seek(to: $0, autoplay: false, waitForPlaybackAdvance: true) { landing = $0 }
+        }
+        try await waitUntil(timeout: 5) { landing != nil }
+        XCTAssertEqual(try XCTUnwrap(landing), 31.5, accuracy: 0.05)
+        XCTAssertEqual(player.debugAVPlayerSeekCount, 1)
+        XCTAssertFalse(state.dragging)
+        XCTAssertNil(state.dragTarget)
+        XCTAssertEqual(state.displayedCurrent(clock: player.clock), player.current)
+    }
+
+    @MainActor
+    func testLatestReverseSeekWinsAndPausedCheckpointDoesNotWrite() async throws {
+        let (player, _) = try await pausedFixture()
+        defer { player.pause() }
+        var writes = 0
+        player.onProgress = { _, _, _, _ in writes += 1; return true }
+        var initial: Double?
+        player.seek(to: 72, autoplay: false, waitForPlaybackAdvance: true) { initial = $0 }
+        try await waitUntil(timeout: 5) { initial != nil }
+        XCTAssertEqual(try XCTUnwrap(initial), 72, accuracy: 0.05)
+        var follow = SegmentScrollFollowState()
+        var callbacks: [Double?] = []
+        var confirmed: [Double] = []
+        for target in [45.0, 18.0] {
+            let ticket = follow.beginSeek()
+            player.seek(to: target, autoplay: false, waitForPlaybackAdvance: true) { landed in
+                callbacks.append(landed)
+                if follow.finish(ticket, success: landed != nil), let landed { confirmed.append(landed) }
+            }
+        }
+        try await waitUntil(timeout: 5) { callbacks.count == 2 && player.debugPositionTrusted }
+        XCTAssertNil(try XCTUnwrap(callbacks.first))
+        XCTAssertEqual(confirmed.count, 1)
+        XCTAssertEqual(try XCTUnwrap(confirmed.last), 18, accuracy: 0.05)
+        XCTAssertEqual(player.current, 18, accuracy: 0.05)
+        XCTAssertEqual(player.pointListenProbeClock.seconds, 18, accuracy: 0.05)
+        XCTAssertFalse(player.isPlaying)
+        XCTAssertTrue(player.debugPositionTrusted)
+        XCTAssertFalse(player.checkpoint())
+        XCTAssertEqual(writes, 0)
+    }
+
+    @MainActor
+    func testScrubRejectsStaleTargetsAndRecoversAfterCancellation() async throws {
+        let (player, a) = try await pausedFixture()
+        defer { player.pause() }
+        var b = a
+        b.id = "scrub-B"
+        var state = PlayerScrubState()
+        func begin() {
+            state.begin(target: player.snapshot(a, page: 1), seconds: player.current)
+            state.scrub = 18
+        }
+        func reject(page: Int = 1) {
+            state.finish(valid: { player.accepts($0, page: page) }) { _ in XCTFail("过期拖动被提交") }
+            XCTAssertNil(state.dragTarget)
+            XCTAssertFalse(state.dragging)
+        }
+        begin()
+        reject(page: 2)
+        begin()
+        player.open(a, resumeAt: 0, force: true, autoplay: false)
+        reject()
+        begin()
+        player.open(b, resumeAt: 0, autoplay: false)
+        XCTAssertFalse(player.accepts(try XCTUnwrap(state.dragTarget), page: 1))
+        player.open(a, resumeAt: 0, autoplay: false)
+        reject()
+        begin()
+        state.cancelScrub()
+        reject()
+        XCTAssertEqual(player.debugAVPlayerSeekCount, 0)
+        begin()
+        var landing: Double?
+        state.finish(valid: { player.accepts($0, page: 1) }) {
+            player.seek(to: $0, autoplay: false, waitForPlaybackAdvance: true) { landing = $0 }
+        }
+        try await waitUntil(timeout: 5) { landing != nil }
+        XCTAssertEqual(try XCTUnwrap(landing), 18, accuracy: 0.05)
+        XCTAssertEqual(player.debugAVPlayerSeekCount, 1)
+    }
+}
+#endif

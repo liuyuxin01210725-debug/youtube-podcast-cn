@@ -57,25 +57,29 @@ extension PointListenIndex {
 }
 
 /// A locally verified final audio file. Never inferred from a packet/document hash.
-struct PointListenAudio {
+struct PointListenAudio: Sendable {
     let url: URL
     let sha256: String
     let duration: Double
-    private let attributes: [FileAttributeKey: Any]
+    private let fileSize: UInt64?
+    private let modificationDate: Date?
+    private let systemFileNumber: UInt64?
 
     static func load(_ url: URL) async throws -> PointListenAudio {
         let before = try FileManager.default.attributesOfItem(atPath: url.path)
-        let hash = try await Task.detached(priority: .utility) {
-            let file = try FileHandle(forReadingFrom: url)
-            defer { try? file.close() }
-            var hash = SHA256()
-            while let chunk = try file.read(upToCount: 1_048_576), !chunk.isEmpty {
-                hash.update(data: chunk)
-            }
-            return hash.finalize().map { String(format: "%02x", $0) }.joined()
-        }.value
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var digest = SHA256()
+        while let chunk = try file.read(upToCount: 1_048_576), !chunk.isEmpty {
+            try Task.checkCancellation()
+            digest.update(data: chunk)
+        }
+        let hash = digest.finalize().map { String(format: "%02x", $0) }.joined()
         let duration = try await AVURLAsset(url: url).load(.duration).seconds
-        let result = PointListenAudio(url: url, sha256: hash, duration: duration, attributes: before)
+        let result = PointListenAudio(url: url, sha256: hash, duration: duration,
+            fileSize: (before[.size] as? NSNumber)?.uint64Value,
+            modificationDate: before[.modificationDate] as? Date,
+            systemFileNumber: (before[.systemFileNumber] as? NSNumber)?.uint64Value)
         guard duration.isFinite, duration > 0, result.isCurrent else {
             throw CocoaError(.fileReadCorruptFile)
         }
@@ -84,9 +88,9 @@ struct PointListenAudio {
 
     var isCurrent: Bool {
         guard let now = try? FileManager.default.attributesOfItem(atPath: url.path) else { return false }
-        return [FileAttributeKey.size, .modificationDate, .systemFileNumber].allSatisfy {
-            (attributes[$0] as? NSObject) == (now[$0] as? NSObject)
-        }
+        return fileSize == (now[.size] as? NSNumber)?.uint64Value
+            && modificationDate == now[.modificationDate] as? Date
+            && systemFileNumber == (now[.systemFileNumber] as? NSNumber)?.uint64Value
     }
 }
 
@@ -421,5 +425,60 @@ enum PointListening {
 
     private static func isHex(_ value: String, count: Int) -> Bool {
         value.count == count && value.allSatisfy { "0123456789abcdef".contains($0) }
+    }
+}
+
+struct GuideDisplayRow: Identifiable, Equatable, Sendable {
+    let row: ListenViewpoint
+    let displayTitle: String
+    let pointID: String
+    let timeLabel: String?
+    let refusalReason: String?
+    var id: String { row.id }
+    var isJumpable: Bool { refusalReason == nil && row.tStart != nil }
+}
+
+struct GuideDisplaySnapshot: Equatable, Sendable {
+    let rows: [GuideDisplayRow]
+    let jumpableCount: Int
+    var hasAnyRow: Bool { !rows.isEmpty }
+}
+
+enum GuideDisplayState: Equatable {
+    case unverified
+    case ready(GuideDisplaySnapshot)
+}
+
+extension PointListening {
+    static func buildGuideSnapshot(
+        packet: ExtractionPacket, index: PointListenIndex?, episodeID: String,
+        unavailableReasonLabel: String?, audioHash: String?, duration: Double,
+        seekableLines: [PlayerReading.Line], currentTranscriptHash: String?,
+        isTextReading: Bool, formatTime: (Double) -> String
+    ) -> GuideDisplaySnapshot {
+        var refusalCache: [String: String?] = [:]
+        func reasonFor(_ row: ListenViewpoint) -> String? {
+            if let cached = refusalCache[row.id] { return cached }
+            let reason = unavailableReasonLabel ?? PointListening.refusal(
+                row: row, index: index, packet: packet, episodeID: episodeID,
+                audioHash: audioHash, duration: duration, seekableLines: seekableLines,
+                currentTranscriptHash: currentTranscriptHash, isTextReading: isTextReading)
+            refusalCache.updateValue(reason, forKey: row.id)
+            return reason
+        }
+        let items = guideRows(packet: packet, index: index, isTextReading: isTextReading, refusal: reasonFor)
+        let count = jumpableCount(rows: items.map(\.row), packet: packet, refusal: reasonFor)
+        let rows = items.map { item in
+            let row = item.row
+            let reason = reasonFor(row)
+            var label: String?
+            if reason == nil, let start = row.tStart, start.isFinite, start >= 0, start < Double(Int.max) {
+                label = formatTime(start)
+            }
+            return GuideDisplayRow(row: row, displayTitle: item.displayTitle,
+                                   pointID: row.sourcePointId ?? row.id,
+                                   timeLabel: label, refusalReason: reason)
+        }
+        return GuideDisplaySnapshot(rows: rows, jumpableCount: count)
     }
 }

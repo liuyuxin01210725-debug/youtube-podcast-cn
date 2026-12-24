@@ -4,6 +4,16 @@ import MediaPlayer
 import UIKit
 
 @MainActor
+final class PlaybackClock: ObservableObject {
+    @Published private(set) var seconds: Double = 0
+
+    fileprivate func updateFromPlayer(_ newValue: Double) {
+        guard seconds != newValue else { return }
+        seconds = newValue
+    }
+}
+
+@MainActor
 final class PlayerModel: ObservableObject {
     @Published private(set) var currentEpisode: Episode?
     var currentID: String? { currentEpisode?.id }
@@ -16,7 +26,11 @@ final class PlayerModel: ObservableObject {
     private var bookObservedClock: Double?
     @Published private(set) var title = ""
     @Published private(set) var isPlaying = false
-    @Published private(set) var current: Double = 0
+    let clock = PlaybackClock()
+    private(set) var current: Double {
+        get { clock.seconds }
+        set { clock.updateFromPlayer(newValue) }
+    }
     @Published private(set) var duration: Double = 0
     @Published var speed: ListenSpeed
     @Published var errorText: String?
@@ -56,6 +70,7 @@ final class PlayerModel: ObservableObject {
     private var playWhenReady = false
     private var reachedEnd = false
     private var openGeneration = 0
+    private(set) var itemAudioVersion: PlayerReading.AssetVersion?
     private var resumeSeekID = 0
     private var resumeSeekInFlight = false
     private let speeds: PlaybackSpeeds
@@ -88,6 +103,10 @@ final class PlayerModel: ObservableObject {
     var isClipPlayback: Bool { clipSuppressListenMark }
 
     #if DEBUG
+    private(set) var debugAVPlayerSeekCount = 0
+    var debugPositionTrusted: Bool { positionTrusted }
+    var debugAllowsCheckpoint: Bool { podcastProgress.allowsCheckpoint }
+
     /// Read-only device evidence; never substitutes a requested seek for AVPlayer's clock.
     var pointListenProbeClock: (seconds: Double, playing: Bool) {
         (player.currentTime().seconds, player.timeControlStatus == .playing)
@@ -182,6 +201,7 @@ final class PlayerModel: ObservableObject {
         pausedAt = nil
         speed = episode.map(expectedSpeed) ?? speeds.value(for: nil).bookSpeed
         currentEpisode = episode
+        itemAudioVersion = episode.flatMap { PlayerReading.audioVersion(for: $0) }
         currentBookReference = book
         bookObservedClock = nil
         self.title = mediaTitle
@@ -292,6 +312,9 @@ final class PlayerModel: ObservableObject {
 
     private func seekToResumePoint(_ start: Double, generation: Int, seekID: Int, allowRetry: Bool) {
         let target = Self.seekCMTime(for: start)
+        #if DEBUG
+        debugAVPlayerSeekCount += 1
+        #endif
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self, self.openGeneration == generation, self.resumeSeekID == seekID else { return }
@@ -543,6 +566,9 @@ final class PlayerModel: ObservableObject {
         resumeSeekInFlight = true
         let seekID = resumeSeekID
         let generation = openGeneration
+        #if DEBUG
+        debugAVPlayerSeekCount += 1
+        #endif
         player.seek(
             to: Self.seekCMTime(for: targetSeconds),
             toleranceBefore: .zero,
@@ -677,13 +703,18 @@ final class PlayerModel: ObservableObject {
     }
 
     private func handleTimeUpdate() {
-        let seconds = player.currentTime().seconds
+        applyObservedTimeUpdate(seconds: player.currentTime().seconds,
+                                itemDuration: player.currentItem?.duration.seconds,
+                                isPlaying: player.timeControlStatus == .playing)
+    }
+
+    internal func applyObservedTimeUpdate(seconds: Double, itemDuration: Double?, isPlaying playing: Bool) {
         guard positionTrusted, seconds.isFinite, seconds >= 0 else { return }
         current = seconds
-        if let itemDuration = player.currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 {
+        if let itemDuration, itemDuration.isFinite, itemDuration > 0, duration != itemDuration {
             duration = itemDuration
         }
-        isPlaying = player.timeControlStatus == .playing
+        if isPlaying != playing { isPlaying = playing }
         if let ref = currentBookReference {
             let delta = BookProgressPolicy.actualAdvance(previous: bookObservedClock, current: seconds, playing: isPlaying, rate: speed.rate)
             if isPlaying { bookObservedClock = seconds }

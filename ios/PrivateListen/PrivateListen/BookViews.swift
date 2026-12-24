@@ -86,8 +86,7 @@ struct BookChapterView: View {
                         }
                     }
                     if active {
-                        Text("\(Int(player.current)) / \(Int(player.duration)) 秒").monospacedDigit()
-                        Slider(value: Binding(get: { min(player.duration, max(0, player.current)) }, set: { player.seek(to: $0) }), in: 0...max(1, player.duration))
+                        BookProgressControl(clock: player.clock, player: player)
                             .accessibilityLabel("书章播放进度")
                         Picker("语速", selection: Binding(get: { player.speed.bookSpeed }, set: { player.setSpeed($0) })) {
                             ForEach(ListenSpeed.bookSegmentedCases) { Text($0.label).tag($0) }
@@ -144,4 +143,14 @@ struct BookNoteSection: View {
         .onDisappear { save() }
     }
     private func save() { guard loaded else { return }; books.saveNote(bookID: bookID, revision: revision, chapterID: chapterID, text: text) }
+}
+
+private struct BookProgressControl: View {
+    @ObservedObject var clock: PlaybackClock
+    let player: PlayerModel
+
+    var body: some View {
+        Text("\(Int(clock.seconds)) / \(Int(player.duration)) 秒").monospacedDigit()
+        Slider(value: Binding(get: { min(player.duration, max(0, clock.seconds)) }, set: { player.seek(to: $0) }), in: 0...max(1, player.duration))
+    }
 }

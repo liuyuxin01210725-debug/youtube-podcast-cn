@@ -8,6 +8,7 @@ struct EpisodePlayerChromeView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let episode: Episode
     @ObservedObject var player: PlayerModel
+    let availability: PlaybackAvailability
     let reading: PlayerReading?
     let visibleTabs: [EpisodeContentTab]
     @Binding var selectedTab: EpisodeContentTab
@@ -26,15 +27,12 @@ struct EpisodePlayerChromeView: View {
     @Binding var pageReady: Bool
     @Binding var choosingSpeed: Bool
     let onScrubSeek: (Double) -> Void
-    @State private var dragTarget: PlayerModel.MediaSnapshot?
 
     private func valid(_ target: PlayerModel.MediaSnapshot) -> Bool {
         pageReady && !transportDisabled && player.isCurrent(episode) && episode.isPlayableNow
             && player.accepts(target, page: page)
     }
 
-    @State private var dragging = false
-    @State private var scrub = 0.0
 
     private var displayParts: EpisodeDisplayFormatter.DisplayParts {
         EpisodeDisplayFormatter.clean(title: episode.title, explicitShow: episode.show)
@@ -193,43 +191,9 @@ struct EpisodePlayerChromeView: View {
 
     private var expandedControls: some View {
         VStack(spacing: 10) {
-            VStack(spacing: 4) {
-                WarmPaperScrubber(
-                    value: Binding(
-                        get: { min(max(0, displayedCurrent), sliderUpper) },
-                        set: { scrub = $0 }
-                    ),
-                    upperBound: sliderUpper,
-                    // 第九十三关：与播控同一闸（含 errorText）；旧只闸 unavailableReason，
-                    // 下载失败/打不开时仍可拖，seek 早退无反馈。
-                    disabled: transportDisabled,
-                    onEditingChanged: { editing in
-                        if editing {
-                            dragTarget = player.snapshot(episode, page: page)
-                            scrub = player.current
-                            dragging = true
-                        } else {
-                            dragging = false
-                            guard let target = dragTarget else { return }
-                            dragTarget = nil
-                            if valid(target) { onScrubSeek(scrub) }
-                        }
-                    }
-                )
-                .opacity(transportDisabled ? 0.4 : 1)
-                .accessibilityLabel(scrubberAccessibilityLabel)
-                .accessibilityIdentifier("player.timeline.slider")
-
-                HStack {
-                    Text(listenClock(displayedCurrent))
-                        .accessibilityIdentifier("player.elapsed")
-                    Spacer()
-                    Text(displayedDurationLabel)
-                }
-                .font(WarmPaperFont.timecode())
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                .foregroundStyle(WarmPaperColor.inkSecondary)
-            }
+            PlayerProgressSection(clock: player.clock, player: player, episode: episode, page: page,
+                                  transportDisabled: transportDisabled, scrubberAccessibilityLabel: scrubberAccessibilityLabel,
+                                  valid: valid, onScrubSeek: onScrubSeek)
 
             HStack(spacing: 0) {
                 // 槽位 1：轻量「标为已听完」/「已听完」
@@ -457,21 +421,6 @@ struct EpisodePlayerChromeView: View {
         player.isCurrent(episode) && player.isPlaying
     }
 
-    private var displayedCurrent: Double {
-        guard player.isCurrent(episode) else { return 0 }
-        return dragging ? scrub : player.current
-    }
-
-    private var displayedDurationLabel: String {
-        (player.isCurrent(episode) && player.duration > 0)
-            ? listenClock(player.duration)
-            : episode.durationLabel
-    }
-
-    private var sliderUpper: Double {
-        (player.isCurrent(episode) && player.duration > 1) ? player.duration : max(episode.durationSec ?? 0, 1)
-    }
-
     /// 第一百一十八关（同屏矛盾 / 读屏与屏幕不一致）：播放器当前集不是本集时（例如上一集报错
     /// 「这段音频打不开。」或「音频还在从 iCloud 下载…」，用户返回资料库点进未校验的本集，
     /// player.open 还在等异步 verifyEpisodeNow），player.errorText 仍是上一集的错误。
@@ -486,7 +435,7 @@ struct EpisodePlayerChromeView: View {
     /// 都作用在播放器当前加载的内容上，会控制上一集（或没有内容时点了没反应），旧只看 errorText / unavailableReason。
     /// 新：与字幕正文（第一百零九关）、导读要点（第一百一十二关）同口径，播放器当前集不是本集时也禁用置灰。
     private var transportDisabled: Bool {
-        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode) || !pageReady || !episode.isPlayableNow
+        player.errorText != nil || episode.unavailableReason != nil || !player.isCurrent(episode) || !pageReady || !availability.isPlayable
     }
 
     /// 第八十八关：播控禁用时读屏改读既有错误/不可用原因，避免仍说「播放」像还能点。
@@ -524,6 +473,107 @@ struct EpisodePlayerChromeView: View {
     }
 }
 
+struct PlayerScrubState {
+    private(set) var dragging = false
+    var scrub = 0.0
+    private(set) var dragTarget: PlayerModel.MediaSnapshot?
+
+    @MainActor
+    func displayedCurrent(clock: PlaybackClock) -> Double {
+        return dragging ? scrub : clock.seconds
+    }
+
+    mutating func begin(target: PlayerModel.MediaSnapshot, seconds: Double) {
+        dragTarget = target
+        scrub = seconds
+        dragging = true
+    }
+
+    mutating func cancelScrub() {
+        dragging = false
+        dragTarget = nil
+    }
+
+    mutating func finish(valid: (PlayerModel.MediaSnapshot) -> Bool, onSeek: (Double) -> Void) {
+        let target = dragTarget
+        cancelScrub()
+        if let target, valid(target) { onSeek(scrub) }
+    }
+}
+
+private struct PlayerProgressSection: View {
+    @ObservedObject var clock: PlaybackClock
+    @ObservedObject var player: PlayerModel
+    let episode: Episode
+    let page: Int
+    let transportDisabled: Bool
+    let scrubberAccessibilityLabel: String
+    let valid: (PlayerModel.MediaSnapshot) -> Bool
+    let onScrubSeek: (Double) -> Void
+    @State private var state = PlayerScrubState()
+
+    private var displayedCurrent: Double {
+        guard player.isCurrent(episode) else { return 0 }
+        return state.displayedCurrent(clock: clock)
+    }
+
+    private var displayedDurationLabel: String {
+        (player.isCurrent(episode) && player.duration > 0)
+            ? listenClock(player.duration)
+            : episode.durationLabel
+    }
+
+    private var sliderUpper: Double {
+        (player.isCurrent(episode) && player.duration > 1) ? player.duration : max(episode.durationSec ?? 0, 1)
+    }
+
+    private func cancelScrub() {
+        state.cancelScrub()
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            WarmPaperScrubber(
+                value: Binding(
+                    get: { min(max(0, displayedCurrent), sliderUpper) },
+                    set: { state.scrub = $0 }
+                ),
+                upperBound: sliderUpper,
+                // 第九十三关：与播控同一闸（含 errorText）；旧只闸 unavailableReason，
+                // 下载失败/打不开时仍可拖，seek 早退无反馈。
+                disabled: transportDisabled,
+                onEditingChanged: { editing in
+                    if editing {
+                        state.begin(target: player.snapshot(episode, page: page), seconds: clock.seconds)
+                    } else {
+                        state.finish(valid: valid, onSeek: onScrubSeek)
+                    }
+                },
+                onCancel: cancelScrub
+            )
+            .opacity(transportDisabled ? 0.4 : 1)
+            .accessibilityLabel(scrubberAccessibilityLabel)
+            .accessibilityIdentifier("player.timeline.slider")
+
+            HStack {
+                Text(listenClock(displayedCurrent))
+                    .accessibilityIdentifier("player.elapsed")
+                Spacer()
+                Text(displayedDurationLabel)
+            }
+            .font(WarmPaperFont.timecode())
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .foregroundStyle(WarmPaperColor.inkSecondary)
+        }
+        .onChange(of: episode.mediaKey) { _, _ in cancelScrub() }
+        .onChange(of: page) { _, _ in cancelScrub() }
+        .onChange(of: transportDisabled) { _, disabled in
+            if disabled { cancelScrub() }
+        }
+        .onDisappear(perform: cancelScrub)
+    }
+}
+
 /// 3pt 暖灰细轨道 + 砖红已播段 + 14pt 轻影白圆滑块
 private struct WarmPaperScrubber: View {
     @Binding var value: Double
@@ -531,7 +581,15 @@ private struct WarmPaperScrubber: View {
     let disabled: Bool
     let onEditingChanged: (Bool) -> Void
 
+    var onCancel: (() -> Void)? = nil
+    @GestureState private var isTouching = false
     @State private var isDragging = false
+
+    private func cancelDrag() {
+        guard isDragging else { return }
+        isDragging = false
+        onCancel?()
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -558,6 +616,7 @@ private struct WarmPaperScrubber: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($isTouching) { _, touching, _ in touching = true }
                     .onChanged { gesture in
                         guard !disabled else { return }
                         if !isDragging {
@@ -568,7 +627,7 @@ private struct WarmPaperScrubber: View {
                         value = upperBound * ratio
                     }
                     .onEnded { gesture in
-                        guard !disabled else { return }
+                        guard !disabled, isDragging else { cancelDrag(); return }
                         let ratio = min(1, max(0, gesture.location.x / width))
                         value = upperBound * ratio
                         isDragging = false
@@ -577,6 +636,9 @@ private struct WarmPaperScrubber: View {
             )
         }
         .frame(height: 24)
+        .onChange(of: disabled) { _, disabled in if disabled { cancelDrag() } }
+        .onChange(of: isTouching) { _, touching in if !touching { cancelDrag() } }
+        .onDisappear(perform: cancelDrag)
     }
 }
 

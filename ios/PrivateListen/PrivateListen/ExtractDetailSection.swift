@@ -4,6 +4,8 @@ import SwiftUI
 struct ExtractDetailSection: View {
     let episode: Episode
     @ObservedObject var extracts: ExtractStore
+    var readingVersions: ReadingAssetVersions? = nil
+    var canJump = true
     var hasSummaryLine: Bool = false
     var onJumpViewpoint: ((ListenViewpoint) -> Void)? = nil
 
@@ -15,6 +17,8 @@ struct ExtractDetailSection: View {
             PointListenTimeline(
                 episode: episode,
                 packet: packet,
+                readingVersions: readingVersions,
+                canJump: canJump,
                 transcriptHash: extracts.lastObservedTranscriptHash(for: episode),
                 filterStarredOnly: $filterStarredOnly,
                 onRefusedJump: { extracts.load(episode: episode) },
@@ -36,6 +40,8 @@ struct ExtractDetailSection: View {
 private struct PointListenTimeline: View {
     let episode: Episode
     let packet: ExtractionPacket
+    let readingVersions: ReadingAssetVersions?
+    let canJump: Bool
     let transcriptHash: String?
     @Binding var filterStarredOnly: Bool
     let onRefusedJump: () -> Void
@@ -49,21 +55,33 @@ private struct PointListenTimeline: View {
     @State private var verificationError: String?
     @State private var jumpRefused = false
 
-    var body: some View {
-        let allGuideRows = PointListening.guideRows(
-            packet: packet,
-            index: index,
-            isTextReading: episode.isTextReading,
-            refusal: refusal
-        )
-        let allRows = allGuideRows.map(\.row)
-        let jumpableCount = PointListening.jumpableCount(rows: allRows, packet: packet, refusal: refusal)
-        let displayedRows = filterStarredOnly
-            ? allGuideRows.filter { pointStars.isStarred(workId: episode.id, pointId: $0.row.sourcePointId ?? $0.row.id) }
-            : allGuideRows
+    @State private var displayState: GuideDisplayState = .unverified
+    @State private var verifyGeneration = 0
+    @State private var currentSource: Source?
 
-        VStack(alignment: .leading, spacing: 18) {
-            if !allRows.isEmpty {
+    var body: some View {
+        let source = Source(episode: episode, packet: packet, unavailable: episode.unavailableReason,
+                            audioVersion: readingVersions?.audioVersion, indexVersion: readingVersions?.indexVersion,
+                            transcriptVersion: readingVersions?.transcriptVersion, transcriptHash: transcriptHash)
+        Group {
+            if currentSource == source, case let .ready(snapshot) = displayState {
+                timeline(snapshot)
+            } else {
+                Color.clear.frame(height: 1)
+            }
+        }
+        .task(id: source) { await verify(source) }
+        .onChange(of: episode.mediaKey) { _, _ in jumpRefused = false }
+    }
+
+    private func timeline(_ snapshot: GuideDisplaySnapshot) -> some View {
+        let jumpableCount = snapshot.jumpableCount
+        let displayedRows = filterStarredOnly
+            ? snapshot.rows.filter { pointStars.isStarred(workId: episode.id, pointId: $0.pointID) }
+            : snapshot.rows
+
+        return VStack(alignment: .leading, spacing: 18) {
+            if snapshot.hasAnyRow {
                 HStack(alignment: .center, spacing: 8) {
                     Circle()
                         .fill(WarmPaperColor.accentPrimary)
@@ -109,18 +127,10 @@ private struct PointListenTimeline: View {
                         .foregroundStyle(WarmPaperColor.inkSecondary)
                         .padding(.vertical, 12)
                 } else {
-                    ZStack(alignment: .topLeading) {
-                        Rectangle()
-                            .fill(WarmPaperColor.timelineLine)
-                            .frame(width: 1)
-                            .padding(.leading, 3.5)
-                            .padding(.top, 8)
-                            .padding(.bottom, 8)
-
-                        VStack(alignment: .leading, spacing: 22) {
-                            ForEach(displayedRows) { item in
-                                timelineItem(item.row, displayTitle: item.displayTitle)
-                            }
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(displayedRows) { item in
+                            timelineItem(item, isFirst: item.id == displayedRows.first?.id,
+                                         isLast: item.id == displayedRows.last?.id)
                         }
                     }
                 }
@@ -132,16 +142,12 @@ private struct PointListenTimeline: View {
                     .padding(.top, 36)
             }
         }
-        .task(id: Source(packet: packet, url: episode.audioURL,
-                         indexVersion: PlayerReading.assetVersion(PointListening.indexFileName, for: episode),
-                         transcriptVersion: PlayerReading.transcriptVersion(for: episode),
-                         transcriptHash: transcriptHash)) { await verify() }
-        .onChange(of: episode.mediaKey) { _, _ in jumpRefused = false }
     }
 
-    private func timelineItem(_ row: ListenViewpoint, displayTitle: String) -> some View {
-        let reason = refusal(row)
-        let pointID = row.sourcePointId ?? row.id
+    private func timelineItem(_ item: GuideDisplayRow, isFirst: Bool, isLast: Bool) -> some View {
+        let row = item.row
+        let reason = item.refusalReason
+        let pointID = item.pointID
         let isStarred = pointStars.isStarred(workId: episode.id, pointId: pointID)
 
         return HStack(alignment: .top, spacing: 14) {
@@ -157,8 +163,8 @@ private struct PointListenTimeline: View {
                     if jumpRefused { onRefusedJump() }
                 } label: {
                     VStack(alignment: .leading, spacing: 6) {
-                        if let start = row.tStart, reason == nil {
-                            Text(listenClock(start))
+                        if let label = item.timeLabel {
+                            Text(label)
                                 .font(WarmPaperFont.timecode())
                                 .foregroundStyle(WarmPaperColor.accentPrimary)
                         } else if let reason, packet.status != .stale, verificationError == nil {
@@ -166,7 +172,7 @@ private struct PointListenTimeline: View {
                                 .font(WarmPaperFont.meta())
                                 .foregroundStyle(WarmPaperColor.inkSecondary)
                         }
-                        Text(displayTitle)
+                        Text(item.displayTitle)
                             .font(WarmPaperFont.readingBody())
                             .foregroundStyle(WarmPaperColor.inkPrimary)
                             .lineSpacing(6)
@@ -201,19 +207,42 @@ private struct PointListenTimeline: View {
                 .accessibilityIdentifier("point-star-\(row.id)")
             }
         }
+        .padding(.bottom, isLast ? 0 : 22)
+        .background(alignment: .topLeading) {
+            if !(isFirst && isLast) {
+                Rectangle()
+                    .fill(WarmPaperColor.timelineLine)
+                    .frame(width: 1, height: isLast ? 10 : nil)
+                    .padding(.leading, 3.5)
+                    .padding(.top, isFirst ? 10 : 0)
+            }
+        }
     }
 
-    private struct Source: Hashable {
+    private struct Source: Equatable, Sendable {
+        let episode: Episode
         let packet: ExtractionPacket
-        let url: URL
+        let unavailable: Episode.UnavailableReason?
+        let audioVersion: PlayerReading.AssetVersion?
         let indexVersion: PlayerReading.AssetVersion?
         let transcriptVersion: PlayerReading.AssetVersion?
         let transcriptHash: String?
-    }
 
-    private var indexURL: URL? {
-        guard episode.unavailableReason == nil else { return nil }
-        return episode.publishedAsset(PointListening.indexFileName)
+        var indexURL: URL? {
+            guard episode.unavailableReason == nil else { return nil }
+            return episode.publishedAsset(PointListening.indexFileName)
+        }
+
+        func snapshot(index: PointListenIndex?, audio: PointListenAudio?,
+                      transcript: PlayerReading.TranscriptSnapshot?) -> GuideDisplaySnapshot {
+            PointListening.buildGuideSnapshot(
+                packet: packet, index: index, episodeID: episode.id,
+                unavailableReasonLabel: episode.unavailableReasonLabel,
+                audioHash: audio?.sha256, duration: audio?.duration ?? 0,
+                seekableLines: transcript?.seekableLines ?? [],
+                currentTranscriptHash: transcript?.bodyHash ?? transcriptHash,
+                isTextReading: episode.isTextReading, formatTime: listenClock)
+        }
     }
 
     /// 第一百零四关：播放器错误（非本集不可用）时，点段跳播会静默落空。
@@ -241,17 +270,7 @@ private struct PointListenTimeline: View {
     /// 读屏仍念「跳到这一句对应处…」。与字幕正文（第一百零九关）、听中笔记（第八十四关）同口径补上 !isCurrent。
     /// 只在播放页接线（onJumpViewpoint 非空）时算；探针路径走 player.jumpContinue，不在本集时会自己 open。
     private var playbackJumpBlocked: Bool {
-        playbackBlockedReason != nil || (onJumpViewpoint != nil && !player.isCurrent(episode))
-    }
-
-    private func refusal(_ row: ListenViewpoint) -> String? {
-        if let unavailable = episode.unavailableReason {
-            return unavailable.label(isTextReading: episode.isTextReading)
-        }
-        return PointListening.refusal(row: row, index: index, packet: packet, episodeID: episode.id,
-            audioHash: audio?.sha256, duration: audio?.duration ?? 0,
-            seekableLines: verifiedTranscript?.seekableLines ?? [], currentTranscriptHash: currentTranscriptHash,
-            isTextReading: episode.isTextReading)
+        playbackBlockedReason != nil || (onJumpViewpoint != nil && !player.isCurrent(episode)) || !canJump
     }
 
     private var currentTranscriptHash: String? {
@@ -259,8 +278,11 @@ private struct PointListenTimeline: View {
     }
 
     private func updateTranscript(_ snapshot: PlayerReading.TranscriptSnapshot?) {
+        guard let currentSource else { return }
+        verifyGeneration += 1
         verifiedTranscript = snapshot
         if snapshot == nil { audio = nil }
+        displayState = .ready(currentSource.snapshot(index: index, audio: audio, transcript: snapshot))
     }
 
     private func jump(_ row: ListenViewpoint) -> Bool {
@@ -275,62 +297,80 @@ private struct PointListenTimeline: View {
         }
         let didJump = player.jumpContinue(episode: episode, row: row, index: index, packet: packet,
                                           audio: audio, currentTranscriptHash: currentTranscriptHash)
-        if !didJump {
-            updateTranscript(PlayerReading.currentTranscript(for: episode, audio: audio))
-        }
+        updateTranscript(PlayerReading.currentTranscript(for: episode, audio: audio))
         return didJump
     }
 
+    private struct Verification: Sendable {
+        let index: PointListenIndex?
+        var audio: PointListenAudio?
+        var transcript: PlayerReading.TranscriptSnapshot?
+        var verificationError: String?
+        var needsRefresh = false
+        var display: GuideDisplaySnapshot?
+    }
+
     @MainActor
-    private func verify() async {
+    private func verify(_ expectedSource: Source) async {
+        guard !Task.isCancelled else { return }
+        verifyGeneration += 1
+        let gen = verifyGeneration
+        currentSource = expectedSource
+        displayState = .unverified
         let previousAudio = audio
-        index = nil
-        audio = nil
-        verifiedTranscript = nil
-        verificationError = nil
-        let (indexState, loadedIndex) = GuideIndexBanner.readIndex(at: indexURL)
-        guard let loaded = loadedIndex else {
-            // 索引缺失或无法解析时，只展示阅读提示。
-            // 第五十一关：本集不可用时先说本集无法播放，不再说「暂不支持跳听」。
-            verificationError = GuideIndexBanner.message(
-                index: indexState,
-                episodeUnavailable: episode.unavailableReason != nil,
-                isTextReading: episode.isTextReading
-            )
-            return
+        let result = await runCancellableDetached(priority: .utility) { () -> Verification? in
+            let episode = expectedSource.episode
+            let packet = expectedSource.packet
+            let before = ReadingAssetVersions(episode)
+            if expectedSource.audioVersion != nil {
+                guard before.audioVersion == expectedSource.audioVersion,
+                      before.transcriptVersion == expectedSource.transcriptVersion,
+                      before.indexVersion == expectedSource.indexVersion else { return nil }
+            }
+            let indexURL = expectedSource.indexURL
+            let (indexState, loadedIndex) = GuideIndexBanner.readIndex(at: indexURL)
+            var result = Verification(index: loadedIndex)
+            if loadedIndex == nil {
+                result.verificationError = GuideIndexBanner.message(
+                    index: indexState, episodeUnavailable: episode.unavailableReason != nil,
+                    isTextReading: episode.isTextReading)
+            } else if packet.status == .ready {
+                do {
+                    guard LocalAudio.isPlayable(episode.audioURL) else { throw CocoaError(.fileReadNoSuchFile) }
+                    let verified: PointListenAudio
+                    if let previousAudio, previousAudio.url == episode.audioURL, previousAudio.isCurrent {
+                        verified = previousAudio
+                    } else {
+                        verified = try await PointListenAudio.load(episode.audioURL)
+                    }
+                    try Task.checkCancellation()
+                    guard let snapshot = PlayerReading.currentTranscript(for: episode, audio: verified) else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    result.transcript = snapshot
+                    let hash = snapshot.bodyHash ?? expectedSource.transcriptHash
+                    if ExtractDisplay.reconcileTranscriptFingerprint(packet, currentTranscriptHash: hash).status == .ready {
+                        result.audio = verified
+                    } else {
+                        result.needsRefresh = true
+                    }
+                } catch {
+                    result.verificationError = GuideIndexBanner.message(
+                        index: .decoded, laterVerificationFailed: true, isTextReading: episode.isTextReading)
+                }
+            }
+            guard !Task.isCancelled else { return nil }
+            result.display = expectedSource.snapshot(index: loadedIndex, audio: result.audio, transcript: result.transcript)
+            guard before == ReadingAssetVersions(episode) else { return nil }
+            return result
         }
-        do {
-            index = loaded
-            guard packet.status == .ready else { return }
-            let source = PlayerReading.transcriptVersion(for: episode)
-            guard LocalAudio.isPlayable(episode.audioURL) else { throw CocoaError(.fileReadNoSuchFile) }
-            let verified: PointListenAudio
-            if let previousAudio, previousAudio.url == episode.audioURL, previousAudio.isCurrent {
-                verified = previousAudio
-            } else {
-                verified = try await PointListenAudio.load(episode.audioURL)
-            }
-            guard !Task.isCancelled else { return }
-            guard source == PlayerReading.transcriptVersion(for: episode) else {
-                onRefusedJump()
-                return
-            }
-            guard let snapshot = PlayerReading.currentTranscript(for: episode, audio: verified) else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            verifiedTranscript = snapshot
-            guard ExtractDisplay.reconcileTranscriptFingerprint(packet, currentTranscriptHash: currentTranscriptHash).status == .ready else {
-                onRefusedJump()
-                return
-            }
-            audio = verified
-        } catch {
-            guard !Task.isCancelled else { return }
-            verificationError = GuideIndexBanner.message(
-                index: .decoded,
-                laterVerificationFailed: true,
-                isTextReading: episode.isTextReading
-            )
-        }
+        guard !Task.isCancelled, gen == verifyGeneration, currentSource == expectedSource,
+              let result, let display = result.display else { return }
+        index = result.index
+        audio = result.audio
+        verifiedTranscript = result.transcript
+        verificationError = result.verificationError
+        displayState = .ready(display)
+        if result.needsRefresh { onRefusedJump() }
     }
 }

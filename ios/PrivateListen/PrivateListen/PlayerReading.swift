@@ -57,7 +57,14 @@ struct PlayerReading {
     private(set) var longestTime: Double = 0
     private(set) var anchorOrder: [String: Int] = [:]
     private var independentNodes: [ListenViewpoint]?
+    private(set) var formattedLineStarts: [String?] = []
+
+    func formattedStart(at index: Int) -> String? {
+        formattedLineStarts.indices.contains(index) ? formattedLineStarts[index] : nil
+    }
+
     mutating func prepareDisplay() {
+        formattedLineStarts = lines.map { $0.seekSeconds.map(listenClock) }
         independentNodes = nodes.filter { paragraphByNodeID[$0.id] == nil }
         let independent = independentNodes ?? []
         anchorOrder.removeAll(keepingCapacity: true)

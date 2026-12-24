@@ -69,8 +69,15 @@ final class P0LiteOriginalZhUITests: XCTestCase {
         if transport.label != "暂停" { transport.tap() }
         app.buttons["player.tabs.guide"].tap()
         let row = app.buttons["point-listen-" + point]
-        XCTAssertTrue(row.waitForExistence(timeout: 15))
-        for _ in 0..<10 where !row.isHittable { app.swipeUp() }
+        let pane = app.descendants(matching: .any)["player.guide.pane"]
+        XCTAssertTrue(pane.waitForExistence(timeout: 15))
+        let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "point-listen-")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        for _ in 0..<10 {
+            if row.exists && row.isHittable { break }
+            pane.swipeUp()
+        }
+        XCTAssertTrue(row.exists)
         XCTAssertTrue(row.isHittable)
         row.tap()
         app.buttons["player.tabs.captions"].tap()

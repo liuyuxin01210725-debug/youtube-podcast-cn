@@ -52,8 +52,8 @@ class LibrarySearchLayoutTests(unittest.TestCase):
         self.assertIn("reading?.captionAnchor(for: targetID)", player)
         self.assertIn("scroll.scrollTo(anchor, anchor: .center)", player)
         self.assertIn(".onChange(of: activeCaptionID)", player)
-        self.assertIn("followState.nodeAppeared(anchor)", player)
-        self.assertIn("followState.nodeDisappeared(anchor)", player)
+        self.assertIn("captionVisibility.nodeAppeared(anchor, generation: generation)", player)
+        self.assertIn("captionVisibility.nodeDisappeared(anchor, generation: generation)", player)
         self.assertEqual(player.count("WarmPaperTimedRow(seconds:"), 3)
         self.assertNotIn(".padding(.horizontal, isActive ?", player)
 
@@ -72,7 +72,10 @@ class LibrarySearchLayoutTests(unittest.TestCase):
         toolbar = player[player.index("private var captionToolbar:"):player.index("private func searchResultsSection(")]
         self.assertNotIn("player.sentence.more.", toolbar)
         self.assertNotIn("Image(systemName: \"ellipsis\")", toolbar)
-        # Item 1: activeCaptionID directly queries reading.activeCaptionAnchor(at:duration:...)
+        self.assertIn(".onChange(of: activeCaption.activeID, initial: true)", player)
+        self.assertIn("captionVisibility.updateActiveID(id)", player)
+        self.assertIn("let generation = captionVisibility.mediaGeneration", player)
+        self.assertIn("timeLabel: reading.formattedStart(at: index)", player)
         self.assertIn("reading.activeCaptionAnchor(", player)
         self.assertNotIn("private var activeNodeID:", player)
         # Item 10: EpisodeSeekFeedbackBar close button uses >= 44pt target

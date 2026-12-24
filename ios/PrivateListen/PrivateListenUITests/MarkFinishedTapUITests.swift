@@ -46,9 +46,11 @@ final class MarkFinishedTapUITests: XCTestCase {
 
         let markButton = app.buttons["player.markFinished"]
         XCTAssertTrue(markButton.waitForExistence(timeout: 10), "展开态应可见「标为已听完」")
-        XCTAssertGreaterThanOrEqual(markButton.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(markButton.frame.height, 44)
-        XCTAssertLessThan(markButton.frame.maxX, app.frame.maxX - 16, "胶囊不得贴右缘")
+        let frame = markButton.frame
+        // 由屏幕坐标相减得到的 44pt 可能是 43.99999999999997。只容许一个坐标末位的舍入误差。
+        XCTAssertGreaterThanOrEqual(frame.width + frame.maxX.ulp, 44)
+        XCTAssertGreaterThanOrEqual(frame.height + frame.maxY.ulp, 44)
+        XCTAssertLessThan(frame.maxX, app.frame.maxX - 16, "胶囊不得贴右缘")
 
         markButton.tap()
         let cancelDialog = activeDialogContainer(in: app)

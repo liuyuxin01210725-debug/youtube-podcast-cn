@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 
 enum SegmentPlaybackTracker {
     static func activeNodeID(
@@ -134,7 +135,76 @@ struct SegmentScrollFollowState: Equatable {
     }
 
     func showsBackToCurrentButton(activeID: String?) -> Bool {
-        guard let activeID else { return false }
-        return !isFollowing || !visibleNodeIDs.contains(activeID)
+        showsBackToCurrentButton(activeID: activeID, isActiveVisible: activeID.map(visibleNodeIDs.contains) ?? false)
+    }
+
+    func showsBackToCurrentButton(activeID: String?, isActiveVisible: Bool) -> Bool {
+        activeID != nil && (!isFollowing || !isActiveVisible)
+    }
+}
+
+@MainActor
+final class ActiveVisibilityPublisher: ObservableObject {
+    @Published fileprivate(set) var isVisible: Bool = false
+}
+
+@MainActor
+final class CaptionVisibilityTracker {
+    let activeVisibility = ActiveVisibilityPublisher()
+    private(set) var mediaGeneration = 0
+    private var visibleIDs: Set<String> = []
+    private var activeID: String?
+
+    func nodeAppeared(_ id: String, generation: Int) {
+        guard generation == mediaGeneration else { return }
+        visibleIDs.insert(id)
+        if activeID == id { updateActiveID(id) }
+    }
+
+    func nodeDisappeared(_ id: String, generation: Int) {
+        guard generation == mediaGeneration else { return }
+        visibleIDs.remove(id)
+        if activeID == id { updateActiveID(id) }
+    }
+
+    func updateActiveID(_ id: String?) {
+        activeID = id
+        let visible = isVisible(id)
+        if visible != activeVisibility.isVisible { activeVisibility.isVisible = visible }
+    }
+
+    func isVisible(_ id: String?) -> Bool {
+        id.map(visibleIDs.contains) ?? false
+    }
+
+    func reset(forNewEpisode: Bool) {
+        if forNewEpisode {
+            mediaGeneration += 1
+            visibleIDs.removeAll()
+        }
+        updateActiveID(nil)
+    }
+}
+
+struct CaptionDragSessionGuard {
+    private(set) var dragSessionActive = false
+    private(set) var settleGeneration = 0
+
+    mutating func handleChanged() -> Bool {
+        guard !dragSessionActive else { return false }
+        dragSessionActive = true
+        settleGeneration += 1
+        return true
+    }
+
+    mutating func endSession() { dragSessionActive = false }
+
+    mutating func cancelSession() {
+        endSession()
+        settleGeneration += 1
+    }
+
+    func canSettle(_ generation: Int) -> Bool {
+        !dragSessionActive && generation == settleGeneration
     }
 }

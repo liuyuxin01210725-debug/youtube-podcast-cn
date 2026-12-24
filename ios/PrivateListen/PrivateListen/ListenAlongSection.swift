@@ -5,6 +5,8 @@ struct ListenAlongSection: View {
     let episode: Episode
     @ObservedObject var player: PlayerModel
     let reading: PlayerReading?
+    let isAudioPlayable: Bool
+    let isVisible: Bool
     let onJumpToSeconds: (Double) -> Void
     let onJumpToPoint: (ListenViewpoint, PlayerReading) -> Void
     let onScrollToListenNote: () -> Void
@@ -27,7 +29,7 @@ struct ListenAlongSection: View {
     /// 第八十四关：点听中笔记时间戳 / 关联点段跳播，与 performPolicySeek 闸对齐。
     private var canJumpPlayback: Bool {
         episode.unavailableReason == nil
-            && episode.isPlayableNow
+            && isAudioPlayable
             && player.errorText == nil
             && player.isCurrent(episode)
     }
@@ -68,23 +70,18 @@ struct ListenAlongSection: View {
                         .font(.system(size: 12))
                         .foregroundStyle(WarmPaperColor.inkSecondary)
                 } else {
-                    let currentSec = player.current.isFinite ? max(0, player.current) : 0
-                    Button(captureBlocked ? "+ 记下此刻" : "+ 记下此刻（\(listenClock(currentSec))）") {
-                        capturedPosition = currentSec
-                        draftText = ""
-                        saveFailed = false
-                        deleteFailed = false
-                        isCapturing = true
-                        captureFocused = true
+                    if isVisible {
+                        ListenAlongCaptureButton(clock: player.clock, captureBlocked: captureBlocked) { currentSec in
+                            capturedPosition = currentSec
+                            draftText = ""
+                            saveFailed = false
+                            deleteFailed = false
+                            isCapturing = true
+                            captureFocused = true
+                        }
+                    } else {
+                        Button("+ 记下此刻") {}.disabled(true).buttonStyle(.plain)
                     }
-                    .font(.system(size: 13.5, weight: .medium).monospacedDigit())
-                    .lineLimit(1).minimumScaleFactor(0.85)
-                    .foregroundStyle(WarmPaperColor.accentPrimary)
-                    .buttonStyle(.plain)
-                    .disabled(captureBlocked)
-                    // 挡住时 0.35，可用时 1。
-                    .opacity(captureBlocked ? 0.35 : 1)
-                    .accessibilityIdentifier("player.listenAlong.capture")
                 }
             }
 
@@ -302,5 +299,26 @@ struct ListenAlongSection: View {
         saveFailed = false
         isCapturing = false
         captureFocused = false
+    }
+}
+
+private struct ListenAlongCaptureButton: View {
+    @ObservedObject var clock: PlaybackClock
+    let captureBlocked: Bool
+    let onCapture: (Double) -> Void
+
+    var body: some View {
+        let currentSec = clock.seconds.isFinite ? max(0, clock.seconds) : 0
+        Button(captureBlocked ? "+ 记下此刻" : "+ 记下此刻（\(listenClock(currentSec))）") {
+            onCapture(currentSec)
+        }
+        .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+        .lineLimit(1).minimumScaleFactor(0.85)
+        .foregroundStyle(WarmPaperColor.accentPrimary)
+        .buttonStyle(.plain)
+        .disabled(captureBlocked)
+        // 挡住时 0.35，可用时 1。
+        .opacity(captureBlocked ? 0.35 : 1)
+        .accessibilityIdentifier("player.listenAlong.capture")
     }
 }

@@ -57,6 +57,7 @@ final class LibraryJourneyUITests: XCTestCase {
         XCTAssertEqual(reopened.value as? String, expected, "A fresh app process must load the saved note")
     }
 
+    // 保留脚本使用的测试名。暖纸续听卡的移除动作已移至长按菜单。
     func testSwipingContinueCardPromotesNextUnfinishedEpisode() {
         let app = XCUIApplication()
         app.launch()
@@ -66,16 +67,13 @@ final class LibraryJourneyUITests: XCTestCase {
         XCTAssertTrue(recent.waitForExistence(timeout: 5), "Expected the newer unfinished podcast fixture")
         XCTAssertTrue(recent.isHittable)
         XCTAssertFalse(next.exists)
-        captureAcceptanceScreenshot("continue-card-before-swipe")
-
-        let start = recent.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5))
-        let end = recent.coordinate(withNormalizedOffset: CGVector(dx: 0.40, dy: 0.5))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
-        let delete = app.buttons["删除"]
-        XCTAssertTrue(delete.waitForExistence(timeout: 5))
-        XCTAssertTrue(delete.isHittable)
-        captureAcceptanceScreenshot("continue-card-delete-revealed")
-        delete.tap()
+        captureAcceptanceScreenshot("continue-card-before-removal")
+        recent.press(forDuration: 0.8)
+        let remove = app.buttons["从继续播放移除"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertTrue(remove.isHittable)
+        captureAcceptanceScreenshot("continue-card-removal-revealed")
+        remove.tap()
 
         XCTAssertTrue(next.waitForExistence(timeout: 5), "The other unfinished podcast should take the slot")
         XCTAssertTrue(next.isHittable)
@@ -131,7 +129,7 @@ final class LibraryJourneyUITests: XCTestCase {
 
 
     private func continueRemainingLooksLikeShortPlay(on card: XCUIElement, in app: XCUIApplication) -> Bool {
-        let allowed = (50...57).map { String(format: "剩余 0:%02d", $0) }
+        let allowed = (50...57).map { String(format: "还剩 0:%02d", $0) }
         func matches(_ text: String?) -> Bool {
             guard let text, !text.isEmpty else { return false }
             return allowed.contains { text.contains($0) }

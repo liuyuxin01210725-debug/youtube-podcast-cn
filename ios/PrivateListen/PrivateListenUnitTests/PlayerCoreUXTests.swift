@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import PrivateListen
 
@@ -128,5 +129,58 @@ final class PlayerCoreUXTests: XCTestCase {
     private func episode() -> Episode {
         Episode(id: "first", title: "Fixture", guests: [], lensIds: [], createdAt: .distantPast,
                 audioURL: URL(fileURLWithPath: "/fixture/output.mp3"), downloading: false)
+    }
+}
+
+extension PlayerCoreUXTests {
+    @MainActor
+    func testVisibilityPublishesOnlyActiveChangesAndRejectsEarlierEpisode() {
+        let tracker = CaptionVisibilityTracker()
+        let id = "paragraph-0"
+        let old = tracker.mediaGeneration
+        tracker.updateActiveID(id)
+        var changes = 0
+        let observation = tracker.activeVisibility.objectWillChange.sink { changes += 1 }
+        defer { observation.cancel() }
+        for i in 1...100 {
+            tracker.nodeAppeared("paragraph-\(i)", generation: old)
+            tracker.nodeDisappeared("paragraph-\(i)", generation: old)
+        }
+        XCTAssertEqual(changes, 0)
+        tracker.nodeAppeared(id, generation: old)
+        tracker.nodeAppeared(id, generation: old)
+        XCTAssertEqual(changes, 1)
+        tracker.nodeDisappeared(id, generation: old)
+        XCTAssertEqual(changes, 2)
+        tracker.nodeAppeared(id, generation: old)
+        tracker.reset(forNewEpisode: false)
+        tracker.updateActiveID(id)
+        XCTAssertTrue(tracker.activeVisibility.isVisible)
+        tracker.reset(forNewEpisode: true)
+        XCTAssertEqual(tracker.mediaGeneration, old + 1)
+        XCTAssertFalse(tracker.isVisible(id))
+        tracker.nodeAppeared(id, generation: tracker.mediaGeneration)
+        tracker.updateActiveID(id)
+        tracker.nodeDisappeared(id, generation: old)
+        XCTAssertTrue(tracker.activeVisibility.isVisible)
+    }
+
+    func testDragSessionCoalescesChangesAndRejectsLateSettle() {
+        var drag = CaptionDragSessionGuard()
+        XCTAssertEqual((0..<50).filter { _ in drag.handleChanged() }.count, 1)
+        let first = drag.settleGeneration
+        drag.endSession()
+        XCTAssertTrue(drag.canSettle(first))
+        XCTAssertTrue(drag.handleChanged())
+        XCTAssertFalse(drag.canSettle(first))
+        let second = drag.settleGeneration
+        drag.cancelSession()
+        XCTAssertFalse(drag.canSettle(second))
+        XCTAssertTrue(drag.handleChanged())
+        drag.endSession()
+        let third = drag.settleGeneration
+        drag.cancelSession()
+        XCTAssertFalse(drag.canSettle(third))
+        XCTAssertTrue(drag.handleChanged())
     }
 }

@@ -282,3 +282,190 @@ final class PlayerCoreUXUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [advanced], timeout: 6), .completed)
     }
 }
+
+extension PlayerCoreUXUITests {
+    private func openPausedTimeline() throws -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-OpenSyntheticListenPicksFixture", "-ResetDismissedListenPicks"]
+        app.launch()
+        let slider = app.descendants(matching: .any)["player.timeline.slider"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 15))
+        XCTAssertTrue(slider.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        XCTAssertEqual(try seconds(app.staticTexts["player.elapsed"]), 0)
+        XCTAssertEqual(app.buttons["player.transport"].label, "播放")
+        timeline(app, at: 0.8).tap()
+        XCTAssertTrue(waitForClock(app.staticTexts["player.elapsed"], in: 142...146))
+        return app
+    }
+
+    private func timeline(_ app: XCUIApplication, at fraction: CGFloat) -> XCUICoordinate {
+        app.descendants(matching: .any)["player.timeline.slider"]
+            .coordinate(withNormalizedOffset: CGVector(dx: fraction, dy: 0.5))
+    }
+
+    private func reverse(_ app: XCUIApplication, playing: Bool) throws {
+        let elapsed = app.staticTexts["player.elapsed"]
+        let transport = app.buttons["player.transport"]
+        if playing {
+            transport.tap()
+            try waitForAdvance(elapsed, from: try seconds(elapsed))
+        }
+        timeline(app, at: 0.8).press(forDuration: 0.15, thenDragTo: timeline(app, at: 0.2))
+        XCTAssertTrue(waitForClock(elapsed, in: playing ? 34...43 : 34...38))
+        XCTAssertEqual(transport.label, playing ? "暂停" : "播放")
+        let back = app.buttons["player.seek.returnBack"]
+        XCTAssertTrue(back.waitForExistence(timeout: 3) && back.isHittable)
+        let origin = try XCTUnwrap(back.label.split(separator: " ").last.flatMap { clock(String($0)) })
+        XCTAssertTrue((playing ? 142...156 : 142...146).contains(origin))
+    }
+
+    func testPausedReverseScrubAndColdStartWithoutProgressReset() throws {
+        let app = try openPausedTimeline()
+        try reverse(app, playing: false)
+        app.buttons["player.back"].tap()
+        waitForLibraryRoot(in: app)
+        app.terminate()
+        app.launchArguments = ["-OpenSyntheticListenPicksFixture"]
+        app.launch()
+        let elapsed = app.staticTexts["player.elapsed"]
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any)["player.reading.paragraph.0"].waitForExistence(timeout: 10))
+        XCTAssertEqual(try seconds(elapsed), 0)
+        XCTAssertEqual(app.buttons["player.transport"].label, "播放")
+    }
+
+    func testPlayingReverseScrubKeepsAdvancing() throws {
+        let app = try openPausedTimeline()
+        try reverse(app, playing: true)
+        let elapsed = app.staticTexts["player.elapsed"]
+        try waitForAdvance(elapsed, from: try seconds(elapsed))
+        XCTAssertEqual(app.buttons["player.transport"].label, "暂停")
+    }
+
+    func testPausedReverseReturnsFromGuideToConfirmedOrigin() throws {
+        let app = try openPausedTimeline()
+        let elapsed = app.staticTexts["player.elapsed"]
+        let origin = elapsed.label
+        try reverse(app, playing: false)
+        switchTab(in: app, toGuide: true)
+        app.buttons["player.seek.returnBack"].tap()
+        let notice = app.staticTexts["player.seek.notice"]
+        XCTAssertTrue(notice.wait(for: \.label, toEqual: "已定位到 " + origin, timeout: 5))
+        XCTAssertFalse(app.buttons["player.seek.returnBack"].exists)
+        switchTab(in: app, toGuide: false)
+        XCTAssertTrue(elapsed.wait(for: \.label, toEqual: origin, timeout: 5))
+        XCTAssertEqual(app.buttons["player.transport"].label, "播放")
+    }
+
+    func testRapidReverseScrubsKeepLastLandingAndReturnAnchor() throws {
+        let app = try openPausedTimeline()
+        for (start, end) in [(0.8, 0.6), (0.6, 0.4), (0.4, 0.2)] {
+            timeline(app, at: start).press(forDuration: 0.05, thenDragTo: timeline(app, at: end),
+                                           withVelocity: .fast, thenHoldForDuration: 0)
+        }
+        let elapsed = app.staticTexts["player.elapsed"]
+        XCTAssertTrue(waitForClock(elapsed, in: 34...38))
+        XCTAssertEqual(app.staticTexts["player.seek.notice"].label, "已定位到 " + elapsed.label)
+        XCTAssertEqual(app.buttons["player.transport"].label, "播放")
+        app.buttons["player.seek.returnBack"].tap()
+        XCTAssertTrue(waitForClock(elapsed, in: 70...74))
+    }
+
+    func testContinuousReverseAndFineTuneUnderOneTouch() throws {
+        let app = try openPausedTimeline()
+        let points = [0.8, 0.2, 0.35].map { timeline(app, at: $0).screenPoint }
+        try dragWithoutLifting(points)
+        XCTAssertTrue(waitForClock(app.staticTexts["player.elapsed"], in: 61...65))
+        XCTAssertEqual(app.buttons["player.transport"].label, "播放")
+        let back = app.buttons["player.seek.returnBack"]
+        back.tap()
+        XCTAssertTrue(waitForClock(app.staticTexts["player.elapsed"], in: 142...146))
+    }
+
+    // XCUICoordinate 的公开 drag 只有一个终点。仅在 UI 测试进程中使用 XCTest
+    // 的多点路径，缺失时让测试明确失败，不能用两次松手冒充一次往返。
+    private func dragWithoutLifting(_ points: [CGPoint]) throws {
+        func allocate(_ name: String) throws -> AnyObject {
+            let type = try XCTUnwrap(NSClassFromString(name) as? NSObject.Type)
+            return try XCTUnwrap(type.perform(NSSelectorFromString("alloc"))).takeRetainedValue()
+        }
+        let path: AnyObject = try XCTUnwrap(try allocate("XCPointerEventPath")
+            .p0Touch?(points[0], offset: 0))
+        for (i, point) in points.dropFirst().enumerated() {
+            try XCTUnwrap(path.p0Move?(point, atOffset: 0.4 * Double(i + 1)))
+        }
+        try XCTUnwrap(path.p0Lift?(0.9))
+        let record: AnyObject = try XCTUnwrap(try allocate("XCSynthesizedEventRecord")
+            .p0Record?("Reverse scrub", interfaceOrientation: UIInterfaceOrientation.portrait.rawValue))
+        try XCTUnwrap(record.p0Add?(path))
+        let device: AnyObject = XCUIDevice.shared
+        let synthesizer: AnyObject = try XCTUnwrap(device.p0Synthesizer?())
+        let done = expectation(description: "完成单次触摸")
+        try XCTUnwrap(synthesizer.p0Send?(record) { success, error in
+            XCTAssertTrue(success, error?.localizedDescription ?? "手势未送达")
+            done.fulfill()
+        })
+        wait(for: [done], timeout: 6)
+    }
+}
+
+@objc private protocol ScrubTestEvent {
+    @objc(initForTouchAtPoint:offset:) func p0Touch(_ point: CGPoint, offset: Double) -> AnyObject
+    @objc(moveToPoint:atOffset:) func p0Move(_ point: CGPoint, atOffset: Double)
+    @objc(liftUpAtOffset:) func p0Lift(_ offset: Double)
+    @objc(initWithName:interfaceOrientation:) func p0Record(_ name: String, interfaceOrientation: Int) -> AnyObject
+    @objc(addPointerEventPath:) func p0Add(_ path: AnyObject)
+    @objc(eventSynthesizer) func p0Synthesizer() -> AnyObject
+    @objc(synthesizeEvent:completion:) func p0Send(_ record: AnyObject, completion: @escaping (Bool, NSError?) -> Void)
+}
+
+extension PlayerCoreUXUITests {
+    func testSpeedAndStarFilterWhileSwitchingReadingSides() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-OpenSyntheticListenPicksFixture", "-ResetDismissedListenPicks"]
+        app.launch()
+        XCTAssertTrue(app.buttons["player.picks.item.C"].waitForExistence(timeout: 15))
+        let speed = app.descendants(matching: .any)["player.speed"]
+        let transport = app.buttons["player.transport"]
+        let elapsed = app.staticTexts["player.elapsed"]
+        func select(_ label: String) {
+            speed.press(forDuration: 0.8)
+            let option = app.buttons.matching(NSPredicate(format: "label == %@", label)).element
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+            XCTAssertTrue(speed.wait(for: \.label, toEqual: "倍速 " + label, timeout: 4))
+        }
+        select("1×")
+        transport.tap()
+        try waitForAdvance(elapsed, from: try seconds(elapsed))
+        app.swipeUp()
+        let controls = ["player.markFinished", "player.skip.back", "player.transport", "player.skip.forward", "player.speed"]
+            .map { app.descendants(matching: .any)[$0] }
+        let before = controls.map(\.frame)
+        select("2×")
+        for (control, frame) in zip(controls, before) {
+            XCTAssertEqual(control.frame.midY, speed.frame.midY, accuracy: 8)
+            XCTAssertEqual(control.frame.midX, frame.midX, accuracy: 1)
+            XCTAssertEqual(control.frame.midY, frame.midY, accuracy: 1)
+        }
+        app.swipeDown()
+        try waitForAdvance(elapsed, from: try seconds(elapsed))
+        transport.tap()
+        XCTAssertTrue(transport.wait(for: \.label, toEqual: "播放", timeout: 4))
+        let paused = elapsed.label
+        switchTab(in: app, toGuide: true)
+        let star = app.buttons["point-star-B"]
+        XCTAssertTrue(star.waitForExistence(timeout: 8))
+        let wasStarred = star.isSelected
+        if !wasStarred { star.tap() }
+        app.buttons["仅看星标要点"].tap()
+        XCTAssertTrue(app.buttons["point-listen-B"].isHittable)
+        XCTAssertFalse(app.buttons["point-listen-A"].exists)
+        app.buttons["显示全部要点"].tap()
+        XCTAssertTrue(app.buttons["point-listen-A"].waitForExistence(timeout: 5))
+        if !wasStarred { star.tap() }
+        switchTab(in: app, toGuide: false)
+        XCTAssertTrue(elapsed.wait(for: \.label, toEqual: paused, timeout: 5))
+        select("1×")
+    }
+}

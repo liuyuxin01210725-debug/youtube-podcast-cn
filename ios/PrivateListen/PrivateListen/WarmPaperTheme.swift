@@ -96,28 +96,29 @@ struct WarmPaperTimedRow<Content: View>: View {
     @ScaledMetric(relativeTo: .caption) private var clockWidth: CGFloat = 56
     @ScaledMetric(relativeTo: .caption) private var hourWidth: CGFloat = 68
     let seconds: Double
+    var timeLabel: String? = nil
     var hasHours = false
     var emphasized = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         let stacked = typeSize.isAccessibilitySize
-        let layout = stacked
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
-        layout {
-            ZStack(alignment: .leading) {
-                if !stacked {
-                    Text(hasHours ? "0:00:00" : "00:00").hidden().accessibilityHidden(true)
-                }
-                Text(listenClock(seconds))
-            }
+        let time = Text(timeLabel ?? listenClock(seconds))
             .font(WarmPaperFont.timecode())
             .foregroundStyle(emphasized ? WarmPaperColor.accentPrimary : WarmPaperColor.inkSecondary)
             .fixedSize()
-            .frame(minWidth: stacked ? nil : (hasHours ? hourWidth : clockWidth), alignment: .leading)
-            content()
-                .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if stacked {
+                VStack(alignment: .leading, spacing: 4) {
+                    time
+                    content().frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    time.frame(minWidth: hasHours ? hourWidth : clockWidth, alignment: .leading)
+                    content().frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())

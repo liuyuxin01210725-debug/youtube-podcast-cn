@@ -798,6 +798,24 @@ final class LibraryStore: ObservableObject {
         return Self.assetsAreCurrent(episode, spec: spec, verifier: revisionVerifier)
     }
 
+    #if os(iOS)
+    @MainActor
+    func isEpisodeVerifiedAsync(_ episode: Episode) async -> Bool {
+        if episode.unavailableReason != nil || episode.mediaRevision == nil {
+            return true
+        }
+        if episode.declaresChineseOriginal && !episode.originalVerified { return false }
+        if previousAudioChecks[episode.mediaKey] != nil { return false }
+        guard let spec = revisionSpecsByKey[episode.mediaKey] else {
+            return !episode.declaresChineseOriginal
+        }
+        let verifier = revisionVerifier
+        return await runCancellableDetached(priority: .utility) {
+            Self.assetsAreCurrent(episode, spec: spec, verifier: verifier)
+        }
+    }
+    #endif
+
     nonisolated private static func assetsAreCurrent(
         _ episode: Episode, spec: RevisionSpec, verifier: RevisionAssetVerifier
     ) -> Bool {

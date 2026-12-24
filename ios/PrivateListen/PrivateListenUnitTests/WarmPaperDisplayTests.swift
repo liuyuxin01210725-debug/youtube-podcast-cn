@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import PrivateListen
 
@@ -1059,4 +1060,29 @@ final class WarmPaperDisplayTests: XCTestCase {
         XCTAssertEqual(store.badgeSource(for: epWithPoints), sourceBefore)
     }
 
+}
+
+extension WarmPaperDisplayTests {
+    @MainActor
+    func testNarrowAccessibilityRowFitsMultiHourClockAboveFullBody() {
+        func measure<V: View>(_ view: V, width: CGFloat) -> CGSize {
+            let host = UIHostingController(rootView: view.environment(\.dynamicTypeSize, .accessibility3))
+            return host.sizeThatFits(in: CGSize(width: width, height: 2000))
+        }
+        let width: CGFloat = 270
+        let seconds = 12 * 3600.0 + 34 * 60 + 56
+        let label = listenClock(seconds)
+        XCTAssertEqual(label, "12:34:56")
+        let time = measure(Text(label).font(WarmPaperFont.timecode()).fixedSize(), width: width)
+        let body = Text("窄屏大字下，跨小时的时码和这段正文都应当完整显示。")
+            .font(.callout).lineSpacing(6).fixedSize(horizontal: false, vertical: true)
+        let content = measure(body, width: width)
+        let row = measure(WarmPaperTimedRow(seconds: seconds, timeLabel: label, hasHours: true) {
+            body
+        }, width: width)
+        XCTAssertLessThanOrEqual(time.width, width)
+        XCTAssertLessThanOrEqual(row.width, width)
+        XCTAssertGreaterThanOrEqual(row.height, time.height + content.height + 4 - 1)
+        XCTAssertGreaterThanOrEqual(row.height, 44)
+    }
 }

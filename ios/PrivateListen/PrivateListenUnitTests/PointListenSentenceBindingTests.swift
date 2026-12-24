@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import PrivateListen
 
@@ -424,5 +425,179 @@ final class PointListenSentenceBindingTests: XCTestCase {
             fixture.remove()
             throw error
         }
+    }
+}
+
+extension PointListenSentenceBindingTests {
+    func testPreparedReadingRetainsBinaryLookupAndOriginalGuideLandings() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        var reading = await PlayerReading.load(fixture.episode)
+        let audio = try XCTUnwrap(reading.audio)
+        let lines = reading.lines
+        XCTAssertTrue(reading.usesBinaryCaptionLookup)
+        reading.prepareDisplay()
+        XCTAssertTrue(reading.usesBinaryCaptionLookup)
+        XCTAssertEqual(lines, reading.lines)
+        for i in [0, 1, 2, 1, 0, 2, 0] {
+            let time = Double(i * 4)
+            XCTAssertEqual(reading.formattedStart(at: i), listenClock(time))
+            XCTAssertEqual(reading.activeCaptionAnchor(at: time, duration: audio.duration), "paragraph-\(i)")
+        }
+        XCTAssertNil(reading.formattedStart(at: -1))
+        XCTAssertNil(reading.formattedStart(at: lines.count))
+    }
+
+    func testGuideSnapshotMatchesPolicyIncludingReadOnlyAndInvalidTimes() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        let reading = await PlayerReading.load(fixture.episode)
+        let audio = try XCTUnwrap(reading.audio)
+        var packet = try XCTUnwrap(reading.packet)
+        var index = try XCTUnwrap(reading.index)
+        func check(_ source: PointListenIndex?, unavailable: String? = nil,
+                   wrongAudio: Bool = false, article: Bool = false) -> GuideDisplaySnapshot {
+            let hash = wrongAudio ? nil : audio.sha256
+            func reason(_ row: ListenViewpoint) -> String? {
+                unavailable ?? PointListening.refusal(row: row, index: source, packet: packet,
+                    episodeID: fixture.episode.id, audioHash: hash, duration: audio.duration,
+                    seekableLines: reading.lines, currentTranscriptHash: reading.transcriptBodyHash,
+                    isTextReading: article)
+            }
+            let expected = PointListening.guideRows(packet: packet, index: source,
+                                                     isTextReading: article, refusal: reason)
+            var formatted: [Double] = []
+            let snapshot = PointListening.buildGuideSnapshot(packet: packet, index: source,
+                episodeID: fixture.episode.id, unavailableReasonLabel: unavailable, audioHash: hash,
+                duration: audio.duration, seekableLines: reading.lines,
+                currentTranscriptHash: reading.transcriptBodyHash, isTextReading: article) {
+                    formatted.append($0)
+                    return listenClock($0)
+                }
+            XCTAssertEqual(snapshot.rows.map(\.row), expected.map(\.row))
+            XCTAssertEqual(snapshot.rows.map(\.displayTitle), expected.map(\.displayTitle))
+            XCTAssertEqual(snapshot.jumpableCount, PointListening.jumpableCount(
+                rows: expected.map(\.row), packet: packet, refusal: reason))
+            XCTAssertEqual(formatted, expected.compactMap { reason($0.row) == nil ? $0.row.tStart : nil })
+            for item in snapshot.rows {
+                XCTAssertEqual(item.refusalReason, reason(item.row))
+                XCTAssertEqual(item.timeLabel, reason(item.row) == nil ? item.row.tStart.map(listenClock) : nil)
+            }
+            return snapshot
+        }
+        let ready = check(index)
+        XCTAssertEqual(ready.jumpableCount, 2)
+        XCTAssertEqual(ready.rows.first { $0.id == "B" }?.row.tStart, 4.03) // 译稿起点是 4.00
+        let fallback = check(nil)
+        XCTAssertTrue(fallback.hasAnyRow)
+        XCTAssertEqual(fallback.jumpableCount, 0)
+        XCTAssertEqual(check(index, unavailable: "不可播").jumpableCount, 0)
+        XCTAssertEqual(check(index, wrongAudio: true).jumpableCount, 0)
+        _ = check(index, article: true)
+        index.viewpoints[0].tStart = Double.greatestFiniteMagnitude
+        XCTAssertNil(check(index).rows.first { $0.id == "A" }?.timeLabel)
+        packet.status = .stale
+        XCTAssertEqual(check(index).jumpableCount, 0)
+    }
+
+    @MainActor
+    func testActiveCaptionClockLifecycleAndSameSecondReplacement() async throws {
+        let first = try makeFixture()
+        defer { first.remove() }
+        let second = try makeFixture()
+        defer { second.remove() }
+        var a = await PlayerReading.load(first.episode)
+        var b = await PlayerReading.load(second.episode)
+        a.prepareDisplay()
+        b.prepareDisplay()
+        let duration = try XCTUnwrap(a.audio).duration
+        let player = PlayerModel()
+        player.open(first.episode, resumeAt: 0, autoplay: false)
+        defer { player.pause() }
+        weak var released: ActiveCaptionStore?
+        do {
+            let store = ActiveCaptionStore()
+            released = store
+            store.bind(clock: player.clock)
+            store.bind(clock: player.clock)
+            store.update(reading: a, duration: duration)
+            XCTAssertEqual(store.activeID, "paragraph-0")
+            var changes = 0
+            let observer = store.objectWillChange.sink { changes += 1 }
+            defer { observer.cancel() }
+            func tick(_ t: Double) {
+                player.applyObservedTimeUpdate(seconds: t, itemDuration: duration, isPlaying: false)
+            }
+            for i in 1...20 { tick(Double(i) / 20) }
+            XCTAssertEqual(changes, 0)
+            tick(4.5)
+            XCTAssertEqual(store.activeID, "paragraph-1")
+            XCTAssertEqual(changes, 1)
+            store.setPaused(true)
+            tick(8.5)
+            XCTAssertEqual(changes, 1)
+            store.setPaused(false)
+            XCTAssertEqual(store.activeID, "paragraph-2")
+            XCTAssertEqual(changes, 2)
+            tick(0)
+            player.open(second.episode, resumeAt: 0, autoplay: false)
+            store.update(reading: b, duration: duration)
+            XCTAssertEqual(store.activeID, "paragraph-0")
+            XCTAssertEqual(changes, 3)
+            store.update(reading: nil, duration: duration)
+            XCTAssertNil(store.activeID)
+            store.update(reading: b, duration: duration)
+            XCTAssertEqual(store.activeID, "paragraph-0")
+            XCTAssertEqual(changes, 5)
+        }
+        XCTAssertNil(released)
+    }
+}
+
+extension PointListenSentenceBindingTests {
+    @MainActor
+    func testReplacementAndMissingAudioRequireNewItemAtSameURL() throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        let episode = fixture.episode
+        let audio = try Data(contentsOf: episode.audioURL)
+        let player = PlayerModel()
+        defer { player.pause() }
+        player.open(episode, resumeAt: 0, autoplay: false)
+        let original = try XCTUnwrap(player.pointListenTransportState.item)
+        let initial = ReadingAssetVersions(episode)
+        XCTAssertEqual(initial.audioVersion, player.itemAudioVersion)
+        try audio.write(to: episode.audioURL, options: .atomic)
+        let replaced = ReadingAssetVersions(episode)
+        XCTAssertNotEqual(initial.audioVersion, replaced.audioVersion)
+        XCTAssertNotEqual(replaced.audioVersion, player.itemAudioVersion)
+        player.open(episode, resumeAt: 0, force: true, autoplay: false)
+        XCTAssertFalse(original === player.pointListenTransportState.item)
+        XCTAssertEqual(replaced.audioVersion, player.itemAudioVersion)
+        try FileManager.default.removeItem(at: episode.audioURL)
+        player.open(episode, resumeAt: 0, force: true, autoplay: false)
+        XCTAssertNil(player.pointListenTransportState.item)
+        let missing = player.itemAudioVersion
+        try audio.write(to: episode.audioURL, options: .atomic)
+        XCTAssertNotEqual(missing, ReadingAssetVersions(episode).audioVersion)
+        player.open(episode, resumeAt: 0, force: true, autoplay: false)
+        XCTAssertNotNil(player.pointListenTransportState.item)
+        XCTAssertEqual(player.itemAudioVersion, ReadingAssetVersions(episode).audioVersion)
+    }
+
+    func testCancellationReachesDetachedRead() async {
+        let worker = Task {
+            await runCancellableDetached(priority: .utility) {
+                do {
+                    try await Task.sleep(for: .seconds(3))
+                    return false
+                } catch {
+                    return Task.isCancelled
+                }
+            }
+        }
+        worker.cancel()
+        let wasCancelled = await worker.value
+        XCTAssertTrue(wasCancelled)
     }
 }
