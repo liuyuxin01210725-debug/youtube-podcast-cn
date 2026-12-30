@@ -208,3 +208,60 @@ struct CaptionDragSessionGuard {
         !dragSessionActive && generation == settleGeneration
     }
 }
+
+@MainActor
+final class CaptionScrollFollowController {
+    @MainActor
+    final class FollowUIState: ObservableObject {
+        @Published fileprivate(set) var isFollowing: Bool = true
+        @Published fileprivate(set) var seekScrollToken: Int = 0
+        @Published fileprivate(set) var alignmentCheckToken: Int = 0
+    }
+
+    let uiState = FollowUIState()
+    private(set) var isListScrolling: Bool = false
+    private(set) var state = SegmentScrollFollowState()
+
+    func setScrolling(_ scrolling: Bool) {
+        guard isListScrolling != scrolling else { return }
+        isListScrolling = scrolling
+        if !scrolling && state.isFollowing && state.needsAlignment && state.pendingLanding == nil {
+            uiState.alignmentCheckToken &+= 1
+        }
+    }
+
+    func userDidScroll() {
+        state.userDidScroll()
+        if uiState.isFollowing {
+            uiState.isFollowing = false
+        }
+    }
+
+    func returnToCurrent() {
+        state.returnToCurrent()
+        if !uiState.isFollowing {
+            uiState.isFollowing = true
+        }
+        // 注意：returnToCurrent() 不递增 state.scrollToken，也不递增 uiState.seekScrollToken，
+        // 避免与「回到当前」按钮直接 scrollTo 发生重复滚动。
+    }
+
+    func markAutoScrolled(_ id: String?) {
+        state.markAutoScrolled(id)
+    }
+
+    func replaceState(_ next: SegmentScrollFollowState) {
+        let old = state
+        state = next
+        if uiState.isFollowing != next.isFollowing {
+            uiState.isFollowing = next.isFollowing
+        }
+        if next.scrollToken != old.scrollToken {
+            uiState.seekScrollToken = next.scrollToken
+        }
+        if old.pendingLanding != nil && next.pendingLanding == nil
+            && !isListScrolling && next.isFollowing && next.needsAlignment {
+            uiState.alignmentCheckToken &+= 1
+        }
+    }
+}

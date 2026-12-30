@@ -1,12 +1,24 @@
 import Combine
 import Foundation
 
+@MainActor
+final class EpisodeBadgeSignal: ObservableObject {
+    @Published fileprivate(set) var text: String?
+    init(text: String? = nil) { self.text = text }
+}
+
 /// 已发布的提炼包只读。本机提炼与标注按音频修订存于 Application Support。
 /// 已就绪的要点同时记一份本机 LKG。库刷新 / iCloud 占位 / 失败壳不能把详情打回「点星开始提炼」。
 /// 无 Live API key 时不跑 MockExtractor，也不把占位四条写成 ready deep。
 @MainActor
 final class ExtractStore: ObservableObject {
-    @Published private(set) var packets: [String: ExtractionPacket] = [:]
+    @Published private(set) var packets: [String: ExtractionPacket] = [:] {
+        didSet {
+            for key in Array(displayedBadges.keys) where oldValue[key] != packets[key] {
+                setDisplayedBadge(nil, for: key)
+            }
+        }
+    }
     @Published private(set) var starred: Set<String> = []
     /// 正在重抽、但界面仍展示上一包要点时为 true。
     @Published private(set) var refreshing: Set<String> = []
@@ -49,6 +61,10 @@ final class ExtractStore: ObservableObject {
             starred = Set(ids)
         }
         loadPersistedLKG()
+        if let url = badgeURL, let data = try? Data(contentsOf: url),
+           let records = try? JSONDecoder().decode([String: VerifiedBadgeRecord].self, from: data) {
+            verifiedBadges = records
+        }
     }
 
     func isStarred(_ id: String) -> Bool { starred.contains(id) }
@@ -74,6 +90,284 @@ final class ExtractStore: ObservableObject {
         }
     }
 
+    struct AssetStamp: Codable, Equatable, Hashable, Sendable {
+        let urlPath: String
+        let inode: UInt64?
+        let byteCount: UInt64?
+        let modified: TimeInterval?
+
+        init(_ version: PlayerReading.AssetVersion) {
+            self.urlPath = version.url.standardizedFileURL.path
+            self.inode = version.inode
+            self.byteCount = version.byteCount
+            self.modified = version.modified
+        }
+    }
+
+    struct BadgeValidationKey: Codable, Equatable, Hashable, Sendable {
+        let mediaKey: String
+        let episodeID: String
+        let isTextReading: Bool
+        let audioURLPath: String
+        let audioStamp: AssetStamp?
+        let legacyAudioStamp: AssetStamp?
+        let transcriptStamp: AssetStamp?
+        let indexStamp: AssetStamp?
+        let packetDigest: String
+    }
+
+    private struct VerifiedBadgeRecord: Codable, Equatable, Sendable {
+        let key: BadgeValidationKey
+        let transcriptBodyHash: String?
+        /// nil 表示已完整验证但不应展示徽标（负缓存，防坏文件反复重算）。
+        let badgeText: String?
+    }
+
+    private struct WeakBadgeSignal { weak var value: EpisodeBadgeSignal? }
+    private var badgeSignals: [String: WeakBadgeSignal] = [:]
+    private var badgeSignalInsertsSincePrune = 0
+    private var verifiedBadges: [String: VerifiedBadgeRecord] = [:]
+    private var displayedBadges: [String: String] = [:]
+    private var badgeURL: URL? { supportRoot?.appendingPathComponent("PrivateListenBadgeCache/badges-v1.json") }
+    private let badgeQueue = DispatchQueue(label: "PrivateListen.badges", qos: .utility)
+    private var fullReloadTask: Task<Void, Never>?
+    private var fullReloadSeq: UInt64 = 0
+    private var episodeTasks: [String: Task<Void, Never>] = [:]
+    private var episodeSeq: [String: UInt64] = [:]
+
+    nonisolated static func packetDigest(for packet: ExtractionPacket) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(packet) else { return "" }
+        return LibrarySnapshot.digest(data)
+    }
+
+    nonisolated private static func eligible(_ episode: Episode) -> Bool {
+        episode.allowsExtraction && !episode.downloading && episode.pendingTranscript == nil
+            && episode.unavailableReason == nil
+    }
+
+    nonisolated private static func ready(_ packet: ExtractionPacket) -> Bool {
+        packet.status == .ready && packet.mode != .light && ExtractDisplay.isShowable(packet)
+    }
+
+    private func isBadgeGateOpen(for episode: Episode) -> Bool {
+        Self.eligible(episode) && allowsExtraction(episode) && packet(for: episode.mediaKey).map(Self.ready) == true
+    }
+
+    private func setDisplayedBadge(_ text: String?, for key: String) {
+        guard displayedBadges[key] != text else { return }
+        displayedBadges[key] = text
+        badgeSignals[key]?.value?.text = text
+    }
+
+    func currentBadge(for episode: Episode) -> String? {
+        guard isBadgeGateOpen(for: episode) else {
+            setDisplayedBadge(nil, for: episode.mediaKey)
+            return nil
+        }
+        return displayedBadges[episode.mediaKey]
+    }
+
+    func badgeSignal(for episode: Episode) -> EpisodeBadgeSignal {
+        let key = episode.mediaKey
+        let text = currentBadge(for: episode)
+        if let signal = badgeSignals[key]?.value { return signal }
+        let signal = EpisodeBadgeSignal(text: text)
+        badgeSignals[key] = WeakBadgeSignal(value: signal)
+        badgeSignalInsertsSincePrune += 1
+        if badgeSignalInsertsSincePrune == 256 {
+            badgeSignals = badgeSignals.filter { $0.value.value != nil }
+            badgeSignalInsertsSincePrune = 0
+        }
+        return signal
+    }
+
+    private struct BadgeRead {
+        let episode: Episode
+        var revoked = false
+        var merged: ExtractionPacket?
+        var hash: String?
+        var record: VerifiedBadgeRecord?
+    }
+
+    nonisolated private static func readBadge(
+        _ episode: Episode, root: URL?, memory: ExtractionPacket?, lkg: ExtractionPacket?,
+        cached: VerifiedBadgeRecord?, invalidate: @Sendable () async -> Void
+    ) async -> BadgeRead {
+        if episode.declaresChineseOriginal && episode.originalAssetsAreCurrent?(episode) != true {
+            return BadgeRead(episode: episode, revoked: true)
+        }
+        let disk = readPacket(for: episode, root: root, hash: nil)
+        let audio = PlayerReading.audioVersion(for: episode).map(AssetStamp.init)
+        var legacy: AssetStamp?
+        if let old = episode.legacyCompanions, episode.publishedAsset("transcript_zh.json") == nil {
+            var companion = episode
+            companion.audioURL = old.folder.appendingPathComponent("output.mp3")
+            legacy = PlayerReading.audioVersion(for: companion).map(AssetStamp.init)
+        }
+        let transcript = PlayerReading.transcriptVersion(for: episode).map(AssetStamp.init)
+        let index = PlayerReading.assetVersion(PointListening.indexFileName, for: episode).map(AssetStamp.init)
+        func validationKey(_ packet: ExtractionPacket) -> BadgeValidationKey {
+            BadgeValidationKey(mediaKey: episode.mediaKey, episodeID: episode.id, isTextReading: episode.isTextReading,
+                               audioURLPath: episode.audioURL.standardizedFileURL.path, audioStamp: audio,
+                               legacyAudioStamp: legacy, transcriptStamp: transcript, indexStamp: index,
+                               packetDigest: packetDigest(for: packet))
+        }
+        func merge(_ hash: String?) -> ExtractionPacket? {
+            ExtractDisplay.merge(disk: disk, memory: memory, lkg: lkg, currentTranscriptHash: hash)
+        }
+        if let cached, let candidate = merge(cached.transcriptBodyHash),
+           !cached.key.packetDigest.isEmpty, validationKey(candidate) == cached.key,
+           eligible(episode), ready(candidate) {
+            return BadgeRead(episode: episode, merged: candidate, hash: cached.transcriptBodyHash, record: cached)
+        }
+        if cached != nil { await invalidate() }
+        let hash = PlayerReading.transcriptBodyFingerprint(for: episode)
+        let merged = merge(hash)
+        var read = BadgeRead(episode: episode, merged: merged, hash: hash)
+        if let merged, eligible(episode), ready(merged), !Task.isCancelled {
+            let text = await PlayerReading.listBadge(for: episode, packet: merged)
+            read.record = VerifiedBadgeRecord(key: validationKey(merged), transcriptBodyHash: hash, badgeText: text)
+        }
+        return read
+    }
+
+    func syncOriginalVerificationAsync(_ episodes: [Episode]) {
+        for episode in episodes {
+            if episode.declaresChineseOriginal {
+                startSingle(episode, mayUnblock: true)
+            } else if !Self.eligible(episode) {
+                prepare(episode)
+            }
+        }
+    }
+
+    private func prepare(_ episode: Episode) {
+        let key = episode.mediaKey
+        if !episode.allowsExtraction {
+            revoke(key)
+        } else if !Self.eligible(episode) {
+            episodeTasks.removeValue(forKey: key)?.cancel()
+            episodeSeq[key, default: 0] &+= 1
+            setDisplayedBadge(nil, for: key)
+        }
+    }
+
+    func reloadAllAsync(episodes: [Episode]) {
+        episodes.forEach { prepare($0) }
+        fullReloadTask?.cancel()
+        fullReloadSeq &+= 1
+        fullReloadTask = schedule(episodes, full: fullReloadSeq, mayUnblock: true)
+    }
+
+    func loadAsync(episode: Episode) { startSingle(episode, mayUnblock: false) }
+
+    func loadAsyncAndWait(episode: Episode) async {
+        loadAsync(episode: episode)
+        await episodeTasks[episode.mediaKey]?.value
+    }
+
+    private func startSingle(_ episode: Episode, mayUnblock: Bool) {
+        prepare(episode)
+        let key = episode.mediaKey
+        guard episode.allowsExtraction, mayUnblock || !blockedOriginals.contains(key) else { return }
+        episodeTasks[key]?.cancel()
+        episodeSeq[key, default: 0] &+= 1
+        episodeTasks[key] = schedule([episode], full: nil, mayUnblock: mayUnblock)
+    }
+
+    private func schedule(_ episodes: [Episode], full: UInt64?, mayUnblock: Bool) -> Task<Void, Never> {
+        let sequences = episodeSeq
+        let memory = packets
+        let lkg = lastKnownReady
+        let cached = verifiedBadges
+        let observed = observedTranscriptFingerprints
+        let root = supportRoot
+        return Task.detached(priority: .utility) { [weak self] in
+            var reads: [BadgeRead] = []
+            for episode in episodes where episode.allowsExtraction && episode.pendingTranscript == nil {
+                guard !Task.isCancelled else { return }
+                let key = episode.mediaKey
+                let read = await Self.readBadge(episode, root: root, memory: memory[key],
+                                                lkg: lkg[key], cached: cached[key]) { [weak self] in
+                    await self?.invalidate(key, sequence: sequences[key], full: full)
+                }
+                reads.append(read)
+            }
+            guard !Task.isCancelled else { return }
+            await self?.commit(reads, full: full, sequences: sequences, memory: memory,
+                               observed: observed, mayUnblock: mayUnblock)
+        }
+    }
+
+    private func invalidate(_ key: String, sequence: UInt64?, full: UInt64?) {
+        guard !Task.isCancelled, full == nil || full == fullReloadSeq, episodeSeq[key] == sequence else { return }
+        setDisplayedBadge(nil, for: key)
+    }
+
+    private func commit(_ reads: [BadgeRead], full: UInt64?, sequences: [String: UInt64],
+                        memory: [String: ExtractionPacket], observed: [String: String], mayUnblock: Bool) {
+        guard !Task.isCancelled, full == nil || full == fullReloadSeq else { return }
+        let previous = verifiedBadges
+        var accepted: [BadgeRead] = []
+        for read in reads {
+            let key = read.episode.mediaKey
+            guard sequences[key] == episodeSeq[key] else { continue }
+            if read.revoked { revoke(key); verifiedBadges[key] = nil; continue }
+            if mayUnblock { blockedOriginals.remove(key) }
+            guard !blockedOriginals.contains(key) else { continue }
+            guard memory[key] == packets[key], observed[key] == observedTranscriptFingerprints[key] else {
+                loadAsync(episode: read.episode)
+                continue
+            }
+            accepted.append(read)
+        }
+        var next = packets
+        for read in accepted {
+            let key = read.episode.mediaKey
+            if let hash = read.hash { observedTranscriptFingerprints[key] = hash }
+            if let packet = read.merged {
+                rememberIfShowable(key, packet)
+                next[key] = packet
+            }
+        }
+        if packets != next { packets = next }
+        for read in accepted {
+            let key = read.episode.mediaKey
+            if let record = read.record, let packet = packet(for: key), isBadgeGateOpen(for: read.episode) {
+                guard !record.key.packetDigest.isEmpty, Self.packetDigest(for: packet) == record.key.packetDigest else {
+                    setDisplayedBadge(nil, for: key)
+                    if !record.key.packetDigest.isEmpty { loadAsync(episode: read.episode) }
+                    continue
+                }
+                verifiedBadges[key] = record
+                setDisplayedBadge(record.badgeText, for: key)
+            } else {
+                verifiedBadges[key] = nil
+                setDisplayedBadge(nil, for: key)
+            }
+        }
+        if previous != verifiedBadges, let url = badgeURL {
+            badgeQueue.async { [verifiedBadges] in
+                do {
+                    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try JSONEncoder().encode(verifiedBadges).write(to: url, options: .atomic)
+                } catch {
+                    // A missing cache is safe. The next cold load validates from scratch.
+                }
+            }
+        }
+    }
+
+    #if DEBUG
+    func waitForBadgesForTesting() async {
+        await fullReloadTask?.value
+        for task in episodeTasks.values { await task.value }
+        badgeQueue.sync {}
+    }
+    #endif
+
     struct BadgeSource: Equatable {
         let episode: Episode
         let packet: ExtractionPacket
@@ -90,9 +384,19 @@ final class ExtractStore: ObservableObject {
     // verified LKG intact, but never expose it or finish an old job while blocked.
     private func updateVerification(_ episode: Episode, mayUnblock: Bool = true) {
         let key = episode.mediaKey
+        if !Self.eligible(episode) { setDisplayedBadge(nil, for: key) }
         if episode.allowsExtraction && (!episode.declaresChineseOriginal || episode.originalAssetsAreCurrent?(episode) == true) {
             if mayUnblock { blockedOriginals.remove(key) }
-        } else if blockedOriginals.insert(key).inserted {
+        } else {
+            revoke(key)
+        }
+    }
+
+    private func revoke(_ key: String) {
+        setDisplayedBadge(nil, for: key)
+        episodeTasks.removeValue(forKey: key)?.cancel()
+        episodeSeq[key, default: 0] &+= 1
+        if blockedOriginals.insert(key).inserted {
             jobTokens[key] = nil
             jobs[key] = nil
             runningTasks.removeValue(forKey: key)?.cancel()
@@ -455,14 +759,19 @@ final class ExtractStore: ObservableObject {
     /// 排队/失败壳不会压过另一份里已经就绪的 deep。
     private func readPacket(for episode: Episode) -> ExtractionPacket? {
         guard allowsExtraction(episode) else { return nil }
-        let local = localPacketURL(for: episode).flatMap { readOne($0) }
-        let canonical = episode.publishedAsset("extract.json").flatMap { readOne($0) }
-        let live = episode.publishedAsset("extract.live.json").flatMap { readOne($0) }
-        return ExtractDisplay.merge(disk: local, memory: canonical, lkg: live,
-                                    currentTranscriptHash: lastObservedTranscriptHash(for: episode))
+        return Self.readPacket(for: episode, root: supportRoot, hash: lastObservedTranscriptHash(for: episode))
     }
 
-    private func readOne(_ url: URL) -> ExtractionPacket? {
+    nonisolated private static func readPacket(for episode: Episode, root: URL?, hash: String?) -> ExtractionPacket? {
+        let local = EpisodeID.isMediaKey(episode.mediaKey)
+            ? root?.appendingPathComponent("PrivateListenLocalExtracts/\(episode.mediaKey).json") : nil
+        return ExtractDisplay.merge(disk: local.flatMap(readOne),
+                                    memory: episode.publishedAsset("extract.json").flatMap(readOne),
+                                    lkg: episode.publishedAsset("extract.live.json").flatMap(readOne),
+                                    currentTranscriptHash: hash)
+    }
+
+    nonisolated private static func readOne(_ url: URL) -> ExtractionPacket? {
         if Self.cloudWaiting(url) {
             try? FileManager.default.startDownloadingUbiquitousItem(at: url)
         }

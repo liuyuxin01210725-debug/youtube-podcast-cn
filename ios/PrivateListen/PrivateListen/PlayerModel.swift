@@ -688,9 +688,11 @@ final class PlayerModel: ObservableObject {
         updateNowPlaying()
     }
 
+    private(set) var isPeriodicCheckpointInProgress = false
+
     /// Returns true when the corresponding progress writer received the live playhead.
     @discardableResult
-    func checkpoint(wasPlaying: Bool? = nil, allowNearEndFinish: Bool = false) -> Bool {
+    func checkpoint(wasPlaying: Bool? = nil, allowNearEndFinish: Bool = false, periodic: Bool = false) -> Bool {
         guard !clipSuppressListenMark, positionTrusted else { return false }
         let liveClock = player.currentTime().seconds
         if let ref = currentBookReference {
@@ -717,6 +719,8 @@ final class PlayerModel: ObservableObject {
         } else {
             lastSaved = current
         }
+        isPeriodicCheckpointInProgress = periodic
+        defer { isPeriodicCheckpointInProgress = false }
         _ = onProgress(currentID, current, duration, finishedNearEnd)
         return true
     }
@@ -755,7 +759,7 @@ final class PlayerModel: ObservableObject {
             _ = podcastProgress.observeTimeUpdate(seconds: seconds, isPlaying: isPlaying || player.rate > 0)
         }
         if lastSaved < 0 || abs(seconds - lastSaved) >= 5 {
-            checkpoint()
+            checkpoint(periodic: true)
         }
         // Only nudge elapsed/rate — rewriting full Now Playing (with artwork) every 0.5s
         // can leave the lock-screen artwork blank on recent iOS.

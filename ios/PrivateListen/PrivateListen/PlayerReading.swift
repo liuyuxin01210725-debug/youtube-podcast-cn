@@ -246,7 +246,15 @@ struct PlayerReading {
     }
 
     private static let transcriptName = "transcript_zh.json"
+    #if DEBUG || os(macOS)
+    private static var transcriptAudioVerifier = RevisionAssetVerifier()
+    static var transcriptAudioVerifierForTesting: RevisionAssetVerifier { transcriptAudioVerifier }
+    static func resetTranscriptAudioVerifierForTesting() {
+        transcriptAudioVerifier = RevisionAssetVerifier()
+    }
+    #else
     private static let transcriptAudioVerifier = RevisionAssetVerifier()
+    #endif
 
     private static func asset(_ name: String, for episode: Episode) -> URL? {
         if let url = episode.publishedAsset(name) {

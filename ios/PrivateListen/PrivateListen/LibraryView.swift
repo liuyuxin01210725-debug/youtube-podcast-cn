@@ -26,7 +26,8 @@ struct LibraryView: View {
     @State private var wasInactiveOrBackground = false
     @State private var pendingPlayTask: Task<Void, Never>?
     @State private var showDelayedLoading = false
-    @State private var continueCardVisible = true
+    @State private var continueVisibilityBox = ContinueCardVisibilityBox()
+    @State private var extraBottomClearance: CGFloat = 0
     @State private var starNotice: StarNotice?
     @State private var starNoticeTask: Task<Void, Never>?
     #if DEBUG
@@ -55,8 +56,14 @@ struct LibraryView: View {
                 }
 
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                bottomControls
+            .overlay(alignment: .bottom) {
+                LibraryBottomOverlay(
+                    visibility: continueVisibilityBox.model, player: player, extracts: extracts,
+                    hasContinueCard: showsContinueSection && !continueSectionRows.isEmpty,
+                    searchPresented: searchPresented, starNoticeText: starNotice?.text,
+                    miniTransportUsable: miniTransportUsable, onToggleMini: toggleMini,
+                    onDismissFeedback: dismissAllStarFeedback, onMeasuredHeightChange: updateMeasuredOverlayHeight
+                )
             }
             .toolbar(.hidden, for: .navigationBar)
             .onAppear {
@@ -68,7 +75,8 @@ struct LibraryView: View {
                 books.reload()
                 player.onProgress = { [weak player = player, library, extracts] id, seconds, duration, finished in
                     guard let episode = player?.currentEpisode, episode.id == id else { return false }
-                    let newlyFinished = library.remember(episode: episode, seconds: seconds, duration: duration, finished: finished)
+                    let newlyFinished = library.remember(episode: episode, seconds: seconds, duration: duration, finished: finished,
+                                                         persistMode: player?.isPeriodicCheckpointInProgress == true ? .background : .immediate)
                     if finished {
                         Task { @MainActor in
                             extracts.maybeLightOnFinished(episode: episode, seconds: seconds, duration: duration)
@@ -79,7 +87,7 @@ struct LibraryView: View {
                 if !library.hasLoadedOnce {
                     library.reload()
                 }
-                extracts.reloadAll(episodes: library.episodes)
+                extracts.reloadAllAsync(episodes: library.episodes)
                 sanitizeFilter()
             }
             .task(id: library.hasLoadedOnce) {
@@ -97,7 +105,7 @@ struct LibraryView: View {
                     guard wasInactiveOrBackground else { return }
                     wasInactiveOrBackground = false
                     library.reload()
-                    extracts.reloadAll(episodes: library.episodes)
+                    extracts.reloadAllAsync(episodes: library.episodes)
                     sanitizeFilter()
                 } else {
                     wasInactiveOrBackground = true
@@ -138,7 +146,7 @@ struct LibraryView: View {
                 )
             }
             .onReceive(library.$episodes) { episodes in
-                extracts.syncOriginalVerification(episodes)
+                extracts.syncOriginalVerificationAsync(episodes)
                 player.revokeUnavailableEpisode(in: episodes, resumeAt: library.resumeSeconds(for:))
             }
             .task(id: scenePhase) {
@@ -147,23 +155,23 @@ struct LibraryView: View {
                     try? await Task.sleep(for: .seconds(library.waitingOnCloud ? 8 : 60))
                     if Task.isCancelled { break }
                     library.reload()
-                    extracts.reloadAll(episodes: library.episodes)
+                    extracts.reloadAllAsync(episodes: library.episodes)
                 }
             }
             .navigationDestination(for: Episode.self) { episode in
-                PlayerView(episode: episode, player: player) {
+                PlayerView(episode: episode, player: player, library: library) {
                     continueToReveal = episode.id
                 }
             }
             #if DEBUG
             .navigationDestination(for: DebugSyntheticEpisodeRoute.self) { route in
-                PlayerView(episode: route.episode, player: player, opensPaused: true)
+                PlayerView(episode: route.episode, player: player, library: library, opensPaused: true)
             }
             .navigationDestination(for: DebugBilingualFixtureRoute.self) { route in
-                PlayerView(episode: route.episode, player: player, opensPaused: true)
+                PlayerView(episode: route.episode, player: player, library: library, opensPaused: true)
             }
             .navigationDestination(for: DebugListenPicksFixtureRoute.self) { route in
-                PlayerView(episode: route.episode, player: player, opensPaused: true)
+                PlayerView(episode: route.episode, player: player, library: library, opensPaused: true)
             }
             .task {
                 guard !handledSyntheticEpisodeLaunch else { return }
@@ -200,37 +208,6 @@ struct LibraryView: View {
     }
 
     // MARK: - 顶栏与搜索
-
-    @ViewBuilder
-    private var bottomControls: some View {
-        if activeStarFeedbackText != nil || shouldShowFloatingMiniBar {
-            VStack(spacing: 8) {
-                if let feedback = activeStarFeedbackText {
-                    starFeedbackToast(feedback)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                if shouldShowFloatingMiniBar, let episode = miniEpisode {
-                    MiniPlayerBar(
-                        episode: episode,
-                        isPlaying: player.isCurrent(episode) && player.isPlaying,
-                        transportUsable: miniTransportUsable,
-                        transportBlockedReason: player.errorText,
-                        onToggle: { toggleMini(episode) }
-                    )
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .padding(.horizontal, WarmPaperLayout.pageMargin)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity)
-            .background(WarmPaperColor.bgPaper)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(WarmPaperColor.lineHairline)
-                    .frame(height: 0.5)
-            }
-        }
-    }
 
     private var topHeader: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -412,14 +389,14 @@ struct LibraryView: View {
 
             if !continueRows.isEmpty {
                 ContinueListeningSection(
-                    rows: continueRows,
+                    rows: continueRows, clock: player.clock,
                     onPlay: playFromLibrary,
                     onDismiss: { library.dismissContinue($0.id) }
                 )
                 .padding(.horizontal, WarmPaperLayout.pageMargin)
                 .padding(.top, 18)
-                .onAppear { continueCardVisible = true }
-                .onDisappear { continueCardVisible = false }
+                .onAppear { continueVisibilityBox.model.setVisible(true) }
+                .onDisappear { continueVisibilityBox.model.setVisible(false) }
                 .modifier(WarmPaperListRow())
             }
 
@@ -511,8 +488,7 @@ struct LibraryView: View {
                     filter: filter,
                     searchText: searchText,
                     activePlayingMediaKey: player.isPlaying ? player.currentEpisode?.mediaKey : nil,
-                    activePlayingSeconds: player.isPlaying ? player.current : nil,
-                    activePlayingDuration: (player.isPlaying && player.duration > 1) ? player.duration : nil,
+                    player: player,
                     library: library,
                     extracts: extracts,
                     onPlay: playFromLibrary,
@@ -529,6 +505,7 @@ struct LibraryView: View {
             }
         }
         .listStyle(.plain)
+        .contentMargins(.bottom, effectiveBottomClearance, for: .scrollContent)
         .scrollDismissesKeyboard(.interactively)
         .scrollContentBackground(.hidden)
         .background(WarmPaperColor.bgPaper)
@@ -538,7 +515,7 @@ struct LibraryView: View {
 
     private func refreshLibrary() {
         library.reload()
-        extracts.reloadAll(episodes: library.episodes)
+        extracts.reloadAllAsync(episodes: library.episodes)
         sanitizeFilter()
     }
 
@@ -744,12 +721,19 @@ struct LibraryView: View {
 
     // MARK: - 逻辑与状态
 
-    private var shouldShowFloatingMiniBar: Bool {
-        guard !searchPresented, !player.fullPlayerOpen, miniEpisode != nil else { return false }
-        if !showsContinueSection || continueSectionRows.isEmpty {
-            return true
-        }
-        return !continueCardVisible
+    static func baseClearance(_ size: DynamicTypeSize) -> CGFloat {
+        size.isAccessibilitySize ? 168 : (size >= .xxLarge ? 124 : 92)
+    }
+
+    static func extraClearance(height: CGFloat, base: CGFloat) -> CGFloat {
+        height > base ? ceil(height - base) + 12 : 0
+    }
+
+    private var effectiveBottomClearance: CGFloat { Self.baseClearance(typeSize) + extraBottomClearance }
+
+    private func updateMeasuredOverlayHeight(_ height: CGFloat) {
+        let extra = Self.extraClearance(height: height, base: Self.baseClearance(typeSize))
+        if extra != extraBottomClearance { extraBottomClearance = extra }
     }
 
     private var shelfRail: LibraryShelf.ChipRail {
@@ -849,34 +833,6 @@ struct LibraryView: View {
         }
     }
 
-    private var activeStarFeedbackText: String? {
-        extracts.banner?.displayText ?? starNotice?.text
-    }
-
-    private func starFeedbackToast(_ text: String) -> some View {
-        Button {
-            dismissAllStarFeedback()
-        } label: {
-            Text(text)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(WarmPaperColor.inkPrimary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(WarmPaperColor.bgSurface)
-                        .shadow(color: WarmPaperColor.cardShadow, radius: 8, x: 0, y: 2)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(WarmPaperColor.cardBorder, lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("library.extract.banner")
-    }
-
     private func toggleStarFromLibrary(_ episode: Episode) {
         guard !episode.declaresChineseOriginal || (episode.isChineseOriginal && library.isEpisodeVerified(episode)) else { return }
         let wasStarred = extracts.isStarred(episode.id)
@@ -945,11 +901,6 @@ struct LibraryView: View {
             return false
         }
         return true
-    }
-
-    private var miniEpisode: Episode? {
-        guard let current = player.currentEpisode, current.unavailableReason == nil else { return nil }
-        return current
     }
 
     // An invalidated player and a pending switch can belong to different episodes.
@@ -1054,14 +1005,11 @@ private struct LibraryEpisodeList: View {
     let filter: LibraryShelf.Chip
     let searchText: String
     let activePlayingMediaKey: String?
-    let activePlayingSeconds: Double?
-    let activePlayingDuration: Double?
+    let player: PlayerModel
     let library: LibraryStore
     let extracts: ExtractStore
     let onPlay: (Episode) -> Void
     let onToggleStar: (Episode) -> Void
-
-    @State private var badges: [String: (source: ExtractStore.BadgeSource, text: String)] = [:]
 
     var body: some View {
         ForEach(Array(groups.enumerated()), id: \.element.id) { groupIndex, group in
@@ -1090,18 +1038,13 @@ private struct LibraryEpisodeList: View {
                 )
                 let isPlaying = activePlayingMediaKey == episode.mediaKey
                 let isStarred = extracts.isStarred(episode.id)
-                let source = extracts.badgeSource(for: episode)
-                let cached = badges[episode.mediaKey]
-                let resolvedBadge: String? = {
-                    guard source != nil else { return nil }
-                    return cached?.text
-                }()
+                let duration = isPlaying && player.duration > 1 ? player.duration : episode.durationSec
                 let meta = Self.rowMetaParts(
                     episode,
-                    badge: resolvedBadge,
+                    badge: nil,
                     isPlaying: isPlaying,
-                    liveSeconds: isPlaying ? activePlayingSeconds : nil,
-                    liveDuration: isPlaying ? activePlayingDuration : nil,
+                    liveSeconds: isPlaying ? player.current : nil,
+                    liveDuration: duration,
                     filter: filter,
                     searchText: searchText,
                     library: library
@@ -1113,6 +1056,9 @@ private struct LibraryEpisodeList: View {
                     show: hideShow ? nil : parts.show,
                     title: parts.title,
                     meta: meta,
+                    badgeSignal: extracts.badgeSignal(for: episode),
+                    playbackClock: isPlaying ? player.clock : nil,
+                    duration: duration,
                     isPlaying: isPlaying,
                     isStarred: isStarred,
                     followsHeader: group.header != nil && itemIndex == 0,
@@ -1121,18 +1067,6 @@ private struct LibraryEpisodeList: View {
                     onToggleStar: { onToggleStar(episode) }
                 )
                 .equatable()
-                .task(id: source, priority: .utility) {
-                    guard let source else {
-                        badges[episode.mediaKey] = nil
-                        return
-                    }
-                    if badges[episode.mediaKey]?.source == source {
-                        return
-                    }
-                    let text = await PlayerReading.listBadge(for: episode, packet: source.packet)
-                    guard !Task.isCancelled, source == extracts.badgeSource(for: episode) else { return }
-                    badges[episode.mediaKey] = text.map { (source, $0) }
-                }
                 .padding(.top, (group.header == nil && groupIndex > 0 && itemIndex == 0) ? 16 : 0)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(WarmPaperColor.bgPaper)
@@ -1185,7 +1119,7 @@ private struct LibraryEpisodeList: View {
             ?? (episode.durationLabel != "时长未知" ? episode.durationLabel : nil)
 
         let pendingStatusLabel: String? = episode.pendingTranscript != nil
-            ? EpisodeContentStatus.resolve(episode: episode).listBadgeLabel
+            ? EpisodeContentStatus.resolve(episode: episode, isPlayableNow: episode.cachedPlayableAtLoad ?? true).listBadgeLabel
             : nil
 
         return LibraryShelf.rowMetaDisplay(
@@ -1213,6 +1147,9 @@ private struct LibraryEpisodeRow: View, Equatable {
     let show: String?
     let title: String
     let meta: LibraryRowMeta
+    let badgeSignal: EpisodeBadgeSignal
+    let playbackClock: PlaybackClock?
+    let duration: Double?
     let isPlaying: Bool
     let isStarred: Bool
     let followsHeader: Bool
@@ -1231,6 +1168,9 @@ private struct LibraryEpisodeRow: View, Equatable {
         lhs.show == rhs.show &&
         lhs.title == rhs.title &&
         lhs.meta == rhs.meta &&
+        lhs.badgeSignal === rhs.badgeSignal &&
+        lhs.playbackClock === rhs.playbackClock &&
+        lhs.duration == rhs.duration &&
         lhs.isPlaying == rhs.isPlaying &&
         lhs.isStarred == rhs.isStarred &&
         lhs.followsHeader == rhs.followsHeader &&
@@ -1260,9 +1200,8 @@ private struct LibraryEpisodeRow: View, Equatable {
                             .lineLimit(typeSize.isAccessibilitySize ? nil : (typeSize >= .xxLarge ? 3 : LibraryShelf.titleLineLimit))
                             .multilineTextAlignment(.leading)
 
-                        if !meta.segments.isEmpty {
-                            metaLineView
-                        }
+                        LibraryEpisodeMetaLine(base: meta, badgeSignal: badgeSignal,
+                                               clock: playbackClock, duration: duration)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1318,8 +1257,52 @@ private struct LibraryEpisodeRow: View, Equatable {
             }
         }
     }
+}
 
-    private var metaLineView: some View {
+struct LibraryEpisodeMetaLine: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let base: LibraryShelf.RowMetaDisplay
+    @ObservedObject var badgeSignal: EpisodeBadgeSignal
+    let clock: PlaybackClock?
+    let duration: Double?
+    @State private var remaining: String?
+
+    @ViewBuilder var body: some View {
+        if let clock {
+            metaLineView.onReceive(clock.$seconds) { seconds in
+                let value = EpisodeDisplayFormatter.formattedRemaining(seconds: seconds, duration: duration)
+                if value != remaining { remaining = value }
+            }
+        } else {
+            metaLineView
+        }
+    }
+
+    private var meta: LibraryShelf.RowMetaDisplay {
+        var segments = base.segments
+        var primary = base.primaryEmphasized
+        if clock != nil, primary != nil, let remaining {
+            let label = "播放中 · \(remaining)"
+            primary = label
+            segments[0] = label
+        }
+        if let badge = badgeSignal.text { segments.append(badge) }
+        return LibraryShelf.RowMetaDisplay(primaryEmphasized: primary, segments: segments)
+    }
+
+    @ViewBuilder private var metaLineView: some View {
+        if !meta.segments.isEmpty { line }
+    }
+
+    #if DEBUG
+    static var onRender: ((String?) -> Void)?
+    #endif
+
+    @ViewBuilder private var line: some View {
+        let meta = self.meta
+        #if DEBUG
+        let _ = Self.onRender?(meta.primaryEmphasized)
+        #endif
         Group {
             if let emphasized = meta.primaryEmphasized {
                 let tail = Array(meta.segments.dropFirst())
@@ -1340,5 +1323,107 @@ private struct LibraryEpisodeRow: View, Equatable {
         .font(WarmPaperFont.listMeta().monospacedDigit())
         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
         .truncationMode(.tail)
+    }
+}
+
+@MainActor
+final class ContinueCardVisibility: ObservableObject {
+    @Published private(set) var isVisible = true
+    func setVisible(_ visible: Bool) {
+        if visible != isVisible { isVisible = visible }
+    }
+}
+
+@MainActor
+private final class ContinueCardVisibilityBox {
+    let model = ContinueCardVisibility()
+}
+
+private struct LibraryBottomOverlay: View {
+    @ObservedObject var visibility: ContinueCardVisibility
+    @ObservedObject var player: PlayerModel
+    @ObservedObject var extracts: ExtractStore
+    let hasContinueCard: Bool
+    let searchPresented: Bool
+    let starNoticeText: String?
+    let miniTransportUsable: Bool
+    let onToggleMini: (Episode) -> Void
+    let onDismissFeedback: () -> Void
+    let onMeasuredHeightChange: (CGFloat) -> Void
+
+    private var shouldShowFloatingMiniBar: Bool {
+        !searchPresented && !player.fullPlayerOpen && miniEpisode != nil && (!hasContinueCard || !visibility.isVisible)
+    }
+
+    private var miniEpisode: Episode? {
+        guard let current = player.currentEpisode, current.unavailableReason == nil else { return nil }
+        return current
+    }
+
+    private var activeStarFeedbackText: String? {
+        extracts.banner?.displayText ?? starNoticeText
+    }
+
+    private func starFeedbackToast(_ text: String) -> some View {
+        Button {
+            onDismissFeedback()
+        } label: {
+            Text(text)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(WarmPaperColor.inkPrimary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(WarmPaperColor.bgSurface)
+                        .shadow(color: WarmPaperColor.cardShadow, radius: 8, x: 0, y: 2)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(WarmPaperColor.cardBorder, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("library.extract.banner")
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if activeStarFeedbackText != nil || shouldShowFloatingMiniBar {
+            VStack(spacing: 8) {
+                if let feedback = activeStarFeedbackText {
+                    starFeedbackToast(feedback)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if shouldShowFloatingMiniBar, let episode = miniEpisode {
+                    MiniPlayerBar(
+                        episode: episode,
+                        isPlaying: player.isCurrent(episode) && player.isPlaying,
+                        transportUsable: miniTransportUsable,
+                        transportBlockedReason: player.errorText,
+                        onToggle: { onToggleMini(episode) }
+                    )
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .padding(.horizontal, WarmPaperLayout.pageMargin)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(WarmPaperColor.bgPaper)
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(WarmPaperColor.lineHairline)
+                    .frame(height: 0.5)
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.onChange(of: proxy.size.height, initial: true) { _, height in
+                        onMeasuredHeightChange(height)
+                    }
+                }
+            }
+            .onDisappear { onMeasuredHeightChange(0) }
+        }
     }
 }

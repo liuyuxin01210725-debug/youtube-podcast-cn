@@ -43,7 +43,10 @@ struct PlayerView: View {
     private let picksDismissStore = ListenPicksDismissStore()
 
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var library: LibraryStore
+    private let library: LibraryStore
+    @State private var currentEpisode: Episode
+    @State private var isFinished: Bool
+    @State private var hasVisitedGuide = false
     @EnvironmentObject private var extracts: ExtractStore
     @EnvironmentObject private var listenNotes: ListenNoteStore
 
@@ -76,8 +79,12 @@ struct PlayerView: View {
     @State private var pageReady = false
     @ObservedObject private var draft: ListenNoteDraft
     private enum SeekSource { case jump, direct, search, scrub }
-    @State private var isListScrolling = false
-    @State private var followState = SegmentScrollFollowState()
+    @State private var scrollController = CaptionScrollFollowController()
+    private var isListScrolling: Bool { scrollController.isListScrolling }
+    private var followState: SegmentScrollFollowState {
+        get { scrollController.state }
+        nonmutating set { scrollController.replaceState(newValue) }
+    }
     @State private var scrollToNoteToken = 0
     @State private var scrollToNodeID: String?
     @State private var scrollToParagraphIndex: Int?
@@ -89,8 +96,12 @@ struct PlayerView: View {
     @State private var showEpisodeActions = false
     @State private var showEpisodeInfo = false
 
-    init(episode: Episode, player: PlayerModel, opensPaused: Bool = false,
+    init(episode: Episode, player: PlayerModel, library: LibraryStore, opensPaused: Bool = false,
          onPlayedEpisodeExit: @escaping () -> Void = {}) {
+        self.library = library
+        let initial = Self.resolveRouteEpisode(episode, in: library.episodes)
+        _currentEpisode = State(initialValue: initial)
+        _isFinished = State(initialValue: library.isFinished(initial))
         self.player = player
         self.draft = player.noteDraft(for: episode.id)
         self.onPlayedEpisodeExit = onPlayedEpisodeExit
@@ -98,8 +109,10 @@ struct PlayerView: View {
         self.opensPaused = opensPaused
     }
 
-    private var episode: Episode {
-        library.episodes.first {
+    private var episode: Episode { currentEpisode }
+
+    static func resolveRouteEpisode(_ routeEpisode: Episode, in episodes: [Episode]) -> Episode {
+        episodes.first {
             $0.id == routeEpisode.id && ($0.mediaKey == routeEpisode.mediaKey
                 || $0.unavailableReason != nil || routeEpisode.unavailableReason != nil)
         } ?? routeEpisode
@@ -146,7 +159,7 @@ struct PlayerView: View {
                 selectedTab: $selectedTab,
                 isExpanded: isChromeExpanded,
                 canManuallyCollapse: selectedTab != .captions && manualChromeExpanded && !isKeyboardVisible,
-                isFinished: library.isFinished(episode),
+                isFinished: isFinished,
                 isKeyboardVisible: isKeyboardVisible,
                 isMarkingFinished: isMarkingFinished,
                 markFinishedError: markFinishedError,
@@ -202,15 +215,14 @@ struct PlayerView: View {
                     availability: availability,
                     captionVisibility: captionVisibility,
                     isVisible: selectedTab == .captions,
-                    isFinished: library.isFinished(episode),
+                    isFinished: isFinished,
                     recordsOnOpen: !isPassiveOpen && episode.unavailableReason == nil,
                     picksDismissed: picksDismissed,
                     pickRefusalMessage: pickRefusalMessage,
                     search: $search, readingVersion: readingVersion, pageReady: pageReady,
                     sheetPresented: sentenceSheet != nil, choosingSpeed: choosingSpeed,
                     draft: draft,
-                    isListScrolling: $isListScrolling,
-                    followState: $followState,
+                    scrollController: scrollController,
                     isEditingListenNote: $isEditingListenNote,
                     pendingSentenceQuote: $draft.quote,
                     scrollToNoteToken: scrollToNoteToken,
@@ -236,18 +248,20 @@ struct PlayerView: View {
                 .allowsHitTesting(selectedTab == .captions)
                 .accessibilityHidden(selectedTab != .captions)
 
-                EpisodeGuidePane(
-                    episode: episode,
-                    extracts: extracts, readingVersions: readingVersions,
-                    canJump: readingBindingValid && availability.canSeekEpisodeRuntime,
-                    onJumpViewpoint: { viewpoint in
-                        guard readingBindingValid, let seconds = viewpoint.tStart else { return }
-                        performPolicySeek(to: seconds, intent: .tapJump, ignoreScrollLock: true)
-                    }
-                )
-                .opacity(selectedTab == .guide ? 1 : 0)
-                .allowsHitTesting(selectedTab == .guide)
-                .accessibilityHidden(selectedTab != .guide)
+                if hasVisitedGuide || selectedTab == .guide {
+                    EpisodeGuidePane(
+                        episode: episode,
+                        extracts: extracts, readingVersions: readingVersions,
+                        canJump: readingBindingValid && availability.canSeekEpisodeRuntime,
+                        onJumpViewpoint: { viewpoint in
+                            guard readingBindingValid, let seconds = viewpoint.tStart else { return }
+                            performPolicySeek(to: seconds, intent: .tapJump, ignoreScrollLock: true)
+                        }
+                    )
+                    .opacity(selectedTab == .guide ? 1 : 0)
+                    .allowsHitTesting(selectedTab == .guide)
+                    .accessibilityHidden(selectedTab != .guide)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -266,7 +280,20 @@ struct PlayerView: View {
             }
         }
         .background(WarmPaperColor.bgPaper.ignoresSafeArea())
+        .onReceive(library.$episodes) { episodes in
+            let resolved = Self.resolveRouteEpisode(routeEpisode, in: episodes)
+            if !currentEpisode.hasSamePlayerPresentationAndVerificationState(as: resolved) {
+                currentEpisode = resolved
+            }
+            let finished = library.isFinished(resolved)
+            if finished != isFinished { isFinished = finished }
+        }
+        .onReceive(library.$shelfStateRevision) { _ in
+            let finished = library.isFinished(currentEpisode)
+            if finished != isFinished { isFinished = finished }
+        }
         .onChange(of: selectedTab) { _, newTab in
+            if newTab == .guide { hasVisitedGuide = true }
             manualChromeExpanded = false
             if newTab != .captions {
                 // 字幕页在 ZStack 中保活。让实际编辑器结束输入并触发失焦保存。
@@ -280,6 +307,7 @@ struct PlayerView: View {
         }
         .onChange(of: episode) { old, new in
             if old.id != new.id { player.leaveDraft(for: old.id, store: listenNotes) }
+            if old.mediaKey != new.mediaKey { hasVisitedGuide = false }
             let newKey = new.mediaKey
             watchGeneration += 1
             revokeReading()
@@ -880,7 +908,8 @@ struct PlayerView: View {
             }
             if availability.isPlayable != playable { availability.isPlayable = playable }
             if changed {
-                extracts.load(episode: episode)
+                await extracts.loadAsyncAndWait(episode: episode)
+                guard isLive() else { return }
                 let hash = extracts.lastObservedTranscriptHash(for: episode)
                 let stale = extracts.packet(for: episode.mediaKey)?.status == .stale
                 let (loaded, current, after) = await runCancellableDetached(priority: .utility) {
@@ -963,8 +992,36 @@ private struct ActiveCaptionContext: Equatable {
 }
 
 @MainActor
+final class CaptionRowActiveSignal: ObservableObject {
+    @Published fileprivate(set) var isActive: Bool
+    init(isActive: Bool) { self.isActive = isActive }
+}
+
+@MainActor
+private final class ActiveCaptionBox {
+    let store = ActiveCaptionStore()
+}
+
+@MainActor
 final class ActiveCaptionStore: ObservableObject {
     @Published private(set) var activeID: String?
+    private struct WeakSignal { weak var value: CaptionRowActiveSignal? }
+    private var rowSignals: [String: WeakSignal] = [:]
+    private var insertsSincePrune = 0
+    var onActiveIDChanged: ((String?) -> Void)?
+
+    func signal(for anchor: String) -> CaptionRowActiveSignal {
+        if let signal = rowSignals[anchor]?.value { return signal }
+        let signal = CaptionRowActiveSignal(isActive: activeID == anchor)
+        rowSignals[anchor] = WeakSignal(value: signal)
+        insertsSincePrune += 1
+        if insertsSincePrune == 256 {
+            rowSignals = rowSignals.filter { $0.value.value != nil }
+            insertsSincePrune = 0
+        }
+        return signal
+    }
+
     private weak var clock: PlaybackClock?
     private var subscription: AnyCancellable?
     private var paused = false
@@ -1007,20 +1064,25 @@ final class ActiveCaptionStore: ObservableObject {
         let next = reading.flatMap { reading in
             reading.activeCaptionAnchor(at: seconds, duration: duration)
         }
-        if next != activeID { activeID = next }
+        guard next != activeID else { return }
+        if let old = activeID { rowSignals[old]?.value?.isActive = false }
+        if let next { rowSignals[next]?.value?.isActive = true }
+        activeID = next
+        onActiveIDChanged?(next)
     }
 
     deinit { subscription?.cancel() }
 }
 
-private struct EpisodeCaptionsPane: View {
+struct EpisodeCaptionsPane: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let episode: Episode
     @ObservedObject var player: PlayerModel
     let reading: PlayerReading?
     let availability: PlaybackAvailability
     let captionVisibility: CaptionVisibilityTracker
-    @StateObject private var activeCaption = ActiveCaptionStore()
+    @State private var activeCaptionBox = ActiveCaptionBox()
+    private var activeCaption: ActiveCaptionStore { activeCaptionBox.store }
     let isVisible: Bool
     let isFinished: Bool
     let recordsOnOpen: Bool
@@ -1038,8 +1100,12 @@ private struct EpisodeCaptionsPane: View {
     private var hasHours: Bool {
         max(episode.durationSec ?? 0, reading?.audio?.duration ?? 0, reading?.longestTime ?? 0) >= 3600
     }
-    @Binding var isListScrolling: Bool
-    @Binding var followState: SegmentScrollFollowState
+    let scrollController: CaptionScrollFollowController
+    private var isListScrolling: Bool { scrollController.isListScrolling }
+    private var followState: SegmentScrollFollowState {
+        get { scrollController.state }
+        nonmutating set { scrollController.replaceState(newValue) }
+    }
     @Binding var isEditingListenNote: Bool
     @Binding var pendingSentenceQuote: EpisodeSentenceQuoteDraft?
     let scrollToNoteToken: Int
@@ -1095,8 +1161,11 @@ private struct EpisodeCaptionsPane: View {
     }
 
     private var allowAutoFollow: Bool {
-        isVisible && !search.showResults && followState.isFollowing && followState.pendingLanding == nil
-            && !isListScrolling && !isEditingListenNote && pendingSentenceQuote == nil && !sheetPresented && !choosingSpeed
+        externalAutoFollowAllowed && followState.isFollowing && followState.pendingLanding == nil && !isListScrolling
+    }
+
+    private var externalAutoFollowAllowed: Bool {
+        isVisible && !search.showResults && !isEditingListenNote && pendingSentenceQuote == nil && !sheetPresented && !choosingSpeed
             && player.isCurrent(episode) && player.errorText == nil && canSeekEpisodeRuntime
     }
 
@@ -1245,24 +1314,6 @@ private struct EpisodeCaptionsPane: View {
         }
     }
 
-    @ViewBuilder
-    private func passage(_ text: String, anchor: String) -> some View {
-        if !search.hasQuery && !search.isStepping {
-            Text(text)
-        } else {
-            let hit = focused(anchor)
-            VStack(alignment: .leading, spacing: 4) {
-                highlighted(text)
-                if let hit {
-                    if hit.text != text { highlighted(hit.text).font(.footnote) }
-                    if let detail = hit.secondaryText, detail != text { highlighted(detail).font(.footnote) }
-                }
-            }
-            .background(RoundedRectangle(cornerRadius: 6).fill(WarmPaperColor.accentPrimary.opacity(hit == nil ? 0 : 0.08)))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(WarmPaperColor.accentPrimary.opacity(hit == nil ? 0 : 1)))
-        }
-    }
-
     private var showsPicksCard: Bool {
         ListenPicksCardPolicy.shouldShow(
             picks: reading?.picks ?? [],
@@ -1355,25 +1406,20 @@ private struct EpisodeCaptionsPane: View {
             .task(id: captionContext) {
                 guard !Task.isCancelled else { return }
                 if !isVisible { activeCaption.setPaused(true) }
+                activeCaption.onActiveIDChanged = captionVisibility.updateActiveID
                 activeCaption.bind(clock: player.clock)
                 let enabled = player.isCurrent(episode) && canSeekEpisodeRuntime
                 activeCaption.update(reading: enabled ? reading : nil, duration: reading?.audio?.duration ?? 0)
                 activeCaption.setPaused(!isVisible)
                 captionVisibility.updateActiveID(activeCaptionID)
             }
-            .onChange(of: activeCaption.activeID, initial: true) { _, id in
-                captionVisibility.updateActiveID(id)
-            }
             .task(id: searchKey) { await refreshSearch(searchKey) }
-            .onChange(of: followState.scrollToken) { _, _ in
-                autoScrollIfNeeded(scroll: scroll, targetID: activeCaptionID)
-            }
-            .onChange(of: choosingSpeed) { _, presented in
-                // 关闭倍速选择器时只补齐仍在跟随、且确实已换句的字幕。
-                if !presented { autoScrollIfNeeded(scroll: scroll, targetID: activeCaptionID) }
-            }
-            .onChange(of: allowAutoFollow) { _, allowed in
-                if allowed && followState.needsAlignment { autoScrollIfNeeded(scroll: scroll, targetID: activeCaptionID) }
+            .background {
+                CaptionAutoFollowBridge(activeCaption: activeCaption, followUI: scrollController.uiState,
+                                        controller: scrollController, externalAutoFollowAllowed: externalAutoFollowAllowed,
+                                        choosingSpeed: choosingSpeed, isVisible: isVisible, liveVisibility: liveVisibility) {
+                    autoScrollIfNeeded(scroll: scroll, targetID: activeCaptionID)
+                }
             }
             .task(id: reading == nil && episode.pendingTranscript == nil) {
                 if reading != nil || episode.pendingTranscript != nil {
@@ -1386,7 +1432,7 @@ private struct EpisodeCaptionsPane: View {
                 }
             }
             .modifier(CaptionScrollMonitor(
-                isScrolling: $isListScrolling, isActive: isVisible,
+                scrollController: scrollController, isActive: isVisible,
                 onUserScroll: {
                     noteScrollSettleTask?.cancel()
                     noteScrollSettleTask = nil
@@ -1399,22 +1445,6 @@ private struct EpisodeCaptionsPane: View {
                 liveVisibility.generation += 1
                 activeCaption.setPaused(true)
                 liveVisibility.isVisible = false
-            }
-            .onChange(of: activeCaptionID) { _, newID in
-                autoScrollIfNeeded(scroll: scroll, targetID: newID)
-            }
-            .onChange(of: isVisible) { _, visible in
-                // 每次切换页签都让此前排队的补滚永久失效（包括切走后又切回）。
-                liveVisibility.generation += 1
-                liveVisibility.isVisible = visible
-                guard visible else { return }
-                let scheduled = liveVisibility
-                let generation = scheduled.generation
-                DispatchQueue.main.async {
-                    // 读实时状态，而不是排队时捕获的 isVisible；过期或已切走则不滚动、不标记。
-                    guard scheduled.generation == generation, scheduled.isVisible else { return }
-                    autoScrollIfNeeded(scroll: scroll, targetID: activeCaptionID)
-                }
             }
             .onAppear {
                 liveVisibility.isVisible = isVisible
@@ -1792,7 +1822,7 @@ private struct EpisodeCaptionsPane: View {
         let nodes = reading.standaloneNodes
         let hasNodes = !nodes.isEmpty
         let hasLines = !reading.lines.isEmpty
-        let currentID = activeCaptionID
+
         let nodesSeekable = hasNodes && canSeekNodes
         let linesSeekable = canSeekLines
 
@@ -1832,56 +1862,16 @@ private struct EpisodeCaptionsPane: View {
 
         if hasNodes {
             ForEach(nodes) { node in
-                let isActive = node.id == currentID
-                HStack(alignment: .top, spacing: 6) {
-                    if nodesSeekable {
-                        Button {
-                            // 第一百零五关：播放器有错误时不跳（不用 .disabled，避免连带挡掉长按打开句级底栏）。
-                            guard !captionJumpBlocked else { return }
-                            onJumpNode(node, reading)
-                        } label: {
-                            nodeRowLabel(node: node, isActive: isActive)
-                        }
-                        .buttonStyle(.plain)
-                        .opacity(captionJumpBlocked ? 0.35 : 1)
-                        .simultaneousGesture(
-                            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                                onOpenNodeSheet(node, reading, true)
-                            }
-                        )
-                        .accessibilityIdentifier("player.reading.node.\(node.id)")
-                        .accessibilityValue(isActive ? "当前段" : "")
-                        // 第一百零五关：播放器有错误时轻点不跳，读屏不再说「轻点跳转」，改读既有错误句。
-                        .accessibilityHint(captionJumpHint)
-
-                        if isActive {
-                            Button {
-                                onOpenNodeSheet(node, reading, false)
-                            } label: {
-                                Image(systemName: "ellipsis")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(WarmPaperColor.inkSecondary)
-                                    .warmPaperControlTarget()
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("本句操作")
-                            .accessibilityIdentifier("player.sentence.more.\(node.id)")
-                        }
-                    } else {
-                        nodeRowLabel(node: node, isActive: isActive)
-                            .onLongPressGesture(minimumDuration: 0.45) {
-                                onOpenNodeSheet(node, reading, true)
-                            }
-                            .accessibilityIdentifier("player.reading.node.\(node.id)")
-                            .accessibilityValue(isActive ? "当前段" : "")
-                            .accessibilityHint("长按打开句级底栏")
-                    }
-                }
-                .padding(.vertical, 2)
-                .background(
-                    isActive ? WarmPaperColor.bgSubtle : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
+                let context = CaptionRowContext(
+                    episodeMediaKey: episode.mediaKey, readingVersion: readingVersion,
+                    mediaGeneration: generation, anchor: node.id, hasHours: hasHours,
+                    canHighlight: availability.canSeekEpisodeRuntime, jumpBlocked: captionJumpBlocked,
+                    jumpHint: captionJumpHint, searchQuery: searchQuery, focusedHit: focused(node.id))
+                CaptionNodeRow(context: context, node: node, nodesSeekable: nodesSeekable,
+                               signal: activeCaption.signal(for: node.id),
+                               onJump: { onJumpNode(node, reading) },
+                               onOpenSheet: { onOpenNodeSheet(node, reading, $0) })
+                .equatable()
                 .id(node.id)
                 .onAppear { captionVisibility.nodeAppeared(node.id, generation: generation) }
                 .onDisappear { captionVisibility.nodeDisappeared(node.id, generation: generation) }
@@ -1898,72 +1888,21 @@ private struct EpisodeCaptionsPane: View {
             ForEach(reading.lines.indices, id: \.self) { index in
                 let line = reading.lines[index]
                 let anchor = "paragraph-\(index)"
-                let isActive = currentID == anchor
-                if linesSeekable, let seconds = line.seekSeconds {
-                    Button {
-                        // 第一百零五关：同分段，播放器有错误时不跳；长按仍可打开句级底栏。
-                        guard !captionJumpBlocked else { return }
-                        onJumpLine(line, reading)
-                    } label: {
-                        WarmPaperTimedRow(seconds: seconds, timeLabel: reading.formattedStart(at: index), hasHours: hasHours, emphasized: isActive) {
-                            passage(line.displayText, anchor: anchor)
-                                .font(WarmPaperFont.readingBody())
-                                .foregroundStyle(WarmPaperColor.inkPrimary)
-                                .lineSpacing(6)
-                                .multilineTextAlignment(.leading)
-                        }
-                        .padding(.vertical, 4)
-                        .background {
-                            if isActive {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(WarmPaperColor.bgSubtle)
-                                    .padding(.horizontal, -10)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .simultaneousGesture(
-                        LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                            onOpenLineSheet(index, line, reading)
-                        }
-                    )
-                    .opacity(captionJumpBlocked ? 0.35 : 1)
-                    .id(anchor)
-                    .onAppear { captionVisibility.nodeAppeared(anchor, generation: generation) }
-                    .onDisappear { captionVisibility.nodeDisappeared(anchor, generation: generation) }
-                    .accessibilityIdentifier("player.reading.paragraph.\(index)")
-                    .accessibilityValue(isActive ? "当前段" : "")
-                    .accessibilityHint(captionJumpHint)
-                } else if search.hasQuery {
-                    passage(line.displayText, anchor: anchor)
-                        .font(WarmPaperFont.readingBody())
-                        .foregroundStyle(WarmPaperColor.inkPrimary)
-                        .lineSpacing(6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 3)
-                        .contentShape(Rectangle())
-                        .onLongPressGesture(minimumDuration: 0.45) {
-                            onOpenLineSheet(index, line, reading)
-                        }
-                        .id("paragraph-\(index)")
-                        .accessibilityIdentifier("player.reading.paragraph.\(index)")
-                        .accessibilityHint("长按打开句级底栏")
-                } else {
-                    Text(line.displayText)
-                        .font(WarmPaperFont.readingBody())
-                        .foregroundStyle(WarmPaperColor.inkPrimary)
-                        .lineSpacing(6)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 3)
-                        .contentShape(Rectangle())
-                        .onLongPressGesture(minimumDuration: 0.45) {
-                            onOpenLineSheet(index, line, reading)
-                        }
-                        .id("paragraph-\(index)")
-                        .accessibilityIdentifier("player.reading.paragraph.\(index)")
-                        .accessibilityHint("长按打开句级底栏")
-                }
+                let context = CaptionRowContext(
+                    episodeMediaKey: episode.mediaKey, readingVersion: readingVersion,
+                    mediaGeneration: generation, anchor: anchor, hasHours: hasHours,
+                    canHighlight: availability.canSeekEpisodeRuntime, jumpBlocked: captionJumpBlocked,
+                    jumpHint: captionJumpHint, searchQuery: searchQuery, focusedHit: focused(anchor))
+                CaptionLineRow(context: context, index: index, text: line.displayText,
+                               seekSeconds: linesSeekable ? line.seekSeconds : nil,
+                               formattedTime: reading.formattedStart(at: index),
+                               signal: activeCaption.signal(for: anchor),
+                               onJump: { onJumpLine(line, reading) },
+                               onOpenSheet: { onOpenLineSheet(index, line, reading) })
+                .equatable()
+                .id(anchor)
+                .onAppear { captionVisibility.nodeAppeared(anchor, generation: generation) }
+                .onDisappear { captionVisibility.nodeDisappeared(anchor, generation: generation) }
             }
         }
     }
@@ -1988,46 +1927,293 @@ private struct EpisodeCaptionsPane: View {
         .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder
-    private func nodeRowLabel(node: ListenViewpoint, isActive: Bool) -> some View {
-        let label = passage(node.viewpointText, anchor: node.id)
-            .font(WarmPaperFont.readingBody())
-            .foregroundStyle(WarmPaperColor.inkPrimary)
-            .lineSpacing(6)
-            .multilineTextAlignment(.leading)
-        if let seconds = node.tStart, seconds.isFinite, seconds >= 0 {
-            WarmPaperTimedRow(seconds: seconds, hasHours: hasHours, emphasized: isActive) { label }
-        } else {
-            label.frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
     // 「回到当前」只滚动正文，不改变收听位置。
     @ViewBuilder
     private func floatingReturnBar(scroll: ScrollViewProxy) -> some View {
-        if !search.showResults, !isEditingListenNote, pendingSentenceQuote == nil, let activeID = activeCaptionID {
+        if !search.showResults, !isEditingListenNote, pendingSentenceQuote == nil, availability.canSeekEpisodeRuntime {
             FloatingBackToCurrentBar(visibility: captionVisibility.activeVisibility,
-                                     followState: followState, activeID: activeID) {
+                                     activeCaption: activeCaption, followUI: scrollController.uiState) { activeID in
                 search.outlined = false
-                followState.returnToCurrent()
+                scrollController.returnToCurrent()
                 withAnimation {
                     scroll.scrollTo(activeID, anchor: .center)
                 }
-                followState.markAutoScrolled(activeID)
+                scrollController.markAutoScrolled(activeID)
             }
         }
     }
 }
 
-private struct FloatingBackToCurrentBar: View {
-    @ObservedObject var visibility: ActiveVisibilityPublisher
-    let followState: SegmentScrollFollowState
-    let activeID: String
-    let onReturn: () -> Void
+struct CaptionRowContext: Equatable {
+    let episodeMediaKey: String
+    let readingVersion: Int
+    let mediaGeneration: Int
+    let anchor: String
+    let hasHours: Bool
+    let canHighlight: Bool
+    let jumpBlocked: Bool
+    let jumpHint: String
+    let searchQuery: String
+    let focusedHit: EpisodeSearchHit?
+
+    var hasQuery: Bool { !EpisodeTranscriptSearch.normalizedQuery(searchQuery).isEmpty }
+
+    private func highlighted(_ text: String) -> Text {
+        guard hasQuery else { return Text(text) }
+        var attributed = AttributedString(text)
+        for range in EpisodeTranscriptSearch.ranges(in: text, query: searchQuery) {
+            guard let a = AttributedString.Index(range.lowerBound, within: attributed),
+                  let b = AttributedString.Index(range.upperBound, within: attributed) else { continue }
+            attributed[a..<b].foregroundColor = WarmPaperColor.accentPrimary
+            attributed[a..<b].backgroundColor = WarmPaperColor.accentPrimary.opacity(0.14)
+            attributed[a..<b].font = .callout.weight(.semibold)
+        }
+        return Text(attributed)
+    }
+
+    @ViewBuilder
+    func passage(_ text: String) -> some View {
+        if !hasQuery && focusedHit == nil {
+            Text(text)
+        } else {
+            let hit = focusedHit
+            VStack(alignment: .leading, spacing: 4) {
+                highlighted(text)
+                if let hit {
+                    if hit.text != text { highlighted(hit.text).font(.footnote) }
+                    if let detail = hit.secondaryText, detail != text { highlighted(detail).font(.footnote) }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 6).fill(WarmPaperColor.accentPrimary.opacity(hit == nil ? 0 : 0.08)))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(WarmPaperColor.accentPrimary.opacity(hit == nil ? 0 : 1)))
+        }
+    }
+}
+
+private struct CaptionActiveLeaf<Content: View>: View {
+    @ObservedObject var signal: CaptionRowActiveSignal
+    let content: (Bool) -> Content
+
+    var body: some View { content(signal.isActive) }
+}
+
+struct CaptionNodeRow: View, Equatable {
+    let context: CaptionRowContext
+    let node: ListenViewpoint
+    let nodesSeekable: Bool
+    let signal: CaptionRowActiveSignal
+    let onJump: () -> Void
+    let onOpenSheet: (Bool) -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.context == rhs.context && lhs.signal === rhs.signal
+            && lhs.node == rhs.node && lhs.nodesSeekable == rhs.nodesSeekable
+    }
+
+    @ViewBuilder var body: some View {
+        if context.canHighlight {
+            CaptionActiveLeaf(signal: signal, content: content)
+        } else {
+            content(false)
+        }
+    }
+
+    @ViewBuilder private func content(_ isActive: Bool) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            if nodesSeekable {
+                Button {
+                    // 第一百零五关：播放器有错误时不跳（不用 .disabled，避免连带挡掉长按打开句级底栏）。
+                    guard !context.jumpBlocked else { return }
+                    onJump()
+                } label: {
+                    nodeRowLabel(node: node, isActive: isActive)
+                }
+                .buttonStyle(.plain)
+                .opacity(context.jumpBlocked ? 0.35 : 1)
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                        onOpenSheet(true)
+                    }
+                )
+                .accessibilityIdentifier("player.reading.node.\(node.id)")
+                .accessibilityValue(isActive ? "当前段" : "")
+                // 第一百零五关：播放器有错误时轻点不跳，读屏不再说「轻点跳转」，改读既有错误句。
+                .accessibilityHint(context.jumpHint)
+                if isActive {
+                    Button {
+                        onOpenSheet(false)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(WarmPaperColor.inkSecondary)
+                            .warmPaperControlTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("本句操作")
+                    .accessibilityIdentifier("player.sentence.more.\(node.id)")
+                }
+            } else {
+                nodeRowLabel(node: node, isActive: isActive)
+                    .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in onOpenSheet(true) })
+                    .accessibilityIdentifier("player.reading.node.\(node.id)")
+                    .accessibilityValue(isActive ? "当前段" : "")
+                    .accessibilityHint("长按打开句级底栏")
+            }
+        }
+        .padding(.vertical, 2)
+        .background(
+            isActive ? WarmPaperColor.bgSubtle : Color.clear,
+            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        )
+    }
+
+    @ViewBuilder
+    private func nodeRowLabel(node: ListenViewpoint, isActive: Bool) -> some View {
+        let label = context.passage(node.viewpointText)
+            .font(WarmPaperFont.readingBody())
+            .foregroundStyle(WarmPaperColor.inkPrimary)
+            .lineSpacing(6)
+            .multilineTextAlignment(.leading)
+        if let seconds = node.tStart, seconds.isFinite, seconds >= 0 {
+            WarmPaperTimedRow(seconds: seconds, hasHours: context.hasHours, emphasized: isActive) { label }
+        } else {
+            label.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+struct CaptionLineRow: View, Equatable {
+    let context: CaptionRowContext
+    let index: Int
+    let text: String
+    let seekSeconds: Double?
+    let formattedTime: String?
+    let signal: CaptionRowActiveSignal
+    let onJump: () -> Void
+    let onOpenSheet: () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.context == rhs.context && lhs.signal === rhs.signal
+            && lhs.index == rhs.index && lhs.text == rhs.text && lhs.seekSeconds == rhs.seekSeconds
+            && lhs.formattedTime == rhs.formattedTime
+    }
+
+    @ViewBuilder var body: some View {
+        if context.canHighlight {
+            CaptionActiveLeaf(signal: signal, content: content)
+        } else {
+            content(false)
+        }
+    }
+
+    #if DEBUG
+    static var onRender: ((Int) -> Void)?
+    #endif
+
+    @ViewBuilder private func content(_ isActive: Bool) -> some View {
+        #if DEBUG
+        let _ = Self.onRender?(index)
+        #endif
+        if let seconds = seekSeconds {
+            Button {
+                // 第一百零五关：同分段，播放器有错误时不跳；长按仍可打开句级底栏。
+                guard !context.jumpBlocked else { return }
+                onJump()
+            } label: {
+                WarmPaperTimedRow(seconds: seconds, timeLabel: formattedTime, hasHours: context.hasHours, emphasized: isActive) {
+                    context.passage(text)
+                        .font(WarmPaperFont.readingBody())
+                        .foregroundStyle(WarmPaperColor.inkPrimary)
+                        .lineSpacing(6)
+                        .multilineTextAlignment(.leading)
+                }
+                .padding(.vertical, 4)
+                .background {
+                    if isActive {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(WarmPaperColor.bgSubtle)
+                            .padding(.horizontal, -10)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                    onOpenSheet()
+                }
+            )
+            .opacity(context.jumpBlocked ? 0.35 : 1)
+            .accessibilityIdentifier("player.reading.paragraph.\(index)")
+            .accessibilityValue(isActive ? "当前段" : "")
+            .accessibilityHint(context.jumpHint)
+        } else if context.hasQuery {
+            context.passage(text)
+                .font(WarmPaperFont.readingBody())
+                .foregroundStyle(WarmPaperColor.inkPrimary)
+                .lineSpacing(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in onOpenSheet() })
+                .accessibilityIdentifier("player.reading.paragraph.\(index)")
+                .accessibilityHint("长按打开句级底栏")
+        } else {
+            Text(text)
+                .font(WarmPaperFont.readingBody())
+                .foregroundStyle(WarmPaperColor.inkPrimary)
+                .lineSpacing(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in onOpenSheet() })
+                .accessibilityIdentifier("player.reading.paragraph.\(index)")
+                .accessibilityHint("长按打开句级底栏")
+        }
+    }
+}
+
+struct CaptionAutoFollowBridge: View {
+    @ObservedObject var activeCaption: ActiveCaptionStore
+    @ObservedObject var followUI: CaptionScrollFollowController.FollowUIState
+    let controller: CaptionScrollFollowController
+    let externalAutoFollowAllowed: Bool
+    let choosingSpeed: Bool
+    let isVisible: Bool
+    let liveVisibility: CaptionPaneLiveVisibility
+    let align: () -> Void
 
     var body: some View {
-        if followState.showsBackToCurrentButton(activeID: activeID, isActiveVisible: visibility.isVisible) {
-            Button(action: onReturn) {
+        Color.clear.frame(width: 0, height: 0)
+            .onChange(of: activeCaption.activeID) { _, _ in align() }
+            .onChange(of: followUI.seekScrollToken) { _, _ in align() }
+            .onChange(of: followUI.alignmentCheckToken) { _, _ in align() }
+            .onChange(of: externalAutoFollowAllowed) { _, allowed in
+                if allowed && controller.state.isFollowing && controller.state.needsAlignment { align() }
+            }
+            .onChange(of: choosingSpeed) { _, presented in if !presented { align() } }
+            .onChange(of: isVisible) { _, visible in
+                liveVisibility.generation += 1
+                liveVisibility.isVisible = visible
+                guard visible else { return }
+                let generation = liveVisibility.generation
+                DispatchQueue.main.async {
+                    guard liveVisibility.generation == generation, liveVisibility.isVisible else { return }
+                    align()
+                }
+            }
+    }
+}
+
+private struct FloatingBackToCurrentBar: View {
+    @ObservedObject var visibility: ActiveVisibilityPublisher
+    @ObservedObject var activeCaption: ActiveCaptionStore
+    @ObservedObject var followUI: CaptionScrollFollowController.FollowUIState
+    let onReturn: (String) -> Void
+
+    var body: some View {
+        if let activeID = activeCaption.activeID, !followUI.isFollowing || !visibility.isVisible {
+            Button(action: { onReturn(activeID) }) {
                 Label("回到当前", systemImage: "arrow.up")
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(WarmPaperColor.inkPrimary)
@@ -2149,7 +2335,7 @@ private struct EpisodeGuidePane: View {
         }()
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 if episode.pendingTranscript != nil {
                     VStack(spacing: 8) {
                         Text(episode.isTextReading ? "本篇导读尚未生成" : "本集导读尚未生成")
@@ -2200,6 +2386,7 @@ private struct EpisodeGuidePane: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("player.guide.summary")
+                        .padding(.bottom, 20)
                     }
 
                     ExtractDetailSection(
@@ -2223,7 +2410,7 @@ private struct EpisodeGuidePane: View {
 // MARK: - 列表拖动与惯性滑动监控（供第 1 条防惯性误触 + 第 5 条停跟随）
 
 private struct CaptionScrollMonitor: ViewModifier {
-    @Binding var isScrolling: Bool
+    let scrollController: CaptionScrollFollowController
     let isActive: Bool
     let onUserScroll: () -> Void
 
@@ -2235,7 +2422,7 @@ private struct CaptionScrollMonitor: ViewModifier {
         settleTask?.cancel()
         settleTask = nil
         session.cancelSession()
-        isScrolling = false
+        scrollController.setScrolling(false)
     }
 
     func body(content: Content) -> some View {
@@ -2251,12 +2438,12 @@ private struct CaptionScrollMonitor: ViewModifier {
                 guard isActive else { return }
                 switch newPhase {
                 case .interacting:
-                    isScrolling = true
+                    scrollController.setScrolling(true)
                     onUserScroll()
                 case .decelerating:
-                    isScrolling = true
+                    scrollController.setScrolling(true)
                 default:
-                    isScrolling = false
+                    scrollController.setScrolling(false)
                 }
             }
         } else {
@@ -2266,7 +2453,7 @@ private struct CaptionScrollMonitor: ViewModifier {
                     .onChanged { _ in
                         guard isActive, session.handleChanged() else { return }
                         settleTask?.cancel()
-                        isScrolling = true
+                        scrollController.setScrolling(true)
                         onUserScroll()
                     }
                     .onEnded { value in
@@ -2278,7 +2465,7 @@ private struct CaptionScrollMonitor: ViewModifier {
                         settleTask = Task { @MainActor in
                             try? await Task.sleep(nanoseconds: delayNs)
                             guard !Task.isCancelled, session.canSettle(generation) else { return }
-                            isScrolling = false
+                            scrollController.setScrolling(false)
                             settleTask = nil
                         }
                     }

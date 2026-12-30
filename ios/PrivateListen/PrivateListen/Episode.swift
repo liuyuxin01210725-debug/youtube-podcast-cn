@@ -41,7 +41,7 @@ struct Episode: Identifiable, Hashable {
     var unavailableReason: UnavailableReason? = nil
 
     /// Optional reading companions can survive a same-audio migration in episodes/<id>.
-    struct LegacyCompanions {
+    struct LegacyCompanions: Equatable {
         let folder: URL
         let audioDigest: String
         let declaredFiles: Set<String>
@@ -77,6 +77,31 @@ struct Episode: Identifiable, Hashable {
 
     /// Unmapped audio changes get a fresh cursor. Legacy marks keep their existing keys.
     var mediaKey: String { mediaRevision.map { "\(id).\($0)" } ?? id }
+
+    var cachedPlayableAtLoad: Bool? = nil
+
+    func hasSamePlayerPresentationAndVerificationState(as other: Episode) -> Bool {
+        id == other.id
+            && mediaKey == other.mediaKey
+            && mediaRevision == other.mediaRevision
+            && audioURL == other.audioURL
+            && title == other.title
+            && show == other.show
+            && durationSec == other.durationSec
+            && downloading == other.downloading
+            && artworkFile == other.artworkFile
+            && artworkKind == other.artworkKind
+            && pendingTranscript == other.pendingTranscript
+            && revisionFiles == other.revisionFiles
+            && unavailableReason == other.unavailableReason
+            && audioKind == other.audioKind
+            && language == other.language
+            && transcriptStatus == other.transcriptStatus
+            && contentType == other.contentType
+            && originalVerified == other.originalVerified
+            && hasChineseRenderSidecar == other.hasChineseRenderSidecar
+            && legacyCompanions == other.legacyCompanions
+    }
 
     func matchesMedia(_ other: Episode) -> Bool {
         mediaKey == other.mediaKey && audioURL == other.audioURL

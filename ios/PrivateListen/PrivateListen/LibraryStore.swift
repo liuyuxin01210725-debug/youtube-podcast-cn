@@ -35,9 +35,16 @@ final class LibraryStore: ObservableObject {
     /// 最近一次资料库清单读取或解析是否失败（区分「暂时连不上」与「正常空库」）。
     @Published private(set) var catalogLoadFailed = false
     @Published var message: String?
-    @Published private var progress: [String: ListenMark] = [:]
-    @Published private var continueDismissedIDs: Set<String> = []
-    @Published private var continueTouched: [String: TimeInterval] = [:]
+    @Published private(set) var shelfStateRevision: UInt64 = 0
+    enum ProgressPersistMode { case immediate, background }
+    private let persistenceQueue: DispatchQueue
+    private let persistenceLock = NSLock()
+    nonisolated(unsafe) private var latestProgressSeq: UInt64 = 0
+    nonisolated(unsafe) private var latestBookkeepingSeq: UInt64 = 0
+
+    private var progress: [String: ListenMark] = [:]
+    private var continueDismissedIDs: Set<String> = []
+    private var continueTouched: [String: TimeInterval] = [:]
 
     private let bookmarkKey = "PrivateListen.libraryBookmark"
     private let progressKey = "PrivateListen.progress"
@@ -161,7 +168,10 @@ final class LibraryStore: ObservableObject {
          ossPuller: OSSEpisodePuller? = nil,
          progressDataWriter: ((Data, String) -> Bool)? = nil,
          progressDataReader: ((String) -> Data?)? = nil,
-         revisionAudioSHAByMediaKey: [String: String] = [:]) {
+         revisionAudioSHAByMediaKey: [String: String] = [:],
+         persistenceQueue: DispatchQueue? = nil) {
+        self.persistenceQueue = persistenceQueue ?? DispatchQueue(
+            label: "com.privatelisten.library.progressPersistence", qos: .utility)
         self.injectedRevisionAudioSHAByMediaKey = revisionAudioSHAByMediaKey
         self.revisionAudioSHAByMediaKey = revisionAudioSHAByMediaKey
         self.defaults = defaults
@@ -349,6 +359,7 @@ final class LibraryStore: ObservableObject {
                 touchesChanged = true
             }
         }
+        if changed || touchesChanged { shelfStateRevision &+= 1 }
         if changed { saveProgressMap() }
         if touchesChanged { saveContinueBookkeeping() }
     }
@@ -428,33 +439,44 @@ final class LibraryStore: ObservableObject {
 
     /// Returns whether this sample changed the episode from unfinished to finished.
     @discardableResult
-    func remember(id: String, seconds: Double, duration: Double, finished: Bool? = nil) -> Bool {
+    func remember(id: String, seconds: Double, duration: Double, finished: Bool? = nil, persistMode: ProgressPersistMode = .immediate) -> Bool {
         guard visibleByID[id]?.unavailableReason == nil else { return false }
-        return remember(mediaKey: mediaKey(for: id), seconds: seconds, duration: duration, finished: finished)
+        return remember(mediaKey: mediaKey(for: id), seconds: seconds, duration: duration, finished: finished, persistMode: persistMode)
     }
 
     @discardableResult
-    func remember(episode: Episode, seconds: Double, duration: Double, finished: Bool? = nil) -> Bool {
+    func remember(episode: Episode, seconds: Double, duration: Double, finished: Bool? = nil, persistMode: ProgressPersistMode = .immediate) -> Bool {
         guard episode.unavailableReason == nil, visibleByID[episode.id]?.unavailableReason == nil else { return false }
-        return remember(mediaKey: episode.mediaKey, seconds: seconds, duration: duration, finished: finished)
+        return remember(mediaKey: episode.mediaKey, seconds: seconds, duration: duration, finished: finished, persistMode: persistMode)
     }
 
-    private func remember(mediaKey: String, seconds: Double, duration: Double, finished: Bool?) -> Bool {
+    private func remember(mediaKey: String, seconds: Double, duration: Double, finished: Bool?, persistMode: ProgressPersistMode) -> Bool {
         guard seconds.isFinite, seconds >= 0, !mediaKey.isEmpty else { return false }
         let episodeID = episodeID(fromProgressKey: mediaKey)
         let current = listenMark(mediaKey: mediaKey, episodeID: episodeID)
         let wasFinished = current?.finished == true
+        let wasInProgress = !wasFinished && (current?.seconds ?? 0) >= 5
+        let wasReplaying = wasFinished && (current?.replaySeconds ?? 0) > 0
+        let beforeTopID = continueEntries(in: episodes).first?.id
         var map = progress
         if map[mediaKey] == nil, let inherited = current {
             map[mediaKey] = inherited
         }
         if let next = Self.reducing(map, id: mediaKey, seconds: seconds, duration: duration, finished: finished) {
             progress = next
-            saveProgressMap()
+            saveProgressMap(persistMode)
         }
         continueTouched[mediaKey] = Date().timeIntervalSince1970
-        saveContinueBookkeeping()
-        return !wasFinished && progress[mediaKey]?.finished == true
+        saveContinueBookkeeping(persistMode)
+        let next = progress[mediaKey]
+        let nowFinished = next?.finished == true
+        let inProgress = !nowFinished && (next?.seconds ?? 0) >= 5
+        let replaying = nowFinished && (next?.replaySeconds ?? 0) > 0
+        if persistMode == .immediate || wasFinished != nowFinished || wasInProgress != inProgress
+            || wasReplaying != replaying || beforeTopID != continueEntries(in: episodes).first?.id {
+            shelfStateRevision &+= 1
+        }
+        return !wasFinished && nowFinished
     }
 
     /// Manual archive uses the same finished fact as playback, without inventing progress.
@@ -484,6 +506,8 @@ final class LibraryStore: ObservableObject {
             finishedSource: .manual,
             replaySeconds: nil
         )
+        persistenceQueue.sync {}
+        let previousData = defaults.data(forKey: progressKey)
         guard let encoded = try? JSONEncoder().encode(candidate),
               progressDataWriter(encoded, progressKey),
               let readBack = progressDataReader(progressKey),
@@ -491,10 +515,14 @@ final class LibraryStore: ObservableObject {
               let verified = decoded[key],
               verified.finished == true,
               verified.finishedSource == .manual,
-              verified.replaySeconds == nil else {
+              verified.replaySeconds == nil, decoded == candidate else {
+            if defaults.data(forKey: progressKey) != previousData {
+                defaults.set(previousData, forKey: progressKey)
+            }
             return false
         }
         progress = candidate
+        shelfStateRevision &+= 1
         return true
     }
 
@@ -518,6 +546,7 @@ final class LibraryStore: ObservableObject {
             replaySeconds: nil
         )
         saveProgressMap()
+        shelfStateRevision &+= 1
     }
 
     #if DEBUG
@@ -536,6 +565,7 @@ final class LibraryStore: ObservableObject {
                 bookkeepingChanged = true
             }
         }
+        if progressChanged || bookkeepingChanged { shelfStateRevision &+= 1 }
         if progressChanged { saveProgressMap() }
         if bookkeepingChanged { saveContinueBookkeeping() }
     }
@@ -581,6 +611,7 @@ final class LibraryStore: ObservableObject {
         }
         guard next != continueDismissedIDs else { return }
         continueDismissedIDs = next
+        shelfStateRevision &+= 1
         saveContinueBookkeeping()
     }
 
@@ -600,21 +631,43 @@ final class LibraryStore: ObservableObject {
         }
         guard next != continueDismissedIDs else { return }
         continueDismissedIDs = next
+        shelfStateRevision &+= 1
         saveContinueBookkeeping()
     }
 
-    private func saveProgressMap() {
-        if let data = try? JSONEncoder().encode(progress) {
-            defaults.set(data, forKey: progressKey)
+    private func saveProgressMap(_ mode: ProgressPersistMode = .immediate) {
+        let snapshot = progress
+        let seq = persistenceLock.withLock { latestProgressSeq &+= 1; return latestProgressSeq }
+        nonisolated(unsafe) let defaults = self.defaults
+        let write: @Sendable () -> Void = { [self, progressKey] in
+            guard persistenceLock.withLock({ seq == latestProgressSeq }) else { return }
+            if let data = try? JSONEncoder().encode(snapshot) {
+                defaults.set(data, forKey: progressKey)
+            }
         }
+        if mode == .background { persistenceQueue.async(execute: write) }
+        else { persistenceQueue.sync(execute: write) }
     }
 
-    private func saveContinueBookkeeping() {
-        defaults.set(Array(continueDismissedIDs), forKey: dismissedKey)
-        if let data = try? JSONEncoder().encode(continueTouched) {
-            defaults.set(data, forKey: touchedKey)
+    private func saveContinueBookkeeping(_ mode: ProgressPersistMode = .immediate) {
+        let dismissed = continueDismissedIDs
+        let touched = continueTouched
+        let seq = persistenceLock.withLock { latestBookkeepingSeq &+= 1; return latestBookkeepingSeq }
+        nonisolated(unsafe) let defaults = self.defaults
+        let write: @Sendable () -> Void = { [self, dismissedKey, touchedKey] in
+            guard persistenceLock.withLock({ seq == latestBookkeepingSeq }) else { return }
+            defaults.set(Array(dismissed), forKey: dismissedKey)
+            if let data = try? JSONEncoder().encode(touched) {
+                defaults.set(data, forKey: touchedKey)
+            }
         }
+        if mode == .background { persistenceQueue.async(execute: write) }
+        else { persistenceQueue.sync(execute: write) }
     }
+
+    #if DEBUG
+    func flushPersistenceForTesting() { persistenceQueue.sync {} }
+    #endif
 
     nonisolated static func isUnplayed(_ entry: ListenMark?) -> Bool {
         guard let entry else { return true }
@@ -1489,6 +1542,7 @@ final class LibraryStore: ObservableObject {
                 originalVerified: originalVerified,
                 hasChineseRenderSidecar: hasChineseRenderSidecar
             )
+            episode.cachedPlayableAtLoad = episode.isPlayableNow
             if unavailableReason == nil, let revision, let resolvedFolder, episode.mediaRevision != nil {
                 let spec = RevisionSpec(
                     root: root,

@@ -73,6 +73,7 @@ private struct PointListenTimeline: View {
     @State private var verificationError: String?
     @State private var jumpRefused = false
 
+    @State private var snapshotID = UUID()
     @State private var displayState: GuideDisplayState = .unverified
     @State private var verifyGeneration = 0
     @State private var currentSource: Source?
@@ -92,13 +93,14 @@ private struct PointListenTimeline: View {
         .onChange(of: episode.mediaKey) { _, _ in jumpRefused = false }
     }
 
+    @ViewBuilder
     private func timeline(_ snapshot: GuideDisplaySnapshot) -> some View {
         let jumpableCount = snapshot.jumpableCount
         let displayedRows = filterStarredOnly
             ? snapshot.rows.filter { pointStars.isStarred(workId: episode.id, pointId: $0.pointID) }
             : snapshot.rows
 
-        return VStack(alignment: .leading, spacing: 18) {
+        Group {
             if snapshot.hasAnyRow {
                 HStack(alignment: .center, spacing: 8) {
                     Circle()
@@ -128,15 +130,18 @@ private struct PointListenTimeline: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(filterStarredOnly ? "显示全部要点" : "仅看星标要点")
                 }
+                .padding(.bottom, 18)
 
                 if packet.status == .stale, episode.unavailableReason == nil {
                     Text(ExtractDisplay.detailStatusLabel(packet))
                         .font(WarmPaperFont.meta())
                         .foregroundStyle(WarmPaperColor.inkSecondary)
+                        .padding(.bottom, 18)
                 } else if let error = verificationError ?? (jumpRefused ? PointListening.changedFinalAudioCannotJumpHere : nil) {
                     Text(error)
                         .font(.system(size: 12.5))
                         .foregroundStyle(WarmPaperColor.inkSecondary)
+                        .padding(.bottom, 18)
                 }
 
                 if displayedRows.isEmpty && filterStarredOnly {
@@ -145,11 +150,22 @@ private struct PointListenTimeline: View {
                         .foregroundStyle(WarmPaperColor.inkSecondary)
                         .padding(.vertical, 12)
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(displayedRows) { item in
-                            timelineItem(item, isFirst: item.id == displayedRows.first?.id,
-                                         isLast: item.id == displayedRows.last?.id)
-                        }
+                    ForEach(displayedRows) { item in
+                        GuideTimelineRow(
+                            snapshotID: snapshotID, episodeMediaKey: episode.mediaKey, item: item,
+                            isStarred: pointStars.isStarred(workId: episode.id, pointId: item.pointID),
+                            isFirst: item.id == displayedRows.first?.id, isLast: item.id == displayedRows.last?.id,
+                            playbackJumpBlocked: playbackJumpBlocked, playbackBlockedReason: playbackBlockedReason,
+                            showRefusalReason: packet.status != .stale && verificationError == nil,
+                            onJump: {
+                                jumpRefused = !jump(item.row)
+                                if jumpRefused { onRefusedJump() }
+                            },
+                            onStar: {
+                                pointStars.toggle(workId: episode.id, pointId: item.pointID,
+                                                  kind: item.row.sourceKind ?? "viewpoint")
+                            }
+                        ).equatable()
                     }
                 }
             } else {
@@ -158,81 +174,6 @@ private struct PointListenTimeline: View {
                     .foregroundStyle(WarmPaperColor.inkPrimary)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 36)
-            }
-        }
-    }
-
-    private func timelineItem(_ item: GuideDisplayRow, isFirst: Bool, isLast: Bool) -> some View {
-        let row = item.row
-        let reason = item.refusalReason
-        let pointID = item.pointID
-        let isStarred = pointStars.isStarred(workId: episode.id, pointId: pointID)
-
-        return HStack(alignment: .top, spacing: 14) {
-            Circle()
-                .stroke(WarmPaperColor.accentPrimary, lineWidth: 1.5)
-                .background(Circle().fill(WarmPaperColor.bgPaper))
-                .frame(width: 8, height: 8)
-                .padding(.top, 6)
-
-            HStack(alignment: .top, spacing: 8) {
-                Button {
-                    jumpRefused = !jump(row)
-                    if jumpRefused { onRefusedJump() }
-                } label: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if let label = item.timeLabel {
-                            Text(label)
-                                .font(WarmPaperFont.timecode())
-                                .foregroundStyle(WarmPaperColor.accentPrimary)
-                        } else if let reason, packet.status != .stale, verificationError == nil {
-                            Text(reason)
-                                .font(WarmPaperFont.meta())
-                                .foregroundStyle(WarmPaperColor.inkSecondary)
-                        }
-                        Text(item.displayTitle)
-                            .font(WarmPaperFont.readingBody())
-                            .foregroundStyle(WarmPaperColor.inkPrimary)
-                            .lineSpacing(6)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(reason != nil || playbackJumpBlocked)
-                .opacity(playbackJumpBlocked ? 0.35 : 1)
-                .accessibilityIdentifier("point-listen-\(row.id)")
-                .accessibilityHint(reason ?? playbackBlockedReason ?? (playbackJumpBlocked ? "" : "跳到这一句对应处，暂停时仅定位不出声"))
-
-                Button {
-                    pointStars.toggle(
-                        workId: episode.id,
-                        pointId: pointID,
-                        kind: row.sourceKind ?? "viewpoint"
-                    )
-                } label: {
-                    Image(systemName: isStarred ? "star.fill" : "star")
-                        .font(.system(size: 15))
-                        .foregroundStyle(isStarred ? WarmPaperColor.accentPrimary : WarmPaperColor.starInactive)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isStarred ? "取消收藏要点" : "收藏要点")
-                .accessibilityAddTraits(isStarred ? .isSelected : [])
-                .accessibilityIdentifier("point-star-\(row.id)")
-            }
-        }
-        .padding(.bottom, isLast ? 0 : 22)
-        .background(alignment: .topLeading) {
-            if !(isFirst && isLast) {
-                Rectangle()
-                    .fill(WarmPaperColor.timelineLine)
-                    .frame(width: 1, height: isLast ? 10 : nil)
-                    .padding(.leading, 3.5)
-                    .padding(.top, isFirst ? 10 : 0)
             }
         }
     }
@@ -300,6 +241,7 @@ private struct PointListenTimeline: View {
         verifyGeneration += 1
         verifiedTranscript = snapshot
         if snapshot == nil { audio = nil }
+        snapshotID = UUID()
         displayState = .ready(currentSource.snapshot(index: index, audio: audio, transcript: snapshot))
     }
 
@@ -393,7 +335,98 @@ private struct PointListenTimeline: View {
         audio = result.audio
         verifiedTranscript = result.transcript
         verificationError = result.verificationError
+        snapshotID = UUID()
         displayState = .ready(display)
         if result.needsRefresh { onRefusedJump() }
+    }
+}
+
+struct GuideTimelineRow: View, Equatable {
+    let snapshotID: UUID
+    let episodeMediaKey: String
+    let item: GuideDisplayRow
+    let isStarred: Bool
+    let isFirst: Bool
+    let isLast: Bool
+    let playbackJumpBlocked: Bool
+    let playbackBlockedReason: String?
+    let showRefusalReason: Bool
+    let onJump: () -> Void
+    let onStar: () -> Void
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.snapshotID == rhs.snapshotID && lhs.episodeMediaKey == rhs.episodeMediaKey
+            && lhs.item == rhs.item && lhs.isStarred == rhs.isStarred
+            && lhs.isFirst == rhs.isFirst && lhs.isLast == rhs.isLast
+            && lhs.playbackJumpBlocked == rhs.playbackJumpBlocked
+            && lhs.playbackBlockedReason == rhs.playbackBlockedReason
+            && lhs.showRefusalReason == rhs.showRefusalReason
+    }
+
+    var body: some View {
+        let row = item.row
+        let reason = item.refusalReason
+        return HStack(alignment: .top, spacing: 14) {
+            Circle()
+                .stroke(WarmPaperColor.accentPrimary, lineWidth: 1.5)
+                .background(Circle().fill(WarmPaperColor.bgPaper))
+                .frame(width: 8, height: 8)
+                .padding(.top, 6)
+
+            HStack(alignment: .top, spacing: 8) {
+                Button {
+                    onJump()
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let label = item.timeLabel {
+                            Text(label)
+                                .font(WarmPaperFont.timecode())
+                                .foregroundStyle(WarmPaperColor.accentPrimary)
+                        } else if let reason, showRefusalReason {
+                            Text(reason)
+                                .font(WarmPaperFont.meta())
+                                .foregroundStyle(WarmPaperColor.inkSecondary)
+                        }
+                        Text(item.displayTitle)
+                            .font(WarmPaperFont.readingBody())
+                            .foregroundStyle(WarmPaperColor.inkPrimary)
+                            .lineSpacing(6)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(reason != nil || playbackJumpBlocked)
+                .opacity(playbackJumpBlocked ? 0.35 : 1)
+                .accessibilityIdentifier("point-listen-\(row.id)")
+                .accessibilityHint(reason ?? playbackBlockedReason ?? (playbackJumpBlocked ? "" : "跳到这一句对应处，暂停时仅定位不出声"))
+
+                Button {
+                    onStar()
+                } label: {
+                    Image(systemName: isStarred ? "star.fill" : "star")
+                        .font(.system(size: 15))
+                        .foregroundStyle(isStarred ? WarmPaperColor.accentPrimary : WarmPaperColor.starInactive)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isStarred ? "取消收藏要点" : "收藏要点")
+                .accessibilityAddTraits(isStarred ? .isSelected : [])
+                .accessibilityIdentifier("point-star-\(row.id)")
+            }
+        }
+        .padding(.bottom, isLast ? 0 : 22)
+        .background(alignment: .topLeading) {
+            if !(isFirst && isLast) {
+                Rectangle()
+                    .fill(WarmPaperColor.timelineLine)
+                    .frame(width: 1, height: isLast ? 10 : nil)
+                    .padding(.leading, 3.5)
+                    .padding(.top, isFirst ? 10 : 0)
+            }
+        }
     }
 }

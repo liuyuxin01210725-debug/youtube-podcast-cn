@@ -33,7 +33,7 @@ struct EpisodeContentStatus: Equatable {
         "\(primaryLabel) · \(detailLabel)"
     }
 
-    static func resolve(episode: Episode) -> EpisodeContentStatus {
+    static func resolve(episode: Episode, isPlayableNow: Bool? = nil) -> EpisodeContentStatus {
         let review: HumanReviewState = .pending
         let reviewText = "尚未人工核对"
 
@@ -71,7 +71,7 @@ struct EpisodeContentStatus: Equatable {
             return EpisodeContentStatus(kind: .verifying, humanReview: review, primaryLabel: "正在核验",
                                         reviewLabel: reviewText, detailLabel: reviewText, listBadgeLabel: nil)
         }
-        if episode.unavailableReason == .audio || !episode.isPlayableNow {
+        if episode.unavailableReason == .audio || !(isPlayableNow ?? episode.isPlayableNow) {
             return EpisodeContentStatus(
                 kind: .unavailableAudio,
                 humanReview: review,
