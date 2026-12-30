@@ -131,21 +131,26 @@ class GuideIndexBannerWiring(unittest.TestCase):
     def test_guide_item_label_uses_refusal(self) -> None:
         # 整页已有失效提示时不逐行重复，单条失败仍需说明且禁用跳转。
         src = DETAIL.read_text(encoding="utf-8")
-        start = src.index("private func timelineItem(")
-        body = src[start:src.index("\n    }\n", start)]
+        start = src.index("struct GuideTimelineRow: View, Equatable {")
+        body = src[start:]
         self.assertIn("let reason = item.refusalReason", body)
         self.assertIn("if let label = item.timeLabel", body)
         self.assertIn("Text(label)", body)
         hot = src[src.index("private struct PointListenTimeline"):src.index("private struct Source:")]
         for call in ("refusal(", "PointListening.guideRows", "PointListening.jumpableCount", "assetVersion(", "transcriptVersion("):
             self.assertNotIn(call, hot)
-        self.assertIn("LazyVStack(alignment: .leading, spacing: 0)", hot)
+        pane = PLAYER.read_text(encoding="utf-8")
+        pane = pane[pane.index("private struct EpisodeGuidePane: View {"):]
+        self.assertIn("LazyVStack(alignment: .leading, spacing: 0)", pane)
+        self.assertIn("ExtractDetailSection(", pane)
+        self.assertNotIn("VStack(alignment: .leading, spacing: 20)", pane)
         self.assertIn("PointListening.buildGuideSnapshot(", src)
         factory = POINT_LISTENING.read_text().split("static func buildGuideSnapshot(", 1)[1]
         self.assertIn("PointListening.refusal(", factory)
         self.assertIn("guideRows(", factory)
         self.assertIn("jumpableCount(", factory)
-        self.assertIn("} else if let reason, packet.status != .stale, verificationError == nil {", body)
+        self.assertIn("} else if let reason, showRefusalReason {", body)
+        self.assertIn("showRefusalReason: packet.status != .stale && verificationError == nil", src)
         self.assertIn(".disabled(reason != nil || playbackJumpBlocked)", body)
         self.assertIn("Text(reason)", body)
 
@@ -422,7 +427,7 @@ class ContentStatusPlainWordsFiftyFifth(unittest.TestCase):
         self.assertNotIn("校验未通过", b)
 
     def test_audio_branch_uses_shared_enum(self) -> None:
-        b = content_status_branch(CONTENT_STATUS.read_text(encoding="utf-8"), "if episode.unavailableReason == .audio || !episode.isPlayableNow {")
+        b = content_status_branch(CONTENT_STATUS.read_text(encoding="utf-8"), "if episode.unavailableReason == .audio || !(isPlayableNow ?? episode.isPlayableNow) {")
         self.assertIn("primaryLabel: Episode.UnavailableReason.audio.label(isTextReading: episode.isTextReading)", b)
         self.assertIn("listBadgeLabel: Episode.UnavailableReason.audio.label(isTextReading: episode.isTextReading)", b)
 
@@ -432,7 +437,7 @@ class ContentStatusPlainWordsFiftyFifth(unittest.TestCase):
             "if episode.pendingTranscript == .invalid {",
             "if episode.unavailableReason == .revision {",
             "if episode.downloading {",
-            "if episode.unavailableReason == .audio || !episode.isPlayableNow {",
+            "if episode.unavailableReason == .audio || !(isPlayableNow ?? episode.isPlayableNow) {",
             "if episode.pendingTranscript != nil {",
         )]
         self.assertEqual(order, sorted(order))
@@ -441,7 +446,7 @@ class ContentStatusPlainWordsFiftyFifth(unittest.TestCase):
         player = (APP / "PlayerView.swift").read_text(encoding="utf-8")
         self.assertIn('Text("\\(episode.dateLabel) · \\(status.primaryLabel) · \\(status.detailLabel)")', player)
         lib = (APP / "LibraryView.swift").read_text(encoding="utf-8")
-        self.assertIn("EpisodeContentStatus.resolve(episode: episode).listBadgeLabel", lib)
+        self.assertIn("EpisodeContentStatus.resolve(episode: episode, isPlayableNow: episode.cachedPlayableAtLoad ?? true).listBadgeLabel", lib)
         self.assertIn("pendingStatusLabel: pendingStatusLabel", lib)
         self.assertIn("segments.append(pendingStatusLabel)", (APP / "LibraryShelf.swift").read_text(encoding="utf-8"))
 
@@ -736,7 +741,7 @@ class ContentStatusPlainWordsSixtyFourth(unittest.TestCase):
             "if episode.pendingTranscript == .invalid {",
             "if episode.unavailableReason == .revision {",
             "if episode.downloading {",
-            "if episode.unavailableReason == .audio || !episode.isPlayableNow {",
+            "if episode.unavailableReason == .audio || !(isPlayableNow ?? episode.isPlayableNow) {",
             "if episode.pendingTranscript != nil {",
         )]
         self.assertEqual(order, sorted(order))
@@ -1223,7 +1228,7 @@ class LibraryUnavailableRowPlayDisabledSeventySixth(unittest.TestCase):
     def _row_play_button(self) -> str:
         src = self.LIBRARY_VIEW.read_text(encoding="utf-8")
         start = src.index("private struct LibraryEpisodeRow: View, Equatable {")
-        row = src[start:src.index("    private var metaLineView: some View {", start)]
+        row = src[start:src.index("struct LibraryEpisodeMetaLine: View {", start)]
         b = row.index("            Button {\n                onPlay()\n            } label: {")
         return row[b:row.index("        .padding(.horizontal, WarmPaperLayout.pageMargin)", b)]
 
@@ -1447,11 +1452,12 @@ class MiniPlayerTransportDisabledEightieth(unittest.TestCase):
             r"isPlaying: player\.isCurrent\(episode\) && player\.isPlaying,\s*"
             r"transportUsable: miniTransportUsable,\s*"
             r"transportBlockedReason: player\.errorText,\s*"
-            r"onToggle: \{ toggleMini\(episode\) \}\s*"
+            r"onToggle: \{ onToggleMini\(episode\) \}\s*"
             r"\)",
             view,
         )
         self.assertIsNotNone(call, "资料库应把 miniTransportUsable / errorText 传给迷你条")
+        self.assertIn("miniTransportUsable: miniTransportUsable, onToggleMini: toggleMini", view)
 
     def test_mini_transport_usable_matches_error_text(self) -> None:
         view = self.LIBRARY.read_text(encoding="utf-8")
@@ -1523,19 +1529,22 @@ class SentencePlayFromHereDisabledEightyFirst(unittest.TestCase):
 class GuideSeekFeedback(unittest.TestCase):
     def test_timestamp_and_paragraph_share_one_button_with_a_separate_star(self):
         source = DETAIL.read_text(encoding="utf-8")
-        start = source.index("private func timelineItem(")
-        row = source[start:source.index("\n    }\n", start)]
+        start = source.index("struct GuideTimelineRow: View, Equatable {")
+        row = source[start:]
         self.assertEqual(row.count("Button {"), 2)
         seek, star = row.split("Button {")[1:]
-        self.assertIn("jump(row)", seek)
+        self.assertIn("onJump()", seek)
         self.assertIn("if let label = item.timeLabel", seek)
         self.assertIn("Text(label)", seek)
         self.assertIn("Text(item.displayTitle)", seek)
         self.assertIn(".contentShape(Rectangle())", seek)
         self.assertNotIn("▶", seek)
         self.assertNotIn('"play.', seek)
-        self.assertIn("pointStars.toggle(", star)
-        self.assertNotIn("jump(row)", star)
+        self.assertIn("onStar()", star)
+        self.assertNotIn("onJump()", star)
+        call = source[source.index("GuideTimelineRow("):source.index(".equatable()", source.index("GuideTimelineRow("))]
+        self.assertIn("jump(item.row)", call)
+        self.assertIn("pointStars.toggle(", call)
 
     def test_guide_and_captions_share_the_return_control(self):
         source = PLAYER.read_text(encoding="utf-8")
@@ -2221,7 +2230,8 @@ class StarBannerPlainCopyHundredFirst(unittest.TestCase):
         b = self._banner_struct()
         self.assertIn("self.episodeID == episodeID ? displayText : nil", b)
         lib = self.LIBRARY.read_text(encoding="utf-8")
-        self.assertIn("extracts.banner?.displayText ?? starNotice?.text", lib)
+        self.assertIn("extracts.banner?.displayText ?? starNoticeText", lib)
+        self.assertIn("starNoticeText: starNotice?.text", lib)
         player = self.PLAYER.read_text(encoding="utf-8")
         self.assertIn("extracts.banner?.text(for: episode.id)", player)
 
@@ -2299,7 +2309,9 @@ class GuidePointJumpDisabledOnPlayerErrorHundredFourth(unittest.TestCase):
 
     def _jump_button(self) -> str:
         src = self._src()
-        start = src.index("                Button {\n                    jumpRefused = !jump(row)")
+        row_src = src[src.index("struct GuideTimelineRow: View, Equatable {"):]
+        start = row_src.index("                Button {\n                    onJump()")
+        src = row_src
         return src[start:src.index('.accessibilityIdentifier("point-listen-', start) + 260]
 
     def test_guide_point_button_disabled_when_player_error(self) -> None:
@@ -2355,13 +2367,15 @@ class CaptionsTapJumpBlockedOnPlayerErrorHundredFifth(unittest.TestCase):
 
     def _node_button(self) -> str:
         src = self._src()
-        start = src.index("                    if nodesSeekable {\n                        Button {")
-        return src[start:src.index("if isActive {\n                            Button {", start)]
+        node = src[src.index("struct CaptionNodeRow: View, Equatable {"):src.index("struct CaptionLineRow: View, Equatable {")]
+        start = node.index("            if nodesSeekable {\n                Button {")
+        return node[start:node.index("if isActive {\n                    Button {", start)]
 
     def _line_button(self) -> str:
         src = self._src()
-        start = src.index("                if linesSeekable, let seconds = line.seekSeconds {\n                    Button {")
-        return src[start:src.index("                } else {\n                    Text(line.displayText)", start)]
+        line = src[src.index("struct CaptionLineRow: View, Equatable {"):]
+        start = line.index("        if let seconds = seekSeconds {\n            Button {")
+        return line[start:line.index("        } else if context.hasQuery {", start)]
 
     def test_blocked_reason_from_player_error(self) -> None:
         src = self._src()
@@ -2371,30 +2385,36 @@ class CaptionsTapJumpBlockedOnPlayerErrorHundredFifth(unittest.TestCase):
 
     def test_node_tap_guarded_without_disabling_row(self) -> None:
         body = self._node_button()
-        self.assertIn("guard !captionJumpBlocked else { return }\n                            onJumpNode(node, reading)", body)
-        self.assertIn(".opacity(captionJumpBlocked ? 0.35 : 1)", body)
+        self.assertIn("guard !context.jumpBlocked else { return }\n                    onJump()", body)
+        self.assertIn("onJump: { onJumpNode(node, reading) }", self._src())
+        self.assertIn("jumpBlocked: captionJumpBlocked", self._src())
+        self.assertIn(".opacity(context.jumpBlocked ? 0.35 : 1)", body)
         self.assertNotIn(".disabled(", body)
-        self.assertIn("LongPressGesture(minimumDuration: 0.45).onEnded { _ in\n                                onOpenNodeSheet(node, reading, true)", body)
+        self.assertIn("LongPressGesture(minimumDuration: 0.45).onEnded { _ in\n                        onOpenSheet(true)", body)
+        self.assertIn("onOpenSheet: { onOpenNodeSheet(node, reading, $0) }", self._src())
 
     def test_line_tap_guarded_without_disabling_row(self) -> None:
         body = self._line_button()
-        self.assertIn("guard !captionJumpBlocked else { return }\n                        onJumpLine(line, reading)", body)
-        self.assertIn(".opacity(captionJumpBlocked ? 0.35 : 1)", body)
+        self.assertIn("guard !context.jumpBlocked else { return }\n                onJump()", body)
+        self.assertIn("onJump: { onJumpLine(line, reading) }", self._src())
+        self.assertIn(".opacity(context.jumpBlocked ? 0.35 : 1)", body)
         self.assertNotIn(".disabled(", body)
-        self.assertIn("LongPressGesture(minimumDuration: 0.45).onEnded { _ in\n                            onOpenLineSheet(index, line, reading)", body)
+        self.assertIn("LongPressGesture(minimumDuration: 0.45).onEnded { _ in\n                    onOpenSheet()", body)
+        self.assertIn("onOpenSheet: { onOpenLineSheet(index, line, reading) }", self._src())
 
     def test_hint_reads_error_instead_of_tap_jump(self) -> None:
         # 第一百零六关起：hint 改为 captionJumpHint（错误句 + 长按仍可打开句级底栏），仍不含「轻点跳转」承诺。
-        hint = '.accessibilityHint(captionJumpHint)'
+        hint = '.accessibilityHint(context.jumpHint)'
         self.assertIn(hint, self._node_button())
         self.assertIn(hint, self._line_button())
+        self.assertEqual(self._src().count("jumpHint: captionJumpHint"), 2)
 
     def test_old_unguarded_tap_is_caught(self) -> None:
         """证明能抓旧行为：旧分段按钮直接 onJumpNode，没有前置判断。"""
         body = self._node_button()
-        self.assertNotIn("Button {\n                            onJumpNode(node, reading)\n", body)
+        self.assertNotIn("Button {\n                    onJump()\n", body)
         line = self._line_button()
-        self.assertNotIn("Button {\n                        onJumpLine(line, reading)\n", line)
+        self.assertNotIn("Button {\n                onJump()\n", line)
 
     def test_sentence_sheet_non_play_actions_still_available(self) -> None:
         policy = (APP / "EpisodePresentationPolicy.swift").read_text(encoding="utf-8")
@@ -2431,7 +2451,8 @@ class CaptionsBlockedHintKeepsLongPressHundredSixth(unittest.TestCase):
 
     def test_both_caption_rows_use_combined_hint(self) -> None:
         src = self._src()
-        self.assertEqual(src.count(".accessibilityHint(captionJumpHint)"), 2)
+        self.assertEqual(src.count(".accessibilityHint(context.jumpHint)"), 2)
+        self.assertEqual(src.count("jumpHint: captionJumpHint"), 2)
 
     def test_old_error_only_hint_is_caught(self) -> None:
         """证明能抓旧行为：第一百零五关的 `.accessibilityHint(captionJumpBlockedReason ?? …)` 不再存在。"""
@@ -2444,10 +2465,13 @@ class CaptionsBlockedHintKeepsLongPressHundredSixth(unittest.TestCase):
 
     def test_tap_guard_and_long_press_unchanged(self) -> None:
         src = self._src()
-        self.assertIn("guard !captionJumpBlocked else { return }\n                            onJumpNode(node, reading)", src)
-        self.assertIn("guard !captionJumpBlocked else { return }\n                        onJumpLine(line, reading)", src)
+        self.assertIn("guard !context.jumpBlocked else { return }\n                    onJump()", src)
+        self.assertIn("guard !context.jumpBlocked else { return }\n                onJump()", src)
+        self.assertIn("onJump: { onJumpNode(node, reading) }", src)
+        self.assertIn("onJump: { onJumpLine(line, reading) }", src)
         self.assertIn("onOpenNodeSheet(node, reading, true)", src)
         self.assertIn("onOpenLineSheet(index, line, reading)", src)
+        self.assertEqual(src.count("jumpBlocked: captionJumpBlocked"), 2)
 
 
 class CaptionsTipNoTapJumpOnPlayerErrorHundredSeventh(unittest.TestCase):
@@ -2479,8 +2503,9 @@ class CaptionsTipNoTapJumpOnPlayerErrorHundredSeventh(unittest.TestCase):
 
     def test_rows_still_buttons_when_seekable(self) -> None:
         src = self.PLAYER.read_text(encoding="utf-8")
-        self.assertIn("                    if nodesSeekable {\n                        Button {", src)
-        self.assertIn("                if linesSeekable, let seconds = line.seekSeconds {\n                    Button {", src)
+        self.assertIn("            if nodesSeekable {\n                Button {", src)
+        self.assertIn("        if let seconds = seekSeconds {\n            Button {", src)
+        self.assertIn("seekSeconds: linesSeekable ? line.seekSeconds : nil", src)
 
     def test_policy_has_long_press_only_sentences(self) -> None:
         policy = self.POLICY.read_text(encoding="utf-8")
@@ -2539,17 +2564,21 @@ class CaptionsTapJumpBlockedWhenPlayerNotCurrentHundredNinth(unittest.TestCase):
 
     def test_tap_opacity_tip_use_blocked(self) -> None:
         src = self._src()
-        self.assertEqual(src.count("guard !captionJumpBlocked else { return }"), 2)
-        self.assertEqual(src.count(".opacity(captionJumpBlocked ? 0.35 : 1)"), 2)
+        self.assertEqual(src.count("guard !context.jumpBlocked else { return }"), 2)
+        self.assertEqual(src.count(".opacity(context.jumpBlocked ? 0.35 : 1)"), 2)
+        self.assertEqual(src.count("jumpBlocked: captionJumpBlocked"), 2)
         self.assertIn("canSeekNodes: nodesSeekable && !captionJumpBlocked,", src)
         self.assertIn("canSeekLines: linesSeekable && !captionJumpBlocked,", src)
 
     def test_rows_not_disabled_long_press_kept(self) -> None:
         src = self._src()
-        start = src.index("                    if nodesSeekable {\n                        Button {")
-        node = src[start:src.index("if isActive {\n                            Button {", start)]
-        self.assertNotIn(".disabled(", node)
-        self.assertIn("onOpenNodeSheet(node, reading, true)", node)
+        node_src = src[src.index("struct CaptionNodeRow: View, Equatable {"):src.index("struct CaptionLineRow: View, Equatable {")]
+        start = node_src.index("            if nodesSeekable {\n                Button {")
+        node = node_src[start:node_src.index("if isActive {\n                    Button {", start)]
+        disabled_mods = [ln for ln in node.splitlines() if ".disabled(" in ln and not ln.lstrip().startswith("//")]
+        self.assertEqual(disabled_mods, [])
+        self.assertIn("onOpenSheet(true)", node)
+        self.assertIn("onOpenSheet: { onOpenNodeSheet(node, reading, $0) }", src)
 
     def test_hint_without_reason_drops_tap_jump_only(self) -> None:
         src = self._src()
@@ -2572,7 +2601,7 @@ class CaptionsBlockedOpacityDirectionHundredTenth(unittest.TestCase):
     三元两个结果没跟着对调，写成了 `.opacity(captionJumpBlocked ? 1 : 0.35)`。
     captionJumpBlocked 为真表示挡住：正常能播、播放器就是本集时字幕正文反而变灰；
     播放器有错误或还没切到本集、轻点不跳时反而正常亮度。
-    新：`.opacity(captionJumpBlocked ? 0.35 : 1)`——挡住时 0.35，能跳时 1。
+    新：`.opacity(context.jumpBlocked ? 0.35 : 1)`——挡住时 0.35，能跳时 1。
     轻点 guard !captionJumpBlocked、提示条 && !captionJumpBlocked、长按不变。"""
 
     PLAYER = APP / "PlayerView.swift"
@@ -2582,15 +2611,18 @@ class CaptionsBlockedOpacityDirectionHundredTenth(unittest.TestCase):
 
     def test_blocked_is_dim_unblocked_is_full(self) -> None:
         src = self._src()
-        self.assertEqual(src.count(".opacity(captionJumpBlocked ? 0.35 : 1)"), 2)
+        self.assertEqual(src.count(".opacity(context.jumpBlocked ? 0.35 : 1)"), 2)
+        self.assertEqual(src.count("jumpBlocked: captionJumpBlocked"), 2)
 
     def test_reversed_opacity_is_caught(self) -> None:
         """证明能抓写反：第一百零九关的反写法 `.opacity(captionJumpBlocked ? 1 : 0.35)` 不得出现。"""
         self.assertNotIn(".opacity(captionJumpBlocked ? 1 : 0.35)", self._src())
+        self.assertNotIn(".opacity(context.jumpBlocked ? 1 : 0.35)", self._src())
 
     def test_tap_guard_and_tip_direction_unchanged(self) -> None:
         src = self._src()
-        self.assertEqual(src.count("guard !captionJumpBlocked else { return }"), 2)
+        self.assertEqual(src.count("guard !context.jumpBlocked else { return }"), 2)
+        self.assertEqual(src.count("jumpBlocked: captionJumpBlocked"), 2)
         self.assertIn("canSeekNodes: nodesSeekable && !captionJumpBlocked,", src)
         self.assertIn("canSeekLines: linesSeekable && !captionJumpBlocked,", src)
         self.assertNotIn(".disabled(captionJumpBlocked", src)
@@ -2655,7 +2687,9 @@ class GuidePointJumpBlockedWhenPlayerNotCurrentHundredTwelfth(unittest.TestCase)
 
     def _jump_button(self) -> str:
         src = self._src()
-        start = src.index("                Button {\n                    jumpRefused = !jump(row)")
+        row_src = src[src.index("struct GuideTimelineRow: View, Equatable {"):]
+        start = row_src.index("                Button {\n                    onJump()")
+        src = row_src
         return src[start:src.index('.accessibilityIdentifier("point-listen-', start) + 320]
 
     def test_blocked_includes_not_current_only_when_player_wired(self) -> None:
@@ -2679,7 +2713,7 @@ class GuidePointJumpBlockedWhenPlayerNotCurrentHundredTwelfth(unittest.TestCase)
         player = self.PLAYER.read_text(encoding="utf-8")
         start = player.index("                    ExtractDetailSection(\n                        episode: episode,")
         self.assertIn("onJumpViewpoint: onJumpViewpoint", player[start:start + 300])
-        start = player.index("                EpisodeGuidePane(\n                    episode: episode,")
+        start = player.index("                    EpisodeGuidePane(\n                        episode: episode,")
         guide = player[start:player.index("\n                )", start)]
         self.assertIn("canJump: readingBindingValid && availability.canSeekEpisodeRuntime", guide)
         self.assertIn("guard readingBindingValid, let seconds = viewpoint.tStart", guide)
@@ -3121,11 +3155,13 @@ class CaptionJumpBlockedReasonNotStaleWhenPlayerNotCurrentHundredNineteenth(unit
         hint_body = self._prop_body("    private var captionJumpHint: String {")
         self.assertIn("guard let reason = captionJumpBlockedReason else {", hint_body)
         self.assertIn('return captionJumpBlocked ? "长按仍可打开句级底栏。" : "轻点跳转，长按打开句级底栏"', hint_body)
-        self.assertEqual(src.count(".accessibilityHint(captionJumpHint)"), 2)
+        self.assertEqual(src.count(".accessibilityHint(context.jumpHint)"), 2)
+        self.assertEqual(src.count("jumpHint: captionJumpHint"), 2)
 
     def test_opacity_direction_and_no_row_disabled_unchanged(self) -> None:
         src = self._src()
-        self.assertEqual(src.count(".opacity(captionJumpBlocked ? 0.35 : 1)"), 2)
+        self.assertEqual(src.count(".opacity(context.jumpBlocked ? 0.35 : 1)"), 2)
+        self.assertEqual(src.count("jumpBlocked: captionJumpBlocked"), 2)
         self.assertNotIn(".opacity(captionJumpBlocked ? 1 : 0.35)", src)
         self.assertIn("canSeekNodes: nodesSeekable && !captionJumpBlocked,", src)
         self.assertIn("canSeekLines: linesSeekable && !captionJumpBlocked,", src)

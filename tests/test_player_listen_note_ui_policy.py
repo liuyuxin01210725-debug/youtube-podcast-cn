@@ -151,7 +151,7 @@ class PlayerModelWiringTests(unittest.TestCase):
         origin_idx = seek_to.index("self.podcastProgress.noteTrustedOrigin(landed, fromSeek: true)")
         self.assertLess(reset_idx, origin_idx)
 
-        checkpoint_fn = self._slice_function(source, "func checkpoint(wasPlaying: Bool? = nil, allowNearEndFinish: Bool = false)")
+        checkpoint_fn = self._slice_function(source, "func checkpoint(wasPlaying: Bool? = nil, allowNearEndFinish: Bool = false, periodic: Bool = false)")
         self.assertIn("podcastProgress.persistPlayhead(", checkpoint_fn)
         self.assertIn("podcastProgress.shouldFinishNearEnd(playhead: playhead, duration: duration)", checkpoint_fn)
         self.assertNotIn("podcastProgress.observe(", checkpoint_fn)
