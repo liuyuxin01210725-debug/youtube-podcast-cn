@@ -33,10 +33,24 @@ struct PlayerReading {
             return start
         }
 
-        func matchesPointListen(needle: Data, start rowStart: Decimal, end rowEnd: Decimal) -> Bool {
-            guard isSeekable,
-                  let start = start.flatMap(Self.pointListenDecimal),
-                  let end = end.flatMap(Self.pointListenDecimal),
+        #if DEBUG || os(macOS)
+        private static let decimalLock = NSLock()
+        nonisolated(unsafe) private static var decimalChecks = 0
+        static var decimalCheckCountForTesting: Int { decimalLock.withLock { decimalChecks } }
+        static func resetDecimalCheckCountForTesting() { decimalLock.withLock { decimalChecks = 0 } }
+        #endif
+
+        func matchesPointListen(needle: Data, start rowStart: Decimal, end rowEnd: Decimal,
+                                approxStart: Double? = nil, approxEnd: Double? = nil) -> Bool {
+            guard isSeekable, let rawStart = start, let rawEnd = end,
+                  rawStart.isFinite, rawEnd.isFinite else { return false }
+            if let approxStart, abs(rawStart - approxStart) > 0.06 { return false }
+            if let approxEnd, abs(rawEnd - approxEnd) > 0.06 { return false }
+            #if DEBUG || os(macOS)
+            Self.decimalLock.withLock { Self.decimalChecks += 1 }
+            #endif
+            guard let start = Self.pointListenDecimal(rawStart),
+                  let end = Self.pointListenDecimal(rawEnd),
                   abs(start - rowStart) <= Self.pointListenTolerance,
                   abs(end - rowEnd) <= Self.pointListenTolerance else { return false }
             // Literal UTF-8 matching preserves code points even inside an extended grapheme cluster.
@@ -216,7 +230,7 @@ struct PlayerReading {
             paragraphByNodeID[node.id] = lines.firstIndex { line in
                 // Skip distant lines before doing the exact decimal and UTF-8 checks.
                 guard let seconds = line.seekSeconds, abs(seconds - start) < 1 else { return false }
-                return line.matchesPointListen(needle: needle, start: window.start, end: window.end)
+                return line.matchesPointListen(needle: needle, start: window.start, end: window.end, approxStart: start, approxEnd: end)
             }
         }
     }

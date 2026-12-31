@@ -183,8 +183,10 @@ struct PlayerView: View {
                     openNodeSentenceSheet(node, in: reading, fromLongPress: true)
                 },
                 onRetry: {
-                    library.reload()
-                    openEpisode(force: true)
+                    Task {
+                        await library.reloadAsync()
+                        openEpisode(force: true)
+                    }
                 },
                 page: $page, pageReady: $pageReady, choosingSpeed: $choosingSpeed,
                 onScrubSeek: { seconds in
@@ -699,7 +701,7 @@ struct PlayerView: View {
             knownTranscriptHash: extracts.lastObservedTranscriptHash(for: episode) ?? reading.transcriptBodyHash
         )
         if refusal != nil {
-            extracts.load(episode: episode)
+            extracts.loadAsync(episode: episode)
         }
         return refusal == nil
     }
@@ -883,7 +885,8 @@ struct PlayerView: View {
                 if episode.isChineseOriginal {
                     if player.isCurrent(episode) { player.pause() }
                     pageReady = false
-                    library.reload()
+                    await library.reloadAsync()
+                    guard isLive() else { return }
                     openEpisode(force: true)
                 }
                 return

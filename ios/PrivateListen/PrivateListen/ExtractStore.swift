@@ -131,6 +131,8 @@ final class ExtractStore: ObservableObject {
     private var badgeURL: URL? { supportRoot?.appendingPathComponent("PrivateListenBadgeCache/badges-v1.json") }
     private let badgeQueue = DispatchQueue(label: "PrivateListen.badges", qos: .utility)
     private var fullReloadTask: Task<Void, Never>?
+    private var fullReloadKeys: Set<String> = []
+    private var incrementalTasks: [String: Task<Void, Never>] = [:]
     private var fullReloadSeq: UInt64 = 0
     private var episodeTasks: [String: Task<Void, Never>] = [:]
     private var episodeSeq: [String: UInt64] = [:]
@@ -243,11 +245,25 @@ final class ExtractStore: ObservableObject {
         }
     }
 
+    func syncEpisodesAsync(_ episodes: [Episode]) {
+        syncOriginalVerificationAsync(episodes)
+        let missing = episodes.filter { episode in
+            let key = episode.mediaKey
+            return !episode.declaresChineseOriginal && Self.eligible(episode)
+                && verifiedBadges[key] == nil && episodeTasks[key] == nil
+                && incrementalTasks[key] == nil && !fullReloadKeys.contains(key)
+        }
+        guard !missing.isEmpty else { return }
+        let task = schedule(missing, full: nil, mayUnblock: true)
+        for episode in missing { incrementalTasks[episode.mediaKey] = task }
+    }
+
     private func prepare(_ episode: Episode) {
         let key = episode.mediaKey
         if !episode.allowsExtraction {
             revoke(key)
         } else if !Self.eligible(episode) {
+            incrementalTasks[key] = nil
             episodeTasks.removeValue(forKey: key)?.cancel()
             episodeSeq[key, default: 0] &+= 1
             setDisplayedBadge(nil, for: key)
@@ -258,6 +274,11 @@ final class ExtractStore: ObservableObject {
         episodes.forEach { prepare($0) }
         fullReloadTask?.cancel()
         fullReloadSeq &+= 1
+        fullReloadKeys = Set(episodes.map(\.mediaKey))
+        // Supersede only overlapping incremental reads. A shared batch can still serve other keys.
+        for key in fullReloadKeys where incrementalTasks.removeValue(forKey: key) != nil {
+            episodeSeq[key, default: 0] &+= 1
+        }
         fullReloadTask = schedule(episodes, full: fullReloadSeq, mayUnblock: true)
     }
 
@@ -272,6 +293,7 @@ final class ExtractStore: ObservableObject {
         prepare(episode)
         let key = episode.mediaKey
         guard episode.allowsExtraction, mayUnblock || !blockedOriginals.contains(key) else { return }
+        incrementalTasks[key] = nil
         episodeTasks[key]?.cancel()
         episodeSeq[key, default: 0] &+= 1
         episodeTasks[key] = schedule([episode], full: nil, mayUnblock: mayUnblock)
@@ -286,6 +308,7 @@ final class ExtractStore: ObservableObject {
         let root = supportRoot
         return Task.detached(priority: .utility) { [weak self] in
             var reads: [BadgeRead] = []
+            var lastCommit = ContinuousClock.now
             for episode in episodes where episode.allowsExtraction && episode.pendingTranscript == nil {
                 guard !Task.isCancelled else { return }
                 let key = episode.mediaKey
@@ -294,10 +317,32 @@ final class ExtractStore: ObservableObject {
                     await self?.invalidate(key, sequence: sequences[key], full: full)
                 }
                 reads.append(read)
+                if reads.count == 8 || lastCommit.duration(to: .now) >= .milliseconds(1500) {
+                    await self?.commit(reads, full: full, sequences: sequences, memory: memory,
+                                       observed: observed, mayUnblock: mayUnblock)
+                    reads.removeAll(keepingCapacity: true)
+                    lastCommit = .now
+                }
             }
             guard !Task.isCancelled else { return }
-            await self?.commit(reads, full: full, sequences: sequences, memory: memory,
-                               observed: observed, mayUnblock: mayUnblock)
+            if !reads.isEmpty {
+                await self?.commit(reads, full: full, sequences: sequences, memory: memory,
+                                   observed: observed, mayUnblock: mayUnblock)
+            }
+            await self?.finishReads(episodes, full: full, sequences: sequences)
+        }
+    }
+
+    private func finishReads(_ episodes: [Episode], full: UInt64?, sequences: [String: UInt64]) {
+        if let full {
+            if full == fullReloadSeq { fullReloadKeys.removeAll() }
+            return
+        }
+        for episode in episodes {
+            let key = episode.mediaKey
+            guard sequences[key] == episodeSeq[key] else { continue }
+            episodeTasks[key] = nil
+            incrementalTasks[key] = nil
         }
     }
 
@@ -357,12 +402,21 @@ final class ExtractStore: ObservableObject {
                     // A missing cache is safe. The next cold load validates from scratch.
                 }
             }
+            #if DEBUG
+            if let badgeBatchForTesting {
+                badgeQueue.sync {}
+                badgeBatchForTesting()
+            }
+            #endif
         }
     }
 
     #if DEBUG
+    var badgeBatchForTesting: (() -> Void)?
+
     func waitForBadgesForTesting() async {
         await fullReloadTask?.value
+        for task in incrementalTasks.values { await task.value }
         for task in episodeTasks.values { await task.value }
         badgeQueue.sync {}
     }
@@ -394,6 +448,7 @@ final class ExtractStore: ObservableObject {
 
     private func revoke(_ key: String) {
         setDisplayedBadge(nil, for: key)
+        incrementalTasks[key] = nil
         episodeTasks.removeValue(forKey: key)?.cancel()
         episodeSeq[key, default: 0] &+= 1
         if blockedOriginals.insert(key).inserted {
@@ -565,6 +620,25 @@ final class ExtractStore: ObservableObject {
         guard allowsExtraction(episode), episode.pendingTranscript == nil, !episode.isTextReading else { return }
         guard duration > 1, seconds >= max(0, duration - 15) else { return }
         observeTranscript(for: episode)
+        finishLight(episode, disk: readPacket(for: episode))
+    }
+
+    func maybeLightOnFinishedAsync(episode: Episode, seconds: Double, duration: Double) async {
+        guard allowsExtraction(episode), episode.pendingTranscript == nil, !episode.isTextReading,
+              duration > 1, seconds >= max(0, duration - 15) else { return }
+        let key = episode.mediaKey
+        let prior = observedTranscriptFingerprints[key]
+        let (hash, disk) = await Task.detached(priority: .utility) { [supportRoot] in
+            let hash = Self.transcriptBodyFingerprint(for: episode)
+            return (hash, Self.readPacket(for: episode, root: supportRoot, hash: hash ?? prior))
+        }.value
+        guard !Task.isCancelled, allowsExtraction(episode),
+              observedTranscriptFingerprints[key] == prior || observedTranscriptFingerprints[key] == hash else { return }
+        if let hash { observedTranscriptFingerprints[key] = hash }
+        finishLight(episode, disk: disk)
+    }
+
+    private func finishLight(_ episode: Episode, disk: ExtractionPacket?) {
         if let existing = packet(for: episode.mediaKey) {
             if existing.mode != .light, ExtractDisplay.isShowable(existing) {
                 rememberIfShowable(episode.mediaKey, existing)
@@ -574,7 +648,7 @@ final class ExtractStore: ObservableObject {
             if existing.status == .queued || existing.status == .running { return }
             if existing.mode == .light, existing.status == .ready { return }
         }
-        if let disk = readPacket(for: episode), disk.mode != .light, ExtractDisplay.isShowable(disk) {
+        if let disk, disk.mode != .light, ExtractDisplay.isShowable(disk) {
             rememberIfShowable(episode.mediaKey, disk)
             packets[episode.mediaKey] = disk
             return
@@ -585,7 +659,7 @@ final class ExtractStore: ObservableObject {
             return
         }
         packets[episode.mediaKey] = light
-        save(light, episode: episode)
+        savePrepared(light, episode: episode, onDisk: disk)
     }
 
     /// 详情「本集改主题重抽」。
@@ -812,9 +886,12 @@ final class ExtractStore: ObservableObject {
 
     private func save(_ packet: ExtractionPacket, episode: Episode) {
         guard allowsExtraction(episode) else { return }
-        let id = episode.mediaKey
         observeTranscript(for: episode)
-        let onDisk = readPacket(for: episode)
+        savePrepared(packet, episode: episode, onDisk: readPacket(for: episode))
+    }
+
+    private func savePrepared(_ packet: ExtractionPacket, episode: Episode, onDisk: ExtractionPacket?) {
+        let id = episode.mediaKey
         let remembered = lastKnownReady[id]
         if ExtractDisplay.blocksFileWrite(disk: onDisk, remembered: remembered, incoming: packet) {
             if let onDisk { rememberIfShowable(id, onDisk) }

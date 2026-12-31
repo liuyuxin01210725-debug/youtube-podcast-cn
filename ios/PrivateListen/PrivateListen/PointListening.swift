@@ -418,7 +418,7 @@ enum PointListening {
         }
         let needle = Data(TranscriptFingerprint.removingPythonWhitespace(span).utf8)
         guard !needle.isEmpty, seekableLines.contains(where: {
-            $0.matchesPointListen(needle: needle, start: window.start, end: window.end)
+            $0.matchesPointListen(needle: needle, start: window.start, end: window.end, approxStart: start, approxEnd: end)
         }) else { return rowNotJumpableLabel }
         return nil
     }

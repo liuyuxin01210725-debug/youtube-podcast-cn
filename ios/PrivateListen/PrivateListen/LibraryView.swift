@@ -79,16 +79,16 @@ struct LibraryView: View {
                                                          persistMode: player?.isPeriodicCheckpointInProgress == true ? .background : .immediate)
                     if finished {
                         Task { @MainActor in
-                            extracts.maybeLightOnFinished(episode: episode, seconds: seconds, duration: duration)
+                            await extracts.maybeLightOnFinishedAsync(episode: episode, seconds: seconds, duration: duration)
                         }
                     }
                     return newlyFinished
                 }
-                if !library.hasLoadedOnce {
-                    library.reload()
+                Task {
+                    if !library.hasLoadedOnce { await library.reloadAsync() }
+                    extracts.reloadAllAsync(episodes: library.episodes)
+                    sanitizeFilter()
                 }
-                extracts.reloadAllAsync(episodes: library.episodes)
-                sanitizeFilter()
             }
             .task(id: library.hasLoadedOnce) {
                 if library.hasLoadedOnce {
@@ -104,9 +104,7 @@ struct LibraryView: View {
                 if phase == .active {
                     guard wasInactiveOrBackground else { return }
                     wasInactiveOrBackground = false
-                    library.reload()
-                    extracts.reloadAllAsync(episodes: library.episodes)
-                    sanitizeFilter()
+                    Task { await refreshLibrary() }
                 } else {
                     wasInactiveOrBackground = true
                     player.checkpoint()
@@ -146,7 +144,7 @@ struct LibraryView: View {
                 )
             }
             .onReceive(library.$episodes) { episodes in
-                extracts.syncOriginalVerificationAsync(episodes)
+                extracts.syncEpisodesAsync(episodes)
                 player.revokeUnavailableEpisode(in: episodes, resumeAt: library.resumeSeconds(for:))
             }
             .task(id: scenePhase) {
@@ -154,8 +152,7 @@ struct LibraryView: View {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(library.waitingOnCloud ? 8 : 60))
                     if Task.isCancelled { break }
-                    library.reload()
-                    extracts.reloadAllAsync(episodes: library.episodes)
+                    await refreshLibrary()
                 }
             }
             .navigationDestination(for: Episode.self) { episode in
@@ -510,11 +507,11 @@ struct LibraryView: View {
         .scrollContentBackground(.hidden)
         .background(WarmPaperColor.bgPaper)
         .environment(\.defaultMinListRowHeight, 0)
-        .refreshable { refreshLibrary() }
+        .refreshable { await refreshLibrary() }
     }
 
-    private func refreshLibrary() {
-        library.reload()
+    private func refreshLibrary() async {
+        await library.reloadAsync()
         extracts.reloadAllAsync(episodes: library.episodes)
         sanitizeFilter()
     }
@@ -791,7 +788,7 @@ struct LibraryView: View {
         case .showUnfinished, .searchAll:
             filter = LibraryShelf.defaultChip
         case .retry:
-            refreshLibrary()
+            Task { await refreshLibrary() }
         }
     }
 

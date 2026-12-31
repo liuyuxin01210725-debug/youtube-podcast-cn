@@ -19,3 +19,10 @@ Edge 渲染的请求身份、计数口径及校准边界见 [Edge 渲染证据](
 Gemini 优先方向、DeepSeek 回退、禁止自动切换与失败自动重发，以及同一 job 按段接续的规则见 [t636 翻译供应方偏好](t636-translation-provider-preference.md)。
 
 逐段说话人确认与短音听核凭证规则见 [t644 逐段说话人确认凭证](t644-segment-review-evidence.md)。
+
+## 新节目与滑动回归（2026-12-31）
+
+- 新节目发布前轻量核对译稿 `t_start/t_end` 单调有效，确认没有重复推送大文件。此项为流程核对，不增设拒发规则。
+- 运行 `make test-scroll-regress`。独立方案逐项验证 P1 的 16 项和 AR1–AR7，缺项、失败、跳过或无法读取测试结果均阻断。模拟器结果一律标注「待真机冒烟」。
+- 真机签包必须走 `scripts/shengjian_sign_iphoneos.py` 或 `make shengjian-sign-iphoneos`。签包前自动运行滑动门禁，提升 CURRENT 和宣称可听时只认官方 `build-record.json`，核对 `scroll_gate.passed == true`、同一完整源码 SHA、包路径和四探针实测证据。
+- 手动直接运行 `xcodebuild` 能绕过签包脚本，仓库无法技术拦截。此类包不得提升或宣称可听。现有 CURRENT 摘要文件不能代替上述构建记录核对。

@@ -1,7 +1,7 @@
 PYTHON := $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; else echo python3; fi)
 
 .PHONY: test test-public test-podcast test-translation-offline test-tts test-extract-display test-continue-ux test-point-listen test-player-listen-note-ui test-books shengjian-source-gate shengjian-before-claim-ready
-.PHONY: shengjian-require-remote-tip shengjian-sign-iphoneos shengjian-build-gate test-shengjian-build-audio
+.PHONY: test-scroll-regress shengjian-require-remote-tip shengjian-sign-iphoneos shengjian-build-gate test-shengjian-build-audio
 
 test: test-public test-podcast test-translation-offline test-tts test-extract-display test-continue-ux test-point-listen test-player-listen-note-ui test-books test-shengjian-build-audio shengjian-source-gate
 	@$(PYTHON) -m unittest tests.test_studio_server tests.test_studio_inbox tests.test_studio_books tests.test_studio_ads tests.test_studio_progress tests.test_studio_push_iphone tests.test_studio_lenses tests.test_studio_articles tests.test_studio_extract
@@ -232,7 +232,7 @@ test-point-listen:
 # 声间装机 / 宣称可听前必须跑。没有平台/编译器则失败，不能跳过；真机 UI 四连另验。
 export SHENGJIAN_REMOTE_TIP
 shengjian-before-claim-ready shengjian-require-remote-tip: override SHENGJIAN_REMOTE_TIP := $(or $(value TIP),$(value SHA))
-shengjian-before-claim-ready:
+shengjian-before-claim-ready: test-scroll-regress
 	@bash attention/shengjian-pre-claim-ready.sh
 	@SHENGJIAN_REQUIRE_SWIFTC=1 $(MAKE) test-library-snapshot test-continue-ux test-extract-display test-point-listen test-player-listen-note-ui test-books
 	@echo "声间：装机/宣称可听前检查通过（继续播放旅程 + 听后感 + mock 不冒充 ready）。"
@@ -268,12 +268,15 @@ test-book-preinstall:
 
 # 声间官方 iphoneos 签包入口。必须走门禁：干净工作区 + 安全分支远端 tip。
 # 不更新 dist/CURRENT。OUTPUT 必须是隔离目录。
+test-scroll-regress:
+	@$(PYTHON) scripts/shengjian_scroll_gate.py --cwd .
+
 shengjian-build-gate:
-	@$(PYTHON) scripts/shengjian_build_gate.py --cwd .
+	@$(PYTHON) scripts/shengjian_build_gate.py --cwd . $(if $(BRANCH),--branch $(BRANCH),)
 
 shengjian-sign-iphoneos:
 	@test -n "$(OUTPUT)" || (echo "Set OUTPUT to an isolated directory; this entry never writes CURRENT" >&2; exit 2)
-	@$(PYTHON) scripts/shengjian_sign_iphoneos.py --output "$(OUTPUT)" --cwd . $(if $(EXPECTED_SHA),--expected-sha $(EXPECTED_SHA),)
+	@$(PYTHON) scripts/shengjian_sign_iphoneos.py --output "$(OUTPUT)" --cwd . $(if $(BRANCH),--branch $(BRANCH),) $(if $(EXPECTED_SHA),--expected-sha $(EXPECTED_SHA),)
 
 test-shengjian-build-audio:
-	@$(PYTHON) -m unittest tests.test_shengjian_build_gate tests.test_shengjian_sign_iphoneos tests.test_shengjian_library_snapshot tests.test_shengjian_audio_preflight tests.test_shengjian_publish_hooks
+	@$(PYTHON) -m unittest tests.test_shengjian_build_gate tests.test_shengjian_scroll_gate tests.test_shengjian_sign_iphoneos tests.test_shengjian_library_snapshot tests.test_shengjian_audio_preflight tests.test_shengjian_publish_hooks

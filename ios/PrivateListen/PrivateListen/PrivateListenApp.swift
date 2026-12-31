@@ -3,7 +3,7 @@ import SwiftUI
 @main
 struct PrivateListenApp: App {
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var library = LibraryStore()
+    @StateObject private var library = LibraryStore(loadLibraryOnInit: false)
     @StateObject private var books = BookStore()
     @StateObject private var player = PlayerModel()
     @StateObject private var extracts = ExtractStore()
@@ -37,6 +37,7 @@ struct PrivateListenApp: App {
                 .preferredColorScheme(.light)
                 .tint(WarmPaperColor.accentPrimary)
                 .task {
+                    await library.restoreAndReloadAsync()
                     #if DEBUG
                     guard !DebugSyntheticEpisodeRoute.requested(), !DebugBilingualFixtureRoute.requested(), !DebugListenPicksFixtureRoute.requested() else { return }
                     #endif
@@ -52,7 +53,7 @@ struct PrivateListenApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     guard phase == .active else { return }
-                    library.refreshLocalLibraryOnActivation()
+                    Task { await library.refreshLocalLibraryOnActivationAsync() }
                 }
         }
     }

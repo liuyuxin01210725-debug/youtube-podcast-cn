@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from shengjian_build_gate import SAFE_BRANCH
+from shengjian_scroll_gate import ScrollGateError, REQUIRED_TEST_IDENTIFIERS, evidence
 from shengjian_sign_iphoneos import (
     SignError,
     sign_iphoneos,
@@ -22,6 +23,10 @@ from shengjian_current_promote import PromoteError, promote, read_current
 
 
 TZ = ZoneInfo('Asia/Shanghai')
+
+
+def passed_gate(*, repo, expected_sha):
+    return evidence([(name, 'Passed') for name in REQUIRED_TEST_IDENTIFIERS], expected_sha)
 
 
 def git(cwd, *args):
@@ -66,6 +71,26 @@ def write_fake_app(directory, *, short_sha, build_timestamp, bundle='com.liuyuxi
 
 
 class SignEntryTests(unittest.TestCase):
+    def test_gate_rejects_before_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / 'repo'
+            repo.mkdir()
+            sha = init_ready_repo(repo)
+            out = Path(tmp) / 'out'
+            calls = []
+            for change in [None, {'source_full_sha': '0' * 40}, {'required_missing': ['missing']},
+                           {'skipped': 1}, {'passed': False}, {'executed': 22}, {'failed': 1}]:
+                def gate(**kw):
+                    if change is None:
+                        raise ScrollGateError('failed')
+                    return {**passed_gate(**kw), **change}
+
+                with self.subTest(change=change), self.assertRaises(SignError):
+                    sign_iphoneos(repo, out, expected_sha=sha, scroll_gate_fn=gate,
+                                  xcodebuild_fn=lambda **kw: calls.append(kw))
+                self.assertEqual(calls, [])
+                self.assertFalse(out.exists())
+
     def test_wall_clock_is_not_author_date(self):
         when = datetime(2026, 11, 22, 20, 40, 15, tzinfo=TZ)
         stamp = wall_clock_timestamp(when)
@@ -86,7 +111,7 @@ class SignEntryTests(unittest.TestCase):
                 raise AssertionError('xcodebuild must not run on a dirty tree')
 
             with self.assertRaises(SignError) as ctx:
-                sign_iphoneos(repo, Path(raw) / 'out', xcodebuild_fn=builder)
+                sign_iphoneos(repo, Path(raw) / 'out', scroll_gate_fn=passed_gate, xcodebuild_fn=builder)
             self.assertIn('不干净', str(ctx.exception))
             self.assertEqual(called['n'], 0)
 
@@ -97,25 +122,25 @@ class SignEntryTests(unittest.TestCase):
             head = init_ready_repo(repo)
             out = Path(raw) / 'out'
             with self.assertRaises(SignError):
-                sign_iphoneos(repo, out, expected_sha='deadbeef', xcodebuild_fn=lambda **k: None)
+                sign_iphoneos(repo, out, expected_sha='deadbeef', scroll_gate_fn=passed_gate, xcodebuild_fn=lambda **k: None)
             with self.assertRaises(SignError):
-                sign_iphoneos(repo, out, expected_sha='0' * 40, xcodebuild_fn=lambda **k: None)
+                sign_iphoneos(repo, out, expected_sha='0' * 40, scroll_gate_fn=passed_gate, xcodebuild_fn=lambda **k: None)
             with self.assertRaises(SignError):
-                sign_iphoneos(repo, out, skip_xcodebuild=True)
+                sign_iphoneos(repo, out, skip_xcodebuild=True, scroll_gate_fn=passed_gate)
             when = datetime(2026, 11, 22, 21, 0, 0, tzinfo=TZ)
 
             def bad_product(*, repo, derived, full_sha, short_sha, build_timestamp):
                 return write_fake_app(derived, short_sha=short_sha, build_timestamp=build_timestamp, bundle='com.example.wrong')
 
             with self.assertRaises(SignError) as ctx:
-                sign_iphoneos(repo, out, expected_sha=head, now=when, xcodebuild_fn=bad_product)
+                sign_iphoneos(repo, out, expected_sha=head, now=when, scroll_gate_fn=passed_gate, xcodebuild_fn=bad_product)
             self.assertIn('产品标识不符', str(ctx.exception))
 
             def missing_stamp(*, repo, derived, full_sha, short_sha, build_timestamp):
                 return write_fake_app(derived, short_sha=short_sha, build_timestamp='$(BUILD_TIMESTAMP)')
 
             with self.assertRaises(SignError) as ctx:
-                sign_iphoneos(repo, out, expected_sha=head, now=when, xcodebuild_fn=missing_stamp)
+                sign_iphoneos(repo, out, expected_sha=head, now=when, scroll_gate_fn=passed_gate, xcodebuild_fn=missing_stamp)
             self.assertIn('BUILD_TIMESTAMP', str(ctx.exception))
 
     def test_current_output_rejected_and_success_does_not_touch_current(self):
@@ -127,7 +152,7 @@ class SignEntryTests(unittest.TestCase):
             live.mkdir()
             (live / 'CURRENT-iphoneos').symlink_to(live / 'old-package')
             with self.assertRaises(SignError):
-                sign_iphoneos(repo, live / 'CURRENT-iphoneos', expected_sha=head, xcodebuild_fn=lambda **k: None)
+                sign_iphoneos(repo, live / 'CURRENT-iphoneos', expected_sha=head, scroll_gate_fn=passed_gate, xcodebuild_fn=lambda **k: None)
             when = datetime(2026, 11, 22, 21, 11, 11, tzinfo=TZ)
             isolated = Path(raw) / 'isolated-out'
 
@@ -138,9 +163,11 @@ class SignEntryTests(unittest.TestCase):
                 return write_fake_app(derived, short_sha=short_sha, build_timestamp=build_timestamp)
 
             record = sign_iphoneos(
-                repo, isolated, expected_sha=head, now=when, xcodebuild_fn=ok,
+                repo, isolated, expected_sha=head, now=when, scroll_gate_fn=passed_gate, xcodebuild_fn=ok,
             )
             self.assertTrue(record['ready'])
+            self.assertEqual(record['scroll_gate']['source_full_sha'], head)
+            self.assertTrue(record['scroll_gate']['passed'])
             self.assertFalse(record['current_updated'])
             self.assertEqual(record['source_full_sha'], head)
             self.assertEqual(record['build_timestamp'], wall_clock_timestamp(when))
@@ -155,6 +182,7 @@ class IsolatedCurrentTests(unittest.TestCase):
         rec = folder / 'build-record.json'
         rec.write_text(json.dumps({
             'source_full_sha': 'a' * 40,
+            'scroll_gate': passed_gate(repo=None, expected_sha='a' * 40),
             'package_binary_sha256': 'b' * 64,
             'build_timestamp': '2026-11-22 21:11:11 +0800 Asia/Shanghai',
             'build_timestamp_is_git_authordate': False,
@@ -162,6 +190,24 @@ class IsolatedCurrentTests(unittest.TestCase):
             'git_short_sha': 'a' * 12,
         }), encoding='utf-8')
         return rec
+
+    def test_promote_rejects_missing_or_invalid_scroll_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = root / 'new.app'
+            package.mkdir()
+            for change in [None, {'passed': False}, {'skipped': 1}, {'failed': 1}, {'executed': 0},
+                           {'required_missing': ['absent']}, {'source_full_sha': 'c' * 40}]:
+                record = self._record(root, package)
+                data = json.loads(record.read_text())
+                if change is None:
+                    del data['scroll_gate']
+                else:
+                    data['scroll_gate'].update(change)
+                record.write_text(json.dumps(data))
+                with self.subTest(change=change), self.assertRaises(PromoteError):
+                    promote(current_root=root, record_path=record, install_succeeded=True, verified=True)
+                self.assertIsNone(read_current(root))
 
     def test_promote_requires_real_install_and_keeps_old_on_fault(self):
         with tempfile.TemporaryDirectory() as raw:

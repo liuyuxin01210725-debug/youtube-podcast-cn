@@ -29,6 +29,13 @@ def read_record(path):
             raise PromoteError(f'构建记录缺 {key}，不得伪 ready、不得提升 CURRENT')
     if data.get('build_timestamp_is_git_authordate'):
         raise PromoteError('构建时间是 Git AuthorDate，拒绝提升 CURRENT')
+    gate = data.get('scroll_gate')
+    if not (isinstance(gate, dict) and gate.get('passed') is True
+            and gate.get('source_full_sha') == data['source_full_sha']
+            and gate.get('failed') == 0 and gate.get('skipped') == 0
+            and type(gate.get('executed')) is int and gate['executed'] >= 1
+            and gate.get('required_missing') == []):
+        raise PromoteError('滑动回归证据缺失、未通过或源码 SHA 不一致，拒绝提升 CURRENT')
     return data
 
 

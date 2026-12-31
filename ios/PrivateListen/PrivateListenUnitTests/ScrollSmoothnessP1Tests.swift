@@ -522,8 +522,16 @@ final class ScrollSmoothnessP1Tests: XCTestCase {
         var reading = await PlayerReading.load(e)
         reading.prepareDisplay()
         let player = PlayerModel()
-        player.open(e, resumeAt: 0, autoplay: false)
+        // A fresh simulator can deliver AVPlayer's initial zero after the first synthetic tick.
+        // Establish a real paused landing on line 0 before measuring the 0 -> 1 transition.
+        player.open(e, resumeAt: 3.3, autoplay: false)
         defer { player.pause() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !player.debugPositionTrusted && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(player.debugPositionTrusted)
+        XCTAssertNil(player.errorText)
         player.applyObservedTimeUpdate(seconds: 3.3, itemDuration: 90, isPlaying: false)
         let pane = EpisodeCaptionsPane(episode: e, player: player, reading: reading,
             availability: PlaybackAvailability(isPlayable: true, isAudioCurrent: true),
@@ -546,6 +554,7 @@ final class ScrollSmoothnessP1Tests: XCTestCase {
         let controller = host(pane)
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertEqual(Set(renders.keys), Set(0..<5))
+        XCTAssertEqual(reading.activeCaptionAnchor(at: player.clock.seconds, duration: 90), "paragraph-0")
         renders.removeAll()
         player.applyObservedTimeUpdate(seconds: 18.6, itemDuration: 90, isPlaying: false)
         try await Task.sleep(for: .milliseconds(120))

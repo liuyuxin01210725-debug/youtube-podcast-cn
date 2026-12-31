@@ -21,7 +21,7 @@ struct ExtractDetailSection: View {
                 canJump: canJump,
                 transcriptHash: extracts.lastObservedTranscriptHash(for: episode),
                 filterStarredOnly: $filterStarredOnly,
-                onRefusedJump: { extracts.load(episode: episode) },
+                onRefusedJump: { extracts.loadAsync(episode: episode) },
                 onJumpViewpoint: onJumpViewpoint
             )
         } else if !hasSummaryLine {

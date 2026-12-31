@@ -70,25 +70,27 @@ if "player.checkpoint()" not in disappear:
 model = read("PlayerModel.swift")
 if "playheadToPersist" not in model:
     fail("离开播放器没有把真实播放头写入 ListenMark")
-if "guard !clipSuppressListenMark else { return }" not in model:
+if "guard !clipSuppressListenMark, positionTrusted else { return false }" not in model:
     fail("听这段仍必须拦住 checkpoint")
 if "PlayerPlaybackPolicy.shouldRestartFromBeginning" not in model:
     fail("播放到终点再点播放必须走重头开播策略")
-if "PlayerPlaybackPolicy.progressAfterSeek" not in model:
+if "PlayerPlaybackPolicy.sanitizedSeekLanding(" not in model or "podcastProgress.noteTrustedOrigin(landed, fromSeek: true)" not in model:
     fail("seek 落地后不能再让旧终点时钟盖掉 0")
 if model.count("PlayerPlaybackPolicy.didLandSeek(") < 2:
     fail("续听与主动定位都必须验证实际落点")
 if "self?.handleTimeUpdate()" not in model:
     fail("播放周期回调必须使用当前 AVPlayer 时钟")
-if "podcastProgress.beginPlayback(at: player.currentTime().seconds)" not in model or \
-        "guard let currentID, podcastProgress.observe(seconds: liveClock) else { return }" not in model:
+if "PlayerPlaybackPolicy.playbackStartAnchor(" not in model or "podcastProgress.beginPlayback(at: startAnchor)" not in model or \
+        "podcastProgress.observeTimeUpdate(seconds: seconds, isPlaying: isPlaying || player.rate > 0)" not in model:
     fail("播客必须等真实播放时钟推进才回写进度")
-if "onProgress?(currentID, current, duration, podcastCheckpointCompletion) == true" not in model:
+if not all(term in model for term in (
+        "podcastProgress.shouldFinishNearEnd(playhead: playhead, duration: duration)",
+        "onProgress(currentID, current, duration, finishedNearEnd)", "onProgress?(currentID, current, duration, true)")):
     fail("本轮点段进入已听后，后续进度不能被当成复听")
 library_view = read("LibraryView.swift")
-if "library.remember(episode: episode, seconds: seconds, duration: duration, finished: finished)" not in library_view:
+if "library.remember(episode: episode, seconds: seconds, duration: duration, finished: finished, persistMode:" not in " ".join(library_view.split()):
     fail("播放的完成状态没有传给资料库")
-if "player.resetPodcastProgress(for: episode)" not in library_view:
+if "player.resetPodcastProgress(for: episode)" not in player:
     fail("手动标已听必须阻止播放器还写回已清除的复听游标")
 
 policy = read("PlayerPlaybackPolicy.swift")
@@ -116,7 +118,12 @@ if "revealEndToken" not in note_src:
     fail("长听后感重开要能露出文末（revealEndToken）")
 if "listenNotes.saveDraft(episodeId: loadedEpisodeId" not in note_src:
     fail("听后感草稿必须按加载的集写回本地存储")
-if ".onDisappear {\n            commitTask?.cancel()\n            _ = commit()" not in note_src:
+leave = note_src.split("func leave(store: ListenNoteStore)", 1)[-1].split("func saveQuote", 1)[0]
+if ("player.leaveDraft(for: episode.id, store: listenNotes)" not in disappear
+        or "draft.leave(store: store)" not in model
+        or "commitTask?.cancel()" not in leave
+        or "guard let id = loadedEpisodeId, editedDraft, !store.isReadOnly" not in leave
+        or "store.saveDraft(episodeId: id, text: draftText, tags: tags)" not in leave):
     fail("离开听后感时必须立即保存，不能只等待防抖任务")
 read("ListenNoteStore.swift")
 if "ListenNoteEditorPolicy.shouldMoveCaretToEndOnFocus" not in read("ListenNoteEditor.swift"):

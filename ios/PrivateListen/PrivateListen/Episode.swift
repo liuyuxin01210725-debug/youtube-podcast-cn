@@ -103,6 +103,12 @@ struct Episode: Identifiable, Hashable {
             && legacyCompanions == other.legacyCompanions
     }
 
+    func hasSameCatalogState(as other: Episode) -> Bool {
+        hasSamePlayerPresentationAndVerificationState(as: other)
+            && guests == other.guests && lensIds == other.lensIds
+            && createdAt == other.createdAt && cachedPlayableAtLoad == other.cachedPlayableAtLoad
+    }
+
     func matchesMedia(_ other: Episode) -> Bool {
         mediaKey == other.mediaKey && audioURL == other.audioURL
     }

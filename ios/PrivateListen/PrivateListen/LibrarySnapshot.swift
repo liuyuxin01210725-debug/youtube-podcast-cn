@@ -366,12 +366,32 @@ final class RevisionAssetVerifier: @unchecked Sendable {
     }
     #endif
 
+    #if DEBUG || os(macOS)
+    private static let streamLock = NSLock()
+    nonisolated(unsafe) private static var streamCount = 0
+    nonisolated(unsafe) private static var streamOnMain = false
+    static var streamDigestCountForTesting: Int { streamLock.withLock { streamCount } }
+    static var streamDigestOnMainThreadForTesting: Bool { streamLock.withLock { streamOnMain } }
+    static func resetStreamDigestProbeForTesting() {
+        streamLock.withLock {
+            streamCount = 0
+            streamOnMain = false
+        }
+    }
+    #endif
+
     static func streamDigestAndSize(
         of url: URL,
         chunkSize: Int = 1_048_576,
         checkCancellation: Bool = false
     ) throws -> (digest: String, byteCount: Int) {
         if checkCancellation { try Task.checkCancellation() }
+        #if DEBUG || os(macOS)
+        streamLock.withLock {
+            streamCount += 1
+            streamOnMain = streamOnMain || Thread.isMainThread
+        }
+        #endif
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hash = SHA256()

@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from shengjian_scroll_gate import REQUIRED_TEST_IDENTIFIERS, ScrollGateError, require_scroll_gate
 from shengjian_build_gate import (
     SAFE_BRANCH,
     BuildGateError,
@@ -186,6 +187,7 @@ def sign_iphoneos(
     runner=None,
     now=None,
     xcodebuild_fn=None,
+    scroll_gate_fn=None,
     skip_xcodebuild=False,
 ):
     output = Path(output)
@@ -201,6 +203,16 @@ def sign_iphoneos(
     except BuildGateError as exc:
         raise SignError(str(exc)) from exc
     full_sha = tip['head']
+    try:
+        gate = (scroll_gate_fn or require_scroll_gate)(repo=repo, expected_sha=full_sha)
+    except ScrollGateError as exc:
+        raise SignError(f'滑动回归门禁未通过: {exc}') from exc
+    if not (isinstance(gate, dict) and gate.get('passed') is True
+            and gate.get('source_full_sha') == full_sha
+            and gate.get('failed') == 0 and gate.get('skipped') == 0
+            and type(gate.get('executed')) is int and gate['executed'] >= len(REQUIRED_TEST_IDENTIFIERS)
+            and gate.get('required_missing') == []):
+        raise SignError('滑动回归证据不完整或源码 SHA 不匹配')
     short_sha = full_sha[:12]
     build_timestamp = wall_clock_timestamp(now)
     derived = default_derived(output)
@@ -232,6 +244,7 @@ def sign_iphoneos(
         'branch': tip['branch'],
         'remote': tip['remote'],
         'source_full_sha': full_sha,
+        'scroll_gate': gate,
         'git_short_sha': short_sha,
         'build_timestamp': build_timestamp,
         'build_timestamp_zone': 'Asia/Shanghai',

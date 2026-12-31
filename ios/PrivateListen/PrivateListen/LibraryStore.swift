@@ -144,6 +144,10 @@ final class LibraryStore: ObservableObject {
     private var inFlightEpisodeVerifications: [String: VerificationFlight] = [:]
 
     #if DEBUG || os(macOS)
+    #if DEBUG
+    var beforeReloadPublishForTesting: (() async -> Void)?
+    var ingestActiveForTesting: Bool { ingestStateLock.withLock { ingestActive } }
+    #endif
     var verifierForTesting: RevisionAssetVerifier { revisionVerifier }
     #endif
 
@@ -156,7 +160,10 @@ final class LibraryStore: ObservableObject {
     private let ossPuller: OSSEpisodePuller
     private var ossPullTask: Task<Void, Never>?
     /// In-process ingest lock. Must not live in UserDefaults: a crash would stick it.
-    private var ingestBusy = false
+    nonisolated private let ingestQueue = DispatchQueue(label: "com.privatelisten.library.ingest", qos: .userInitiated)
+    nonisolated private let ingestStateLock = NSLock()
+    nonisolated(unsafe) private var ingestActive = false
+    private var reloadGeneration: UInt64 = 0
 
     private let injectedRevisionAudioSHAByMediaKey: [String: String]
     private var revisionAudioSHAByMediaKey: [String: String]
@@ -736,7 +743,8 @@ final class LibraryStore: ObservableObject {
         reload()
     }
 
-    func reload() {
+    private func beginReload() -> URL? {
+        reloadGeneration &+= 1
         if let folderURL {
             if FileManager.default.isReadableFile(atPath: folderURL.path) || scopeHeld {
                 flushPending()
@@ -763,74 +771,129 @@ final class LibraryStore: ObservableObject {
             catalogLoadFailed = true
             waitingOnCloud = false
             hasLoadedOnce = true
-            return
+            return nil
         }
 
-        let loaded = Self.loadEpisodesWithSpecs(
-            from: root,
-            localCopy: folderURL == nil,
-            verifier: revisionVerifier,
-            mode: .lightweight
-        )
-        if loaded.result.accepted {
-            lastSnapshot = (root, loaded.result.episodes)
-            catalogLoadFailed = false
-            revisionSpecsByKey = loaded.specsByKey
-            collectRevisionAudioEvidence(in: loaded.result.episodes)
-            pruneInFlightVerifications(keepingKeys: Set(loaded.specsByKey.keys))
-        } else {
-            catalogLoadFailed = true
-            if lastSnapshot?.root != root {
-                revisionSpecsByKey = [:]
-                revisionAudioSHAByMediaKey = injectedRevisionAudioSHAByMediaKey
-                previousAudioChecks = [:]
-                pruneInFlightVerifications(keepingKeys: [])
-            } else if var snapshot = lastSnapshot {
-                // Recheck cached stamps before publishing a fallback to extract readers.
-                for index in snapshot.episodes.indices {
-                    let episode = snapshot.episodes[index]
-                    if episode.originalVerified && !isEpisodeVerified(episode) {
-                        snapshot.episodes[index].originalVerified = false
+        return root
+    }
+
+    private struct PreparedReload {
+        let accepted: Bool
+        let waiting: Bool
+        let episodes: [Episode]
+        let specs: [String: RevisionSpec]
+        let audioSHA: [String: String]
+        let signature: VerificationSignature
+    }
+
+    // Capture only immutable inputs. Playback and Continue bookkeeping stay live during I/O.
+    private func reloadWork(root: URL) -> @Sendable () -> PreparedReload {
+        let localCopy = folderURL == nil
+        let fallback = lastSnapshot?.root == root ? lastSnapshot?.episodes : nil
+        let oldSpecs = fallback == nil ? [:] : revisionSpecsByKey
+        let oldChecks = fallback == nil ? [:] : previousAudioChecks
+        let oldSHA = fallback == nil ? injectedRevisionAudioSHAByMediaKey : revisionAudioSHAByMediaKey
+        return { [revisionVerifier, progress, injectedRevisionAudioSHAByMediaKey] in
+            let loaded = Self.loadEpisodesWithSpecs(from: root, localCopy: localCopy,
+                                                    verifier: revisionVerifier, mode: .lightweight)
+            let accepted = loaded.result.accepted
+            var episodes = accepted ? loaded.result.episodes : fallback ?? []
+            let revisionSpecsByKey = accepted ? loaded.specsByKey : oldSpecs
+            var previousAudioChecks = accepted ? [:] : oldChecks
+            var revisionAudioSHAByMediaKey = accepted ? injectedRevisionAudioSHAByMediaKey : oldSHA
+            if accepted {
+                for episode in episodes {
+                    let key = episode.mediaKey
+                    guard let spec = revisionSpecsByKey[key],
+                          let declaredSHA = spec.revision.files["output.mp3"] else { continue }
+                    if revisionAudioSHAByMediaKey[key] == nil,
+                       case .verified = revisionVerifier.lightweightStatus(episode.audioURL, digest: declaredSHA) {
+                        revisionAudioSHAByMediaKey[key] = declaredSHA
                     }
+                    let path = spec.revision.previousPath
+                    guard progress[key] == nil,
+                          path.hasPrefix("objects/") || path.hasPrefix("revisions/\(episode.id)/"),
+                          let revision = path.split(separator: "/").last,
+                          EpisodeID.isRevisionDigest(String(revision)) else { continue }
+                    let previousKey = "\(episode.id).\(revision)"
+                    guard progress[previousKey] != nil, injectedRevisionAudioSHAByMediaKey[previousKey] == nil,
+                          let expectedSHA = Self.normalizedAudioSHA(injectedRevisionAudioSHAByMediaKey[key] ?? declaredSHA)
+                    else { continue }
+                    previousAudioChecks[key] = PreviousAudioCheck(path: path, mediaKey: previousKey, expectedSHA: expectedSHA)
                 }
-                lastSnapshot = snapshot
             }
-        }
-        let visible = lastSnapshot?.root == root ? lastSnapshot?.episodes ?? [] : []
-        visibleByID = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
-        episodes = visible
-        waitingOnCloud = loaded.result.waiting || visible.contains { $0.downloading }
-        adoptLegacyListenMarks(in: visible)
-        hasLoadedOnce = true
-        if lastSnapshot?.root == root {
-            scheduleBackgroundVerification(root: root, episodes: visible)
-        } else {
-            cancelBackgroundVerification()
+            func verified(_ episode: Episode) -> Bool {
+                Self.isEpisodeVerified(episode, specs: revisionSpecsByKey, checks: previousAudioChecks,
+                                       verifier: revisionVerifier)
+            }
+            if !accepted {
+                for index in episodes.indices where episodes[index].originalVerified && !verified(episodes[index]) {
+                    episodes[index].originalVerified = false
+                }
+            }
+            let pending = episodes.filter {
+                $0.unavailableReason == nil && !$0.downloading && $0.mediaRevision != nil
+                    && revisionSpecsByKey[$0.mediaKey] != nil && !verified($0)
+            }
+            var fingerprintsByMediaKey: [String: [String: RevisionAssetVerifier.FileFingerprint?]] = [:]
+            for ep in pending {
+                guard let spec = revisionSpecsByKey[ep.mediaKey] else { continue }
+                var fileMap: [String: RevisionAssetVerifier.FileFingerprint?] = [:]
+                for name in spec.revision.files.keys {
+                    let asset = try? LibrarySnapshot.path(name, in: spec.folder)
+                    fileMap[name] = asset.flatMap { revisionVerifier.fingerprint(of: $0) }
+                }
+                fingerprintsByMediaKey[ep.mediaKey] = fileMap
+            }
+            let signature = VerificationSignature(
+                root: root, fingerprintsByMediaKey: fingerprintsByMediaKey, previousAudioChecks: previousAudioChecks
+            )
+            return PreparedReload(accepted: accepted, waiting: loaded.result.waiting, episodes: episodes,
+                                  specs: revisionSpecsByKey, audioSHA: revisionAudioSHAByMediaKey, signature: signature)
         }
     }
 
-    private func collectRevisionAudioEvidence(in episodes: [Episode]) {
-        revisionAudioSHAByMediaKey = injectedRevisionAudioSHAByMediaKey
-        previousAudioChecks = [:]
-        for episode in episodes {
-            let key = episode.mediaKey
-            guard let spec = revisionSpecsByKey[key],
-                  let declaredSHA = spec.revision.files["output.mp3"] else { continue }
-            if revisionAudioSHAByMediaKey[key] == nil,
-               case .verified = revisionVerifier.lightweightStatus(episode.audioURL, digest: declaredSHA) {
-                revisionAudioSHAByMediaKey[key] = declaredSHA
-            }
-            let path = spec.revision.previousPath
-            guard progress[key] == nil,
-                  path.hasPrefix("objects/") || path.hasPrefix("revisions/\(episode.id)/"),
-                  let revision = path.split(separator: "/").last,
-                  EpisodeID.isRevisionDigest(String(revision)) else { continue }
-            let previousKey = "\(episode.id).\(revision)"
-            guard progress[previousKey] != nil, injectedRevisionAudioSHAByMediaKey[previousKey] == nil,
-                  let expectedSHA = Self.normalizedAudioSHA(injectedRevisionAudioSHAByMediaKey[key] ?? declaredSHA)
-            else { continue }
-            previousAudioChecks[key] = PreviousAudioCheck(path: path, mediaKey: previousKey, expectedSHA: expectedSHA)
+    func reload() {
+        guard let root = beginReload() else { return }
+        publishReload(reloadWork(root: root)())
+    }
+
+    func restoreAndReloadAsync() async {
+        restore()
+        await reloadAsync()
+    }
+
+    func reloadAsync() async {
+        guard let root = beginReload() else { return }
+        let generation = reloadGeneration
+        let localCopy = folderURL == nil
+        let work = reloadWork(root: root)
+        let prepared = await Task.detached(priority: .utility, operation: work).value
+        #if DEBUG
+        await beforeReloadPublishForTesting?()
+        #endif
+        guard generation == reloadGeneration, localCopy == (folderURL == nil),
+              (folderURL ?? documentsLibraryURL())?.standardizedFileURL == root.standardizedFileURL else { return }
+        publishReload(prepared)
+    }
+
+    private func publishReload(_ prepared: PreparedReload) {
+        let root = prepared.signature.root
+        let visible = prepared.episodes
+        if prepared.accepted || lastSnapshot?.root == root { lastSnapshot = (root, visible) }
+        catalogLoadFailed = !prepared.accepted
+        revisionSpecsByKey = prepared.specs
+        previousAudioChecks = prepared.signature.previousAudioChecks
+        revisionAudioSHAByMediaKey = prepared.audioSHA
+        pruneInFlightVerifications(keepingKeys: Set(prepared.specs.keys))
+        visibleByID = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
+        if episodes.count != visible.count || !zip(episodes, visible).allSatisfy({ $0.hasSameCatalogState(as: $1) }) {
+            episodes = visible
         }
+        waitingOnCloud = prepared.waiting || visible.contains { $0.downloading }
+        adoptLegacyListenMarks(in: visible)
+        hasLoadedOnce = true
+        scheduleBackgroundVerification(signature: prepared.signature, episodes: visible)
     }
 
     func waitForVerification() async {
@@ -840,15 +903,22 @@ final class LibraryStore: ObservableObject {
     }
 
     func isEpisodeVerified(_ episode: Episode) -> Bool {
+        Self.isEpisodeVerified(episode, specs: revisionSpecsByKey, checks: previousAudioChecks, verifier: revisionVerifier)
+    }
+
+    nonisolated private static func isEpisodeVerified(
+        _ episode: Episode, specs: [String: RevisionSpec], checks: [String: PreviousAudioCheck],
+        verifier: RevisionAssetVerifier
+    ) -> Bool {
         if episode.unavailableReason != nil || episode.mediaRevision == nil {
             return true
         }
         if episode.declaresChineseOriginal && !episode.originalVerified { return false }
-        if previousAudioChecks[episode.mediaKey] != nil { return false }
-        guard let spec = revisionSpecsByKey[episode.mediaKey] else {
+        if checks[episode.mediaKey] != nil { return false }
+        guard let spec = specs[episode.mediaKey] else {
             return !episode.declaresChineseOriginal
         }
-        return Self.assetsAreCurrent(episode, spec: spec, verifier: revisionVerifier)
+        return Self.assetsAreCurrent(episode, spec: spec, verifier: verifier)
     }
 
     #if os(iOS)
@@ -961,13 +1031,8 @@ final class LibraryStore: ObservableObject {
         verificationGeneration &+= 1
     }
 
-    private func scheduleBackgroundVerification(root: URL, episodes: [Episode]) {
-        let pending = episodes.filter { episode in
-            episode.unavailableReason == nil && !episode.downloading
-                && episode.mediaRevision != nil
-                && revisionSpecsByKey[episode.mediaKey] != nil
-                && !isEpisodeVerified(episode)
-        }
+    private func scheduleBackgroundVerification(signature: VerificationSignature, episodes: [Episode]) {
+        let pending = episodes.filter { signature.fingerprintsByMediaKey[$0.mediaKey] != nil }
         guard !pending.isEmpty else {
             cancelBackgroundVerification()
             return
@@ -975,19 +1040,6 @@ final class LibraryStore: ObservableObject {
         let continueIDs = Set(continueEntries(in: episodes).map(\.id))
         let orderedPending = pending.filter { continueIDs.contains($0.id) }
             + pending.filter { !continueIDs.contains($0.id) }
-        var fingerprintsByMediaKey: [String: [String: RevisionAssetVerifier.FileFingerprint?]] = [:]
-        for ep in orderedPending {
-            guard let spec = revisionSpecsByKey[ep.mediaKey] else { continue }
-            var fileMap: [String: RevisionAssetVerifier.FileFingerprint?] = [:]
-            for name in spec.revision.files.keys {
-                let asset = try? LibrarySnapshot.path(name, in: spec.folder)
-                fileMap[name] = asset.flatMap { revisionVerifier.fingerprint(of: $0) }
-            }
-            fingerprintsByMediaKey[ep.mediaKey] = fileMap
-        }
-        let signature = VerificationSignature(
-            root: root, fingerprintsByMediaKey: fingerprintsByMediaKey, previousAudioChecks: previousAudioChecks
-        )
         if verificationTask != nil,
            let active = activeVerificationSignature,
            active.covers(signature) {
@@ -1241,19 +1293,20 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    /// The Documents catalog switch is serialized with reads and other commits
-    /// on the main actor. The caller supplies snapshot bytes and the expected
+    /// The Documents catalog switch shares the ingest writer lock. The caller supplies snapshot bytes and the expected
     /// digest of the existing file, after delivering immutable objects.
     /// A nil digest expects no existing file.
     @discardableResult
     func commitLocalSnapshot(_ data: Data, expecting expectedSHA256: String?) throws -> String {
         guard let root = documentsLibraryURL() else { throw LibrarySnapshotError.invalidPath }
-        let digest = try Self.commitSnapshot(data, expecting: expectedSHA256, in: root)
+        let digest = try serialIngest { _ in
+            try Self.commitSnapshot(data, expecting: expectedSHA256, in: root)
+        }
         reload()
         return digest
     }
 
-    private static func commitSnapshot(_ data: Data, expecting expectedSHA256: String?, in root: URL) throws -> String {
+    nonisolated private static func commitSnapshot(_ data: Data, expecting expectedSHA256: String?, in root: URL) throws -> String {
         let incoming = try LibrarySnapshot(data)
         let listing = try LibrarySnapshot.path("library.json", in: root)
         func catalogBytes() throws -> Data? {
@@ -1395,7 +1448,7 @@ final class LibraryStore: ObservableObject {
         loadEpisodesWithSpecs(from: root, localCopy: localCopy, verifier: RevisionAssetVerifier(), mode: verification).result
     }
 
-    private static func loadEpisodesWithSpecs(
+    nonisolated private static func loadEpisodesWithSpecs(
         from root: URL,
         localCopy: Bool,
         verifier: RevisionAssetVerifier,
@@ -1420,7 +1473,7 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    private static func resolve(
+    nonisolated private static func resolve(
         _ snapshot: LibrarySnapshot,
         from root: URL,
         localCopy: Bool,
@@ -1567,7 +1620,7 @@ final class LibraryStore: ObservableObject {
         return (episodes, specsByKey)
     }
 
-    private static func readData(_ url: URL) -> Data? {
+    nonisolated private static func readData(_ url: URL) -> Data? {
         let coordinator = NSFileCoordinator()
         var result: Data?
         var error: NSError?
@@ -1660,6 +1713,16 @@ extension JSONDecoder {
 
 
 extension LibraryStore {
+    func refreshLocalLibraryOnActivationAsync() async {
+        consumeOSSBridgeBootstrapIfPresent()
+        ossConfig.applyPackagedBridgeBaseURLIfNeeded()
+        do { try await consumePushStagingAsync() }
+        catch { recordActivationFailure("consume-push-staging", error: error) }
+        do { try await migrateLegacyLibraryAsync() }
+        catch { recordActivationFailure("migrate-legacy", error: error) }
+        triggerOSSPullIfConfigured()
+    }
+
     func refreshLocalLibraryOnActivation() {
         consumeOSSBridgeBootstrapIfPresent()
         ossConfig.applyPackagedBridgeBaseURLIfNeeded()
@@ -1737,37 +1800,40 @@ extension LibraryStore {
         guard ossPuller.shouldAttemptNow(configFingerprint: fingerprint) else { return }
         guard let baseURL = ossConfig.bridgeBaseURL, let token = ossConfig.bridgeToken else { return }
 
-        var skipIDs = Set<String>()
-        var localLegacyPlayableIDs = Set<String>()
-        var localRevisions: [String: (sha256: String, timestamp: Date?)] = [:]
-        var repairableAudioDigests: [String: String] = [:]
-        if let root = documentsLibraryURL(),
-           let listing = try? LibrarySnapshot.path("library.json", in: root),
-           let data = try? Data(contentsOf: listing),
-           let snapshot = try? LibrarySnapshot(data, allowInvalidRevisions: true) {
-            for (record, row) in zip(snapshot.records, snapshot.rows) {
-                guard let id = record.catalogID else { continue }
-                if let localRev = record.mediaRevision {
-                    localRevisions[id] = (sha256: localRev.sha256, timestamp: Self.revisionTimestamp(from: row))
-                }
-                let folder = try? LibrarySnapshot.path(record.mediaRevision?.path ?? "episodes/\(id)", in: root, directory: true)
-                let audioURL = folder.flatMap { try? LibrarySnapshot.path("output.mp3", in: $0) }
-                if let audioURL, LocalAudio.isPlayable(audioURL) {
-                    if record.mediaRevision == nil {
-                        skipIDs.insert(id)
-                        localLegacyPlayableIDs.insert(id)
-                    }
-                } else if let rev = record.mediaRevision, let audioHash = rev.files["output.mp3"] {
-                    repairableAudioDigests[id] = audioHash
-                } else {
-                    skipIDs.insert(id)
-                }
-            }
-        }
-
         let puller = ossPuller
         ossPullTask = Task { [weak self] in
             defer { self?.ossPullTask = nil }
+            let (skipIDs, localLegacyPlayableIDs, localRevisions, repairableAudioDigests) = await Task.detached(priority: .utility) {
+                var skipIDs = Set<String>()
+                var localLegacyPlayableIDs = Set<String>()
+                var localRevisions: [String: (sha256: String, timestamp: Date?)] = [:]
+                var repairableAudioDigests: [String: String] = [:]
+                let root = documentsDirectory.appendingPathComponent("中文播客私人库", isDirectory: true)
+                if let listing = try? LibrarySnapshot.path("library.json", in: root),
+                   let data = try? Data(contentsOf: listing),
+                   let snapshot = try? LibrarySnapshot(data, allowInvalidRevisions: true) {
+                    for (record, row) in zip(snapshot.records, snapshot.rows) {
+                        guard let id = record.catalogID else { continue }
+                        if let localRev = record.mediaRevision {
+                            localRevisions[id] = (sha256: localRev.sha256, timestamp: Self.revisionTimestamp(from: row))
+                        }
+                        let folder = try? LibrarySnapshot.path(record.mediaRevision?.path ?? "episodes/\(id)", in: root, directory: true)
+                        let audioURL = folder.flatMap { try? LibrarySnapshot.path("output.mp3", in: $0) }
+                        if let audioURL, LocalAudio.isPlayable(audioURL) {
+                            if record.mediaRevision == nil {
+                                skipIDs.insert(id)
+                                localLegacyPlayableIDs.insert(id)
+                            }
+                        } else if let rev = record.mediaRevision, let audioHash = rev.files["output.mp3"] {
+                            repairableAudioDigests[id] = audioHash
+                        } else {
+                            skipIDs.insert(id)
+                        }
+                    }
+                }
+                return (skipIDs, localLegacyPlayableIDs, localRevisions, repairableAudioDigests)
+            }.value
+            guard !Task.isCancelled else { return }
             let catalog: [OSSRemoteCatalogItem]
             do {
                 catalog = try await puller.fetchCatalog(baseURL: baseURL, token: token)
@@ -1827,7 +1893,7 @@ extension LibraryStore {
                     )
                     defer { try? FileManager.default.removeItem(at: package.cleanupRoot) }
                     if Task.isCancelled { break }
-                    _ = try self?.commitOSSPulledEpisode(package)
+                    _ = try await self?.commitOSSPulledEpisodeAsync(package)
                 } catch is CancellationError {
                     break
                 } catch {
@@ -1837,143 +1903,175 @@ extension LibraryStore {
         }
     }
 
-    @discardableResult
-    func commitOSSPulledEpisode(_ package: OSSPulledEpisodePackage) throws -> Bool {
-        try serialIngest {
-            guard folderURL == nil else { return false }
-            let libraryRoot = try ensureDocumentsLibrary()
-            let listing = try LibrarySnapshot.path("library.json", in: libraryRoot)
-            let fm = FileManager.default
-            let before: Data?
-            do {
-                before = try Data(contentsOf: listing)
-            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                before = nil
-            }
-            if before == nil {
-                for subdir in ["episodes", "objects"] {
-                    let dir = libraryRoot.appendingPathComponent(subdir, isDirectory: true)
-                    if let contents = try? fm.contentsOfDirectory(atPath: dir.path).filter({ !$0.hasPrefix(".") }),
-                       !contents.isEmpty {
-                        throw LibrarySnapshotError.invalidCatalog
-                    }
-                }
-            }
-            let current = try before.map { try LibrarySnapshot($0) }
-            let existingIndex = current?.records.firstIndex(where: { $0.catalogID == package.id })
-            var previousPath = ""
+    private enum OSSCommitOutcome {
+        case committed, unchanged
+        case skipped(id: String, reason: String)
+    }
 
-            if let current, let existingIndex {
-                let existingRecord = current.records[existingIndex]
-                let existingFolder = try? LibrarySnapshot.path(
-                    existingRecord.mediaRevision?.path ?? "episodes/\(package.id)",
-                    in: libraryRoot,
-                    directory: true
-                )
-                let existingAudio = existingFolder.flatMap { try? LibrarySnapshot.path("output.mp3", in: $0) }
-                let localAudioPlayable = existingAudio.map { LocalAudio.isPlayable($0) } ?? false
-
-                if !localAudioPlayable,
-                   let localRevision = existingRecord.mediaRevision,
-                   let localAudioHash = localRevision.files["output.mp3"],
-                   localAudioHash == package.fileHashes["output.mp3"],
-                   let targetFolder = existingFolder {
-                    try installPulledObjectFiles(
-                        from: package.stagingFolder,
-                        into: targetFolder,
-                        expectedFiles: localRevision.files
-                    )
-                    reload()
-                    return true
-                }
-
-                guard let localRevision = existingRecord.mediaRevision else {
-                    recordOSSPullUpdateSkipped(id: package.id, reason: "unmanaged_local_episode")
-                    return false
-                }
-                guard package.hasDeclaredMediaRevision,
-                      !package.revision.isEmpty,
-                      package.revision != localRevision.sha256 else {
-                    return false
-                }
-                if let localTS = Self.revisionTimestamp(from: current.rows[existingIndex]),
-                   let remoteTS = package.declaredRevisionTimestamp,
-                   remoteTS < localTS {
-                    recordOSSPullUpdateSkipped(id: package.id, reason: "stale_remote_revision")
-                    return false
-                }
-                previousPath = localRevision.path
-            }
-
-            guard var incomingRow = try JSONSerialization.jsonObject(with: package.sanitizedRowData) as? [String: Any] else {
-                throw LibrarySnapshotError.invalidCatalog
-            }
-            let dest = try LibrarySnapshot.path("objects/\(package.revision)", in: libraryRoot, directory: true)
-            if fm.fileExists(atPath: dest.path) {
-                try verifyInstalledObjectFiles(in: dest, expectedFiles: package.fileHashes)
-            } else {
-                let partial = try LibrarySnapshot.path("objects/\(package.revision).partial", in: libraryRoot, directory: true)
-                if fm.fileExists(atPath: partial.path) {
-                    try fm.removeItem(at: partial)
-                }
-                try installPulledObjectFiles(from: package.stagingFolder, into: partial, expectedFiles: package.fileHashes)
-                try fm.moveItem(at: partial, to: dest)
-            }
-
-            incomingRow["id"] = package.id
-            incomingRow["file"] = "output.mp3"
-            incomingRow["media_revision"] = [
-                "sha256": package.revision,
-                "path": "objects/\(package.revision)",
-                "previous_path": previousPath,
-                "resume_policy": "reset_unmapped",
-                "files": package.fileHashes,
-            ]
-
-            var proposedRows = current?.rows ?? []
-            if let current, let existingIndex {
-                let existingRow = current.rows[existingIndex]
-                let preservedStateKeys = [
-                    "resume_seconds",
-                    "resume_sec",
-                    "position_seconds",
-                    "playback_progress",
-                    "starred",
-                    "is_starred",
-                    "favorite",
-                    "is_favorite",
-                ]
-                for key in preservedStateKeys {
-                    if let value = existingRow[key] {
-                        incomingRow[key] = value
-                    }
-                }
-                proposedRows[existingIndex] = incomingRow
-            } else {
-                proposedRows.append(incomingRow)
-            }
-            var object: [String: Any] = current?.object ?? [:]
-            object["episodes"] = proposedRows
-
-            let incoming = try LibrarySnapshot(try LibrarySnapshot.json(object))
-            let merged = try incoming.preservingExtensions(from: current)
-            let snapshot = try LibrarySnapshot(merged)
-            var book = snapshot.transactions
-            let generation = (current?.generation ?? 0) + 1
-            let parent = before.map(LibrarySnapshot.digest)
-            let txId = "oss-pull-\(package.id)-\(String(package.revision.prefix(12)))"
-            let requestDigest = LibrarySnapshot.digest(Data("\(txId)|\(package.revision)".utf8))
-            let body = try snapshot.stamped(generation: generation, parent: parent, transactions: [:])
-            let result = try LibrarySnapshot(body).bodyDigest()
-            book[txId] = CatalogTransaction(requestDigest: requestDigest, generation: generation, resultDigest: result)
-            let stamped = try snapshot.stamped(generation: generation, parent: parent, transactions: book)
-            let _ = try Self.commitSnapshot(stamped, expecting: parent, in: libraryRoot)
-            reload()
-            return true
+    private func didCommit(_ outcome: OSSCommitOutcome) -> Bool {
+        switch outcome {
+        case .committed: return true
+        case .unchanged: return false
+        case let .skipped(id, reason):
+            recordOSSPullUpdateSkipped(id: id, reason: reason)
+            return false
         }
     }
 
-    private static func revisionTimestamp(from row: [String: Any]) -> Date? {
+    @discardableResult
+    func commitOSSPulledEpisode(_ package: OSSPulledEpisodePackage) throws -> Bool {
+        let cloud = folderURL != nil
+        let outcome = try serialIngest {
+            try Self.commitOSSPulledEpisodeCore(package, documentsDirectory: $0, hasCloudFolder: cloud)
+        }
+        guard didCommit(outcome) else { return false }
+        reload()
+        return true
+    }
+
+    @discardableResult
+    func commitOSSPulledEpisodeAsync(_ package: OSSPulledEpisodePackage) async throws -> Bool {
+        let cloud = folderURL != nil
+        let outcome = try await queuedIngest {
+            try Self.commitOSSPulledEpisodeCore(package, documentsDirectory: $0, hasCloudFolder: cloud)
+        }
+        guard didCommit(outcome) else { return false }
+        await reloadAsync()
+        return true
+    }
+
+    nonisolated private static func commitOSSPulledEpisodeCore(
+        _ package: OSSPulledEpisodePackage, documentsDirectory: URL, hasCloudFolder: Bool
+    ) throws -> OSSCommitOutcome {
+        guard !hasCloudFolder else { return .unchanged }
+        let libraryRoot = try ensureDocumentsLibrary(documentsDirectory)
+        let listing = try LibrarySnapshot.path("library.json", in: libraryRoot)
+        let fm = FileManager.default
+        let before: Data?
+        do {
+            before = try Data(contentsOf: listing)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            before = nil
+        }
+        if before == nil {
+            for subdir in ["episodes", "objects"] {
+                let dir = libraryRoot.appendingPathComponent(subdir, isDirectory: true)
+                if let contents = try? fm.contentsOfDirectory(atPath: dir.path).filter({ !$0.hasPrefix(".") }),
+                   !contents.isEmpty {
+                    throw LibrarySnapshotError.invalidCatalog
+                }
+            }
+        }
+        let current = try before.map { try LibrarySnapshot($0) }
+        let existingIndex = current?.records.firstIndex(where: { $0.catalogID == package.id })
+        var previousPath = ""
+
+        if let current, let existingIndex {
+            let existingRecord = current.records[existingIndex]
+            let existingFolder = try? LibrarySnapshot.path(
+                existingRecord.mediaRevision?.path ?? "episodes/\(package.id)",
+                in: libraryRoot,
+                directory: true
+            )
+            let existingAudio = existingFolder.flatMap { try? LibrarySnapshot.path("output.mp3", in: $0) }
+            let localAudioPlayable = existingAudio.map { LocalAudio.isPlayable($0) } ?? false
+
+            if !localAudioPlayable,
+               let localRevision = existingRecord.mediaRevision,
+               let localAudioHash = localRevision.files["output.mp3"],
+               localAudioHash == package.fileHashes["output.mp3"],
+               let targetFolder = existingFolder {
+                try installPulledObjectFiles(
+                    from: package.stagingFolder,
+                    into: targetFolder,
+                    expectedFiles: localRevision.files
+                )
+                return .committed
+            }
+
+            guard let localRevision = existingRecord.mediaRevision else {
+                return .skipped(id: package.id, reason: "unmanaged_local_episode")
+            }
+            guard package.hasDeclaredMediaRevision,
+                  !package.revision.isEmpty,
+                  package.revision != localRevision.sha256 else {
+                return .unchanged
+            }
+            if let localTS = Self.revisionTimestamp(from: current.rows[existingIndex]),
+               let remoteTS = package.declaredRevisionTimestamp,
+               remoteTS < localTS {
+                return .skipped(id: package.id, reason: "stale_remote_revision")
+            }
+            previousPath = localRevision.path
+        }
+
+        guard var incomingRow = try JSONSerialization.jsonObject(with: package.sanitizedRowData) as? [String: Any] else {
+            throw LibrarySnapshotError.invalidCatalog
+        }
+        let dest = try LibrarySnapshot.path("objects/\(package.revision)", in: libraryRoot, directory: true)
+        if fm.fileExists(atPath: dest.path) {
+            try verifyInstalledObjectFiles(in: dest, expectedFiles: package.fileHashes)
+        } else {
+            let partial = try LibrarySnapshot.path("objects/\(package.revision).partial", in: libraryRoot, directory: true)
+            if fm.fileExists(atPath: partial.path) {
+                try fm.removeItem(at: partial)
+            }
+            try installPulledObjectFiles(from: package.stagingFolder, into: partial, expectedFiles: package.fileHashes)
+            try fm.moveItem(at: partial, to: dest)
+        }
+
+        incomingRow["id"] = package.id
+        incomingRow["file"] = "output.mp3"
+        incomingRow["media_revision"] = [
+            "sha256": package.revision,
+            "path": "objects/\(package.revision)",
+            "previous_path": previousPath,
+            "resume_policy": "reset_unmapped",
+            "files": package.fileHashes,
+        ]
+
+        var proposedRows = current?.rows ?? []
+        if let current, let existingIndex {
+            let existingRow = current.rows[existingIndex]
+            let preservedStateKeys = [
+                "resume_seconds",
+                "resume_sec",
+                "position_seconds",
+                "playback_progress",
+                "starred",
+                "is_starred",
+                "favorite",
+                "is_favorite",
+            ]
+            for key in preservedStateKeys {
+                if let value = existingRow[key] {
+                    incomingRow[key] = value
+                }
+            }
+            proposedRows[existingIndex] = incomingRow
+        } else {
+            proposedRows.append(incomingRow)
+        }
+        var object: [String: Any] = current?.object ?? [:]
+        object["episodes"] = proposedRows
+
+        let incoming = try LibrarySnapshot(try LibrarySnapshot.json(object))
+        let merged = try incoming.preservingExtensions(from: current)
+        let snapshot = try LibrarySnapshot(merged)
+        var book = snapshot.transactions
+        let generation = (current?.generation ?? 0) + 1
+        let parent = before.map(LibrarySnapshot.digest)
+        let txId = "oss-pull-\(package.id)-\(String(package.revision.prefix(12)))"
+        let requestDigest = LibrarySnapshot.digest(Data("\(txId)|\(package.revision)".utf8))
+        let body = try snapshot.stamped(generation: generation, parent: parent, transactions: [:])
+        let result = try LibrarySnapshot(body).bodyDigest()
+        book[txId] = CatalogTransaction(requestDigest: requestDigest, generation: generation, resultDigest: result)
+        let stamped = try snapshot.stamped(generation: generation, parent: parent, transactions: book)
+        let _ = try Self.commitSnapshot(stamped, expecting: parent, in: libraryRoot)
+        return .committed
+    }
+
+    nonisolated private static func revisionTimestamp(from row: [String: Any]) -> Date? {
         let rev = row["media_revision"] as? [String: Any]
         let raw = (rev?["revised_at"] as? String) ?? (rev?["created_at"] as? String)
         return OSSLibraryClient.parseISO8601Date(raw)
@@ -2003,7 +2101,7 @@ extension LibraryStore {
         }
     }
 
-    private func verifyInstalledObjectFiles(in folder: URL, expectedFiles: [String: String]) throws {
+    nonisolated private static func verifyInstalledObjectFiles(in folder: URL, expectedFiles: [String: String]) throws {
         for (name, sha) in expectedFiles {
             let file = try LibrarySnapshot.path(name, in: folder)
             let computed = try RevisionAssetVerifier.streamDigestAndSize(of: file)
@@ -2013,7 +2111,7 @@ extension LibraryStore {
         }
     }
 
-    private func installPulledObjectFiles(
+    nonisolated private static func installPulledObjectFiles(
         from sourceFolder: URL,
         into destFolder: URL,
         expectedFiles: [String: String]
@@ -2061,64 +2159,101 @@ extension LibraryStore {
         }
     }
 
-    /// Serial ingest / migration / recovery. Synchronous on the main actor so a
-    /// mid-function await cannot re-enter the coordinator. USB is not opened here.
     @discardableResult
     func consumePushStaging(fault: IngestFault = .none) throws -> [IngestReceipt] {
-        try serialIngest {
-            guard let documentsDirectory else { return [] }
-            let stagingRoot = documentsDirectory.appendingPathComponent(PushStaging.stagingName, isDirectory: true)
-            var names = (try? FileManager.default.contentsOfDirectory(atPath: stagingRoot.path)) ?? []
-            names.sort()
-            var receipts: [IngestReceipt] = []
-            var firstFailure: Error?
-            for name in names where EpisodeID.isSafe(name) {
-                let ready = stagingRoot.appendingPathComponent(name).appendingPathComponent(PushStaging.readyName)
-                guard FileManager.default.isReadableFile(atPath: ready.path) else { continue }
-                do {
-                    receipts.append(try ingest(txId: name, fault: fault))
-                } catch {
-                    // Leave refused transactions unacknowledged and process independent pushes.
-                    if firstFailure == nil { firstFailure = error }
-                }
+        let result = try serialIngest { try Self.consumePushStagingCore(documentsDirectory: $0, fault: fault) }
+        if result.committedAny || result.failure != nil { reload() }
+        if let failure = result.failure { throw failure }
+        return result.receipts
+    }
+
+    @discardableResult
+    func consumePushStagingAsync(fault: IngestFault = .none) async throws -> [IngestReceipt] {
+        let result = try await queuedIngest { try Self.consumePushStagingCore(documentsDirectory: $0, fault: fault) }
+        if result.committedAny || result.failure != nil { await reloadAsync() }
+        if let failure = result.failure { throw failure }
+        return result.receipts
+    }
+
+    // A different transaction may have committed before a rejection or a lost receipt.
+    nonisolated private static func consumePushStagingCore(documentsDirectory: URL, fault: IngestFault)
+        throws -> (receipts: [IngestReceipt], committedAny: Bool, failure: Error?) {
+        let stagingRoot = documentsDirectory.appendingPathComponent(PushStaging.stagingName, isDirectory: true)
+        var names = (try? FileManager.default.contentsOfDirectory(atPath: stagingRoot.path)) ?? []
+        names.sort()
+        var receipts: [IngestReceipt] = []
+        var firstFailure: Error?
+        for name in names where EpisodeID.isSafe(name) {
+            let ready = stagingRoot.appendingPathComponent(name).appendingPathComponent(PushStaging.readyName)
+            guard FileManager.default.isReadableFile(atPath: ready.path) else { continue }
+            do {
+                receipts.append(try ingest(documentsDirectory: documentsDirectory, txId: name, fault: fault))
+            } catch {
+                // Leave refused transactions unacknowledged and process independent pushes.
+                if firstFailure == nil { firstFailure = error }
             }
-            if let firstFailure { throw firstFailure }
-            return receipts
         }
+        return (receipts, receipts.contains { !$0.rebuilt }, firstFailure)
     }
 
     @discardableResult
     func migrateLegacyLibrary(fault: IngestFault = .none) throws -> IngestReceipt? {
-        try serialIngest {
-            try migrateLegacyLibraryLocked(fault: fault)
-        }
+        let receipt: IngestReceipt?
+        do { receipt = try serialIngest { try Self.migrateLegacyLibraryCore(documentsDirectory: $0, fault: fault) } }
+        catch { if fault == .afterCommitBeforeReceipt { reload() }; throw error }
+        if receipt != nil { reload() }
+        return receipt
+    }
+
+    @discardableResult
+    func migrateLegacyLibraryAsync(fault: IngestFault = .none) async throws -> IngestReceipt? {
+        let receipt: IngestReceipt?
+        do { receipt = try await queuedIngest { try Self.migrateLegacyLibraryCore(documentsDirectory: $0, fault: fault) } }
+        catch { if fault == .afterCommitBeforeReceipt { await reloadAsync() }; throw error }
+        if receipt != nil { await reloadAsync() }
+        return receipt
     }
 
     func rebuildReceipt(txId: String) throws -> IngestReceipt {
-        try serialIngest {
-            try receiptFromLedger(txId: txId)
+        try serialIngest { try Self.receiptFromLedgerCore(txId: txId, documentsDirectory: $0) }
+    }
+
+    private func serialIngest<T>(_ body: (URL) throws -> T) throws -> T {
+        guard let documentsDirectory else { throw LibrarySnapshotError.invalidPath }
+        return try runSerializedIngestOnCurrentThread(documentsDirectory: documentsDirectory, body)
+    }
+
+    private func queuedIngest<T: Sendable>(_ body: @escaping @Sendable (URL) throws -> T) async throws -> T {
+        guard let documentsDirectory else { throw LibrarySnapshotError.invalidPath }
+        return try await withCheckedThrowingContinuation { continuation in
+            ingestQueue.async {
+                continuation.resume(with: Result {
+                    try self.runSerializedIngestOnCurrentThread(documentsDirectory: documentsDirectory, body)
+                })
+            }
         }
     }
 
-    private func serialIngest<T>(_ body: () throws -> T) throws -> T {
-        // In-process reentrancy would interleave read/merge/commit. Transfer
-        // by failing closed rather than starting a second writer.
-        guard !ingestBusy else { throw LibrarySnapshotError.staleCatalog }
-        ingestBusy = true
-        defer { ingestBusy = false }
-        guard let documentsDirectory else { throw LibrarySnapshotError.invalidPath }
+    nonisolated private func runSerializedIngestOnCurrentThread<T>(
+        documentsDirectory: URL, _ body: (URL) throws -> T
+    ) throws -> T {
+        try ingestStateLock.withLock {
+            guard !ingestActive else { throw LibrarySnapshotError.staleCatalog }
+            ingestActive = true
+        }
+        defer { ingestStateLock.withLock { ingestActive = false } }
         let root = documentsDirectory.appendingPathComponent("中文播客私人库", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         #if os(macOS) && PRIVATE_LISTEN_OFFLINE_PROBE
         // The sandboxed command-line probe cannot reach filecoordinationd.
-        // Keep the main-actor gate and exercise real reads, merges and commits.
-        return try body()
+        // Keep the shared writer lock and exercise real reads, merges and commits.
+        return try body(documentsDirectory)
         #else
         var coordinated: Result<T, Error>?
         var error: NSError?
         NSFileCoordinator().coordinate(writingItemAt: root, options: [], error: &error) { _ in
             do {
-                coordinated = .success(try body())
+                coordinated = .success(try body(documentsDirectory))
             } catch {
                 coordinated = .failure(error)
             }
@@ -2132,8 +2267,7 @@ extension LibraryStore {
         #endif
     }
 
-    private func ingest(txId: String, fault: IngestFault) throws -> IngestReceipt {
-        guard let documentsDirectory else { throw LibrarySnapshotError.invalidPath }
+    nonisolated private static func ingest(documentsDirectory: URL, txId: String, fault: IngestFault) throws -> IngestReceipt {
         let fm = FileManager.default
         let source = documentsDirectory.appendingPathComponent(PushStaging.stagingName, isDirectory: true)
             .appendingPathComponent(txId, isDirectory: true)
@@ -2168,12 +2302,12 @@ extension LibraryStore {
         try verifyPackages(packages, in: privateTx)
         if fault == .afterVerify { throw LibrarySnapshotError.rejectedIngest }
 
-        if let existing = try currentTransaction(txId) {
+        if let existing = try currentTransaction(txId, documentsDirectory: documentsDirectory) {
             if existing.requestDigest != digest { throw LibrarySnapshotError.transactionConflict }
-            return try persistReceipt(txId: txId, record: existing, rebuilt: true, fault: fault)
+            return try persistReceipt(documentsDirectory: documentsDirectory, txId: txId, record: existing, rebuilt: true, fault: fault)
         }
 
-        let libraryRoot = try ensureDocumentsLibrary()
+        let libraryRoot = try ensureDocumentsLibrary(documentsDirectory)
         let listing = try LibrarySnapshot.path("library.json", in: libraryRoot)
         let before: Data?
         do {
@@ -2258,13 +2392,12 @@ extension LibraryStore {
         book[txId] = CatalogTransaction(requestDigest: digest, generation: generation, resultDigest: result)
         let stamped = try snapshot.stamped(generation: generation, parent: parent, transactions: book)
         let committedDigest = try Self.commitSnapshot(stamped, expecting: before.map(LibrarySnapshot.digest), in: libraryRoot)
-        reload()
         let _ = committedDigest
         let record = CatalogTransaction(requestDigest: digest, generation: generation, resultDigest: result)
-        return try persistReceipt(txId: txId, record: record, rebuilt: false, fault: fault)
+        return try persistReceipt(documentsDirectory: documentsDirectory, txId: txId, record: record, rebuilt: false, fault: fault)
     }
 
-    private static let publisherFields: Set<String> = [
+    nonisolated private static let publisherFields: Set<String> = [
         "id", "episode_id", "source_job_id", "title", "created_at", "duration_sec", "file",
         "youtube_id", "artwork", "artwork_kind", "media_revision", "resume_seconds",
         "resume_sec", "position_seconds", "playback_progress", "language", "audio_kind",
@@ -2272,7 +2405,7 @@ extension LibraryStore {
         "revision", "files", "previous_path",
     ]
 
-    private func verifyPackages(_ packages: [[String: Any]], in root: URL) throws {
+    nonisolated private static func verifyPackages(_ packages: [[String: Any]], in root: URL) throws {
         for package in packages {
             guard let revision = package["revision"] as? String,
                   let files = package["files"] as? [String: [String: Any]] else {
@@ -2308,7 +2441,7 @@ extension LibraryStore {
         }
     }
 
-    private func installObject(id: String, revision: String, files: [String: [String: Any]],
+    nonisolated private static func installObject(id: String, revision: String, files: [String: [String: Any]],
                                from staging: URL, into libraryRoot: URL, fault: IngestFault) throws -> [String: String] {
         let fm = FileManager.default
         let source = try LibrarySnapshot.path("objects/\(revision)", in: staging, directory: true)
@@ -2359,7 +2492,7 @@ extension LibraryStore {
         return hashes
     }
 
-    private func rejectLinkedPayloads(in root: URL) throws {
+    nonisolated private static func rejectLinkedPayloads(in root: URL) throws {
         let fm = FileManager.default
         let sourceRoot = root.standardizedFileURL.resolvingSymlinksInPath()
         guard let enumerator = fm.enumerator(at: sourceRoot, includingPropertiesForKeys: [.isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey], options: []) else {
@@ -2377,7 +2510,7 @@ extension LibraryStore {
         }
     }
 
-    private func copyTree(from source: URL, to dest: URL) throws {
+    nonisolated private static func copyTree(from source: URL, to dest: URL) throws {
 
         let fm = FileManager.default
         let sourceRoot = source.standardizedFileURL.resolvingSymlinksInPath()
@@ -2416,29 +2549,27 @@ extension LibraryStore {
         }
     }
 
-    private func ensureDocumentsLibrary() throws -> URL {
-        guard let documentsDirectory else { throw LibrarySnapshotError.invalidPath }
+    nonisolated private static func ensureDocumentsLibrary(_ documentsDirectory: URL) throws -> URL {
         let root = documentsDirectory.appendingPathComponent("中文播客私人库", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }
 
-    private func currentTransaction(_ txId: String) throws -> CatalogTransaction? {
-        guard let root = documentsLibraryURL() else { return nil }
+    nonisolated private static func currentTransaction(_ txId: String, documentsDirectory: URL) throws -> CatalogTransaction? {
+        let root = documentsDirectory.appendingPathComponent("中文播客私人库", isDirectory: true)
         guard let data = try? Data(contentsOf: try LibrarySnapshot.path("library.json", in: root)) else { return nil }
         return try LibrarySnapshot(data).transactions[txId]
     }
 
-    private func receiptFromLedger(txId: String) throws -> IngestReceipt {
-        guard let record = try currentTransaction(txId) else { throw LibrarySnapshotError.transactionConflict }
-        return try persistReceipt(txId: txId, record: record, rebuilt: true, fault: .none)
+    nonisolated private static func receiptFromLedgerCore(txId: String, documentsDirectory: URL) throws -> IngestReceipt {
+        guard let record = try currentTransaction(txId, documentsDirectory: documentsDirectory) else { throw LibrarySnapshotError.transactionConflict }
+        return try persistReceipt(documentsDirectory: documentsDirectory, txId: txId, record: record, rebuilt: true, fault: .none)
     }
 
-    private func persistReceipt(txId: String, record: CatalogTransaction, rebuilt: Bool, fault: IngestFault) throws -> IngestReceipt {
+    nonisolated private static func persistReceipt(documentsDirectory: URL, txId: String, record: CatalogTransaction, rebuilt: Bool, fault: IngestFault) throws -> IngestReceipt {
         let receipt = IngestReceipt(txId: txId, requestDigest: record.requestDigest,
                                     generation: record.generation, resultDigest: record.resultDigest, rebuilt: rebuilt)
         if fault == .afterCommitBeforeReceipt { throw LibrarySnapshotError.rejectedIngest }
-        guard let documentsDirectory else { return receipt }
         let url = documentsDirectory.appendingPathComponent(PushStaging.stagingName, isDirectory: true)
             .appendingPathComponent(txId, isDirectory: true)
             .appendingPathComponent(PushStaging.receiptName)
@@ -2456,8 +2587,8 @@ extension LibraryStore {
         return receipt
     }
 
-    private func migrateLegacyLibraryLocked(fault: IngestFault) throws -> IngestReceipt? {
-        let libraryRoot = try ensureDocumentsLibrary()
+    nonisolated private static func migrateLegacyLibraryCore(documentsDirectory: URL, fault: IngestFault) throws -> IngestReceipt? {
+        let libraryRoot = try ensureDocumentsLibrary(documentsDirectory)
         let listing = try LibrarySnapshot.path("library.json", in: libraryRoot)
         let before: Data
         do {
@@ -2562,9 +2693,8 @@ extension LibraryStore {
         let stamped = try snapshot.stamped(generation: generation, parent: parent, transactions: book)
         if fault == .diskFull { throw LibrarySnapshotError.rejectedIngest }
         let committed = try Self.commitSnapshot(stamped, expecting: LibrarySnapshot.digest(before), in: libraryRoot)
-        reload()
         let _ = committed
         let record = CatalogTransaction(requestDigest: digest, generation: generation, resultDigest: result)
-        return try persistReceipt(txId: txId, record: record, rebuilt: false, fault: fault)
+        return try persistReceipt(documentsDirectory: documentsDirectory, txId: txId, record: record, rebuilt: false, fault: fault)
     }
 }
